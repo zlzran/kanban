@@ -1,0 +1,98 @@
+// Observe the horizontal boards viewport and publish whether there's more
+// content hidden to the right (or below, for the wrap fallback) so the UI can
+// show scroll affordance arrows. Also handles the `locatedSearchResult` scroll
+// re-centre animation triggered after a search hit is chosen.
+import { useEffect } from 'react'
+import type { SearchResultType } from '../../../shared/types'
+
+type AppView = 'boards' | 'inbox' | 'flagged' | 'overdue' | 'tags' | 'statistics' | 'settings'
+
+export interface UseBoardsViewportParams {
+  boardsViewportRef: React.MutableRefObject<HTMLDivElement | null>
+  view: AppView
+  activeProjectId: string | null
+  boardColumns: number | 'auto' | undefined
+  boardWidth: 'auto' | 'narrow' | 'medium' | 'wide' | undefined
+  visibleBoardLayoutKey: string
+  locatedSearchResult: { type: SearchResultType; id: string } | null
+  setLocatedSearchResult: React.Dispatch<React.SetStateAction<{ type: SearchResultType; id: string } | null>>
+  setHasMoreBoardsRight: React.Dispatch<React.SetStateAction<boolean>>
+  setHasMoreBoardsBelow: React.Dispatch<React.SetStateAction<boolean>>
+}
+
+export function useBoardsViewport(params: UseBoardsViewportParams): void {
+  const {
+    boardsViewportRef, view, activeProjectId, boardColumns, boardWidth,
+    visibleBoardLayoutKey, locatedSearchResult,
+    setLocatedSearchResult, setHasMoreBoardsRight, setHasMoreBoardsBelow
+  } = params
+
+  // Search result locate: scroll the matching card/board/project into view.
+  useEffect(() => {
+    if (!locatedSearchResult) return
+    let attempts = 0
+    let timer = 0
+    const locate = (): void => {
+      const element = document.querySelector<HTMLElement>(
+        `[data-search-key="${locatedSearchResult.type}:${locatedSearchResult.id}"]`
+      )
+      if (!element && attempts < 12) {
+        attempts += 1
+        timer = window.setTimeout(locate, 70)
+        return
+      }
+      if (!element) { setLocatedSearchResult(null); return }
+      element.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' })
+      element.classList.add('search-located-target')
+      timer = window.setTimeout(() => {
+        element.classList.remove('search-located-target')
+        setLocatedSearchResult(null)
+      }, 2200)
+    }
+    timer = window.setTimeout(locate, 40)
+    return () => window.clearTimeout(timer)
+  }, [activeProjectId, locatedSearchResult, setLocatedSearchResult, view])
+
+  // Publish horizontal/vertical overflow so scroll arrows render.
+  useEffect(() => {
+    if (view !== 'boards') {
+      setHasMoreBoardsRight(false)
+      setHasMoreBoardsBelow(false)
+      return
+    }
+    const viewport = boardsViewportRef.current
+    const row = viewport?.querySelector<HTMLElement>('.boards-row')
+    if (!viewport || !row) return
+    viewport.scrollTo({ left: 0, top: 0 })
+    const updateOverflow = (): void => {
+      const viewportRect = viewport.getBoundingClientRect()
+      const contentItems = Array.from(row.children).filter(
+        (element): element is HTMLElement =>
+          element instanceof HTMLElement &&
+          (element.classList.contains('board-column') || element.classList.contains('add-board'))
+      )
+      setHasMoreBoardsRight(contentItems.some((element) => element.getBoundingClientRect().right > viewportRect.right + 2))
+      setHasMoreBoardsBelow(contentItems.some((element) => element.getBoundingClientRect().bottom > viewportRect.bottom + 2))
+    }
+    const frame = window.requestAnimationFrame(updateOverflow)
+    const observer = new ResizeObserver(updateOverflow)
+    observer.observe(viewport)
+    observer.observe(row)
+    Array.from(row.children).forEach((child) => observer.observe(child))
+    viewport.addEventListener('scroll', updateOverflow, { passive: true })
+    return () => {
+      window.cancelAnimationFrame(frame)
+      observer.disconnect()
+      viewport.removeEventListener('scroll', updateOverflow)
+    }
+  }, [
+    activeProjectId,
+    boardColumns,
+    boardWidth,
+    boardsViewportRef,
+    setHasMoreBoardsBelow,
+    setHasMoreBoardsRight,
+    view,
+    visibleBoardLayoutKey
+  ])
+}

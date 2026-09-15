@@ -1,7 +1,8 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import App, { QuickInboxWindow } from './App'
-import './styles.css'
+import App from './App'
+import { QuickInboxWindow } from './pages/QuickInboxWindow'
+import './styles/index.css'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

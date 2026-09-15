@@ -1,0 +1,75 @@
+import { localize } from '../../contexts/LanguageContext'
+import { CardList } from '../boards/BoardComponents'
+import { InboxHeader } from '../filters/CardStatusFilters'
+import { INBOX_BOARD_ID } from '../../../../shared/constants'
+import type { Tag } from '../../../../shared/types'
+
+export interface InboxViewProps {
+  state: BoardState
+  displayedInboxBoard: Board | null
+  inboxVisibleCount: number
+  activeProjects: Project[]
+  activeProjectIds: Set<string>
+  activeTags: Tag[]
+  collapsed: Set<string>
+  allCards: BoardCard[]
+  startBlockersById: Record<string, string[]>
+  dragCardId: string | null
+  dragCardTargetId: string | null
+  dragCardTargetBoardId: string | null
+  inlineEditingCardId: string | null
+  inlineEditingCardField: 'title' | 'content'
+  childDisplaySelections: Record<string, ChildDisplay>
+  onInboxSettingsChange: (inboxSettings: BoardState['inboxSettings']) => void
+  onAutoEditCardComplete: () => void
+  onSetChildDisplay: (cardId: string, value: ChildDisplay) => void
+  onAssignCard: (card: BoardCard, targetBoardId: string) => void
+  onAddCard: (boardId: string, parentId?: string | null) => void
+  onEditCard: (card: BoardCard, anchor: DOMRect) => void
+  onUpdateCard: (cardId: string, patch: Partial<BoardCard>) => void
+  onCycleStatus: (card: BoardCard) => void
+  onToggleCollapse: (cardId: string) => void
+  onDragStart?: (cardId: string | null) => void
+  onCardDragEnter?: (boardId: string, beforeId?: string | null) => void
+  onDropCard: (cardId: string, boardId: string, beforeId?: string | null) => void
+  onStartFocus: (cardId: string) => void
+  addInboxCard: () => void
+  // App 风格命名兼容别名
+  onStartCardDrag?: (cardId: string | null) => void
+  onPreviewCardPosition?: (boardId: string, beforeId?: string | null) => void
+}
+
+export function InboxView(props: InboxViewProps): React.JSX.Element {
+  const {
+    state, displayedInboxBoard, inboxVisibleCount, activeProjects, activeProjectIds,
+    activeTags, collapsed, allCards, startBlockersById, dragCardId, dragCardTargetId,
+    dragCardTargetBoardId, inlineEditingCardId, inlineEditingCardField,
+    childDisplaySelections, onInboxSettingsChange, onAutoEditCardComplete,
+    onSetChildDisplay, onAssignCard, onAddCard, onEditCard, onUpdateCard,
+    onCycleStatus, onToggleCollapse, onDropCard, onStartFocus, addInboxCard
+  } = props
+  const onDragStart = props.onDragStart ?? props.onStartCardDrag ?? ((): void => { })
+  const onCardDragEnter = props.onCardDragEnter ?? props.onPreviewCardPosition ?? ((): void => { })
+
+  return <>
+    <InboxHeader count={inboxVisibleCount} settings={state.inboxSettings} onChange={onInboxSettingsChange} />
+    <div className="inbox-content-shell page-content-region page-content-padded">
+      <section className="inbox-view themed-board-surface bottom-docked-surface">
+        <button className="add-card inbox-add-card" onClick={addInboxCard}>{localize("＋ 添加卡片", "+ Add card")}</button>
+        {displayedInboxBoard ? <CardList board={displayedInboxBoard} tags={activeTags} showTypeBadges collapsed={collapsed} focus={state.focus} dragCardId={dragCardId} startBlockers={startBlockersById}
+          dragCardTargetId={dragCardTargetId} dragCardTargetBoardId={dragCardTargetBoardId}
+          autoEditCardId={inlineEditingCardId} autoEditCardField={inlineEditingCardField} onAutoEditComplete={onAutoEditCardComplete}
+          childDisplaySelections={childDisplaySelections} onSetChildDisplay={onSetChildDisplay}
+          assignmentProjects={activeProjects} assignmentBoards={state.boards.filter((board) => board.id !== INBOX_BOARD_ID && board.status === 'active' && activeProjectIds.has(board.projectId))}
+          onAssignCard={onAssignCard}
+          onAddCard={onAddCard} onEditCard={onEditCard}
+          onUpdateCard={onUpdateCard} onCycleStatus={onCycleStatus} onToggleCollapse={onToggleCollapse}
+          onDragStart={onDragStart} onCardDragEnter={onCardDragEnter} onDropCard={onDropCard} onStartFocus={onStartFocus}
+          contextCards={allCards} />
+          : <div className="board-empty">{localize("暂无卡片", "No cards")}</div>}
+      </section>
+    </div>
+  </>
+}
+
+export default InboxView

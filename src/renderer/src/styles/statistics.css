@@ -1,0 +1,27 @@
+.statistics-content-shell { min-height: 0; flex: 1; display: flex; }
+.statistics-page { min-height: 0; flex: 1; display: grid; grid-template-columns: repeat(2, minmax(280px, 1fr)); align-content: start; gap: 12px; overflow-y: auto; padding: 12px; border: 1px solid var(--border); background: var(--board-surface); box-shadow: 0 4px 16px rgba(35,37,42,.035); scrollbar-width: none; }
+.statistics-page::-webkit-scrollbar { display: none; }
+.statistics-card { min-width: 0; padding: 17px; border: 1px solid color-mix(in srgb, var(--border) 72%, transparent); background: var(--card-surface); box-shadow: none; }
+.statistics-card.current { grid-column: 1 / -1; }
+.statistics-card > header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 15px; }
+.statistics-card > header > span { color: #404148; font-size: calc(13px + var(--font-offset)); font-weight: 700; }
+.statistics-card > header > small { color: #a0a19d; font-size: calc(9px + var(--font-offset)); font-weight: 550; }
+.statistics-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.statistics-metrics.four-columns { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.statistics-metric { min-width: 0; display: flex; flex-direction: column; gap: 5px; padding: 13px 14px; background: color-mix(in srgb, var(--card-surface) 86%, white); }
+.statistics-metric strong { color: #292a2e; font-size: calc(22px + var(--font-offset)); font-weight: 720; line-height: 1; font-variant-numeric: tabular-nums; }
+.statistics-metric span { min-height: 2.6em; color: #7d7e7a; font-size: calc(10px + var(--font-offset)); line-height: 1.3; }
+.statistics-metric.important strong { color: #b68127; }
+.statistics-metric.overdue strong { color: #c75a5a; }
+.statistics-metric.important-overdue strong { color: #b64a3d; }
+.statistics-metric.tomato strong { color: #cf6b35; }
+.statistics-metric.hours strong { color: #596b8f; }
+
+.statistics-metrics.current-lifecycle-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+.statistics-metric strong { color: #292a2e; }
+.statistics-metric.hours strong { color: #278b80; }
+
+.surface-preview-enabled .statistics-page { border-color: transparent; background: var(--preview-board-surface); box-shadow: none; }
+.surface-preview-enabled .statistics-card { background: var(--preview-card-surface); }
+.surface-preview-enabled .statistics-metric { background: color-mix(in srgb, var(--preview-card-surface) 88%, white); }

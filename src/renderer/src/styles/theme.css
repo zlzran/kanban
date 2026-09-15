@@ -1,0 +1,72 @@
+/* Shared theme contract for every board-like surface, including aggregate pages. */
+:root {
+  --app-button-height: 28px;
+  --app-button-radius: 7px;
+  --app-button-color: var(--primary);
+  --app-button-bg: color-mix(in srgb, var(--primary) 11%, white);
+  --app-button-hover-bg: color-mix(in srgb, var(--primary) 18%, white);
+}
+
+button { font-family: inherit; transition: color .14s ease, background-color .14s ease, border-color .14s ease, box-shadow .14s ease; }
+button:focus-visible { outline: 2px solid color-mix(in srgb, var(--primary) 42%, transparent); outline-offset: 2px; }
+:where(.primary-button, .secondary-button, .database-actions button, .workspace-create-popover footer button,
+  .app-dialog-popover-actions button, .data-restore-button, .data-delete-button,
+  .data-restore-popover-actions button, .data-delete-popover-actions button, .theme-actions button) {
+  min-height: var(--app-button-height);
+  border-radius: var(--app-button-radius);
+  font-size: var(--font-control);
+}
+
+.themed-board-surface,
+.add-board {
+  border-radius: var(--surface-radius) !important;
+}
+
+.themed-card-surface {
+  border-radius: var(--surface-radius) !important;
+}
+
+.surface-preview-enabled .themed-board-surface:not(.drag-target):not(.card-drop-target) {
+  border-color: transparent;
+  background: var(--preview-board-surface);
+  box-shadow: none;
+}
+
+/* Current page focus must stay visible after the surface-preview rules above. */
+.surface-preview-enabled .themed-board-surface.current-page-focus:not(.drag-target):not(.card-drop-target) {
+  border-color: color-mix(in srgb, var(--primary) 42%, transparent);
+  background: color-mix(in srgb, var(--primary) 7%, var(--preview-board-surface));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 14%, transparent);
+}
+
+.surface-preview-enabled .card-item.current-page-focus:not(.embedded-child):not(.drag-target) {
+  border-color: color-mix(in srgb, var(--primary) 44%, transparent);
+  background: color-mix(in srgb, var(--primary) 11%, var(--preview-card-surface, #dcdcd8));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 15%, transparent);
+}
+
+.surface-preview-enabled .card-item.embedded-child.current-page-focus {
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--primary) 52%, transparent);
+}
+
+/* All dropdown/popover menus share one typography control. */
+.app-floating-menu {
+  font-size: var(--floating-menu-font-size) !important;
+}
+
+.app-floating-menu :where(button, input, select, textarea, label, strong, p, small) {
+  font-size: inherit !important;
+}
+
+/* Every hover-only hint uses this single typography contract. */
+.global-hover-tooltip,
+[data-tooltip]::after {
+  font-family: var(--hover-tooltip-font-family) !important;
+  font-size: var(--hover-tooltip-font-size) !important;
+  font-style: normal !important;
+  font-weight: var(--hover-tooltip-font-weight) !important;
+  font-synthesis: none;
+  letter-spacing: var(--hover-tooltip-letter-spacing) !important;
+  line-height: var(--hover-tooltip-line-height) !important;
+}

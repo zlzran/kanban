@@ -1,0 +1,58 @@
+/* Keep every filter bar on one typography system while preserving layout and color. */
+:is(.page-filter-region, .search-filter-row, .tag-cards-filter-bar) {
+  font-family: var(--app-font-family);
+  font-size: var(--filter-bar-font-size);
+  line-height: var(--filter-bar-line-height);
+  letter-spacing: normal;
+}
+
+:is(
+  .main-view-button,
+  .pinned-tag-view-button,
+  .tag-view-button,
+  .merge-repeats-button,
+  .search-filter-button,
+  .tag-cards-filter-bar > select,
+  .calendar-toolbar button:not(.icon-button):not(.overdue-flag-filter)
+) {
+  font-family: var(--app-font-family);
+  font-size: var(--filter-bar-font-size);
+  font-weight: var(--filter-bar-font-weight);
+  line-height: var(--filter-bar-line-height);
+  letter-spacing: normal;
+}
+
+:is(
+  .main-view-button.active,
+  .pinned-tag-view-button.active,
+  .tag-view-button.active,
+  .merge-repeats-button.selected,
+  .search-filter-button.selected,
+  .calendar-toolbar .calendar-range-switch > button.active
+) {
+  font-weight: var(--filter-bar-emphasis-weight);
+}
+
+:is(
+  .project-info-copy > span,
+  .tag-page-filter-region .tag-cards-title h2,
+  .tag-page-filter-region .tag-cards-title strong,
+  .schedule-summary > strong,
+  .schedule-summary > span,
+  .calendar-toolbar > strong,
+  .search-result-count
+) {
+  font-family: var(--app-font-family);
+  font-size: var(--filter-bar-font-size);
+  line-height: var(--filter-bar-line-height);
+  letter-spacing: normal;
+}
+
+:is(
+  .tag-page-filter-region .tag-cards-title h2,
+  .tag-page-filter-region .tag-cards-title strong,
+  .schedule-summary > strong,
+  .calendar-toolbar > strong
+) {
+  font-weight: var(--filter-bar-emphasis-weight);
+}

@@ -1,0 +1,59 @@
+:root {
+  --app-font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  font-family: var(--app-font-family);
+  color: #253c38;
+  background: #f3f3f2;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --primary: #25ae9f;
+  --primary-hover: #168f83;
+  --primary-soft: #ddf4f0;
+  --border: #dededc;
+  --muted: #858783;
+  --board-surface: #f8f8f7;
+  --card-surface: #ededeb;
+  --card: var(--card-surface);
+  --danger: #cf625d;
+  --font-offset: 1px;
+  --font-caption: calc(8.5px + var(--font-offset));
+  --font-small: calc(9.5px + var(--font-offset));
+  --font-control: calc(10px + var(--font-offset));
+  --font-body: calc(11px + var(--font-offset));
+  --font-section: calc(12px + var(--font-offset));
+  --font-title: calc(14px + var(--font-offset));
+  --filter-bar-font-size: var(--font-control);
+  --filter-bar-font-weight: 500;
+  --filter-bar-emphasis-weight: 650;
+  --filter-bar-line-height: 1.25;
+  --floating-menu-font-size: calc(11px + var(--font-offset));
+  --hover-tooltip-font-family: var(--app-font-family);
+  --hover-tooltip-font-size: calc(9px + var(--font-offset));
+  --hover-tooltip-font-weight: 500;
+  --hover-tooltip-line-height: 1.25;
+  --hover-tooltip-letter-spacing: normal;
+  --page-filter-height: 29px;
+  --surface-radius: 0px;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 760px; min-height: 100vh; overflow: hidden; font-size: var(--font-body); }
+body:has(.quick-inbox-backdrop) { min-width: 0; background: #f7f7f9; }
+button, input, select, textarea { font: inherit; }
+button { cursor: pointer; }
+
+.loading-screen { min-height: 100vh; display: grid; place-items: center; color: var(--muted); background: #f7f7f9; }
+
+/* Neutral structural layer; the icon-derived mint theme is applied below. */
+.loading-screen,
+.app-shell,
+.quick-inbox-backdrop { background: #f3f3f2; }
+
+/* Vistask: neutral content surfaces with icon-derived mint interactions. */
+.loading-screen,
+.app-shell,
+.quick-inbox-backdrop { background: #f3f3f2; }
+
+/* Unified typography: every text role follows the display font-size preference. */
+.loading-screen,
+.app-shell,
+.quick-inbox-backdrop { font-size: var(--font-body); }

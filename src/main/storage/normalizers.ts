@@ -1,0 +1,296 @@
+// Storage-layer validators + normalizers (pure, except shared helpers they call).
+// Shape contract: accept unknown, return StoredXxx — never throw.
+
+import type {
+  StoredBoard,
+  StoredCard,
+  StoredProject,
+  StoredShortcutSettings,
+  StoredState,
+  StoredThemePalette,
+  StoredThemeSettings
+} from './types'
+import {
+  normalizeShortcuts as sharedNormalizeShortcuts,
+  normalizeThemeSettings as sharedNormalizeThemeSettings
+} from '../../shared/normalizers/theme'
+import { DEFAULT_PAGE_FILTER_SETTINGS, DEFAULT_SCHEDULE_SETTINGS } from '../../shared/constants'
+
+function normalizeCardHierarchy(cards: StoredCard[]): StoredCard[] {
+  const cardsById = new Map(cards.map((card) => [card.id, card]))
+  return cards.map((card) => {
+    if (!card.parentId) return card
+    if (card.parentId === card.id || !cardsById.has(card.parentId)) return { ...card, parentId: null, repeatInstance: false }
+    const visited = new Set<string>([card.id])
+    let parentId: string | null = card.parentId
+    while (parentId) {
+      if (visited.has(parentId)) return { ...card, parentId: null, repeatInstance: false }
+      visited.add(parentId)
+      parentId = cardsById.get(parentId)?.parentId || null
+    }
+    return card
+  })
+}
+
+export function normalizeShortcuts(value: unknown): StoredShortcutSettings {
+  return sharedNormalizeShortcuts(value) as unknown as StoredShortcutSettings
+}
+
+export function normalizeStoredThemeSettings(value: unknown): StoredThemeSettings {
+  const shared = sharedNormalizeThemeSettings(value)
+  return {
+    activeThemeId: shared.activeThemeId,
+    customDraft: shared.customDraft as unknown as StoredThemePalette,
+    themes: shared.themes.map(
+      (t) =>
+        ({
+          id: t.id,
+          title: t.title,
+          color: t.color,
+          projectBrightness: t.projectBrightness,
+          boardBrightness: t.boardBrightness,
+          cardBrightness: t.cardBrightness,
+          cornerRadius: t.cornerRadius
+        }) as StoredThemeSettings['themes'][number]
+    )
+  }
+}
+
+export function isStoredState(value: unknown): value is StoredState {
+  if (!value || typeof value !== 'object') return false
+  const candidate = value as Partial<StoredState>
+  return candidate.version === 1 && Array.isArray(candidate.boards)
+}
+
+export function normalizeState(value: StoredState): StoredState {
+  const boardColumns = value.displaySettings?.boardColumns === 'auto'
+    ? 'auto' as const : Math.min(8, Math.max(3, Number(value.displaySettings?.boardColumns) || 4))
+  const requestedBoardWidth = ['auto', 'narrow', 'medium', 'wide'].includes(value.displaySettings?.boardWidth) ? value.displaySettings.boardWidth : 'medium'
+  const boardWidth = boardColumns === 'auto' && requestedBoardWidth === 'auto' ? 'medium' : requestedBoardWidth
+  const storedBoardHeight = value.displaySettings?.boardHeight as string | undefined
+  const boardHeight: StoredState['displaySettings']['boardHeight'] = storedBoardHeight === 'unlimited'
+    ? 'extra-large'
+    : storedBoardHeight === 'small' || storedBoardHeight === 'large' || storedBoardHeight === 'extra-large'
+      ? storedBoardHeight
+      : 'medium'
+  const fontSize = ['small', 'medium', 'large', 'extra-large'].includes(value.displaySettings?.fontSize) ? value.displaySettings.fontSize : 'medium'
+  const dockTimerEnabled = value.displaySettings?.dockTimerEnabled !== false
+  const statusBarTimerEnabled = value.displaySettings?.statusBarTimerEnabled !== false
+  const inAppFocusBannerEnabled = value.displaySettings?.inAppFocusBannerEnabled !== false
+  const language: StoredState['displaySettings']['language'] = value.displaySettings?.language === 'en' ? 'en' : 'zh-CN'
+  const durationMinutes = Math.min(120, Math.max(10, Number(value.focusSettings?.durationMinutes) || 60))
+  const normalizeTime = (candidate: unknown, fallback: string): string =>
+    typeof candidate === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(candidate)
+      ? candidate
+      : fallback
+  const requestedRepeatEarlyCompletionLimit = Number(value.scheduleSettings?.repeatEarlyCompletionLimit)
+  const repeatEarlyCompletionLimit = Number.isFinite(requestedRepeatEarlyCompletionLimit)
+    ? Math.min(100, Math.max(0, Math.floor(requestedRepeatEarlyCompletionLimit)))
+    : DEFAULT_SCHEDULE_SETTINGS.repeatEarlyCompletionLimit
+  const shortcuts = normalizeShortcuts(value.shortcuts)
+  const pageFilterSettings = value.pageFilterSettings
+  const normalizeIds = (candidate: unknown): string[] => Array.isArray(candidate)
+    ? [...new Set(candidate.filter((id): id is string => typeof id === 'string' && Boolean(id)))]
+    : []
+  const pageFocusTargets: StoredState['pageFilterSettings']['pageFocusTargets'] = pageFilterSettings?.pageFocusTargets && typeof pageFilterSettings.pageFocusTargets === 'object'
+    ? Object.fromEntries(Object.entries(pageFilterSettings.pageFocusTargets).flatMap(([pageKey, target]) => {
+        if (!pageKey || !target || typeof target !== 'object') return []
+        const candidate = target as { type?: unknown; id?: unknown }
+        return (candidate.type === 'board' || candidate.type === 'card') && typeof candidate.id === 'string' && candidate.id
+          ? [[pageKey, { type: candidate.type as 'board' | 'card', id: candidate.id }]]
+          : []
+      }))
+    : {}
+  const scheduleTab = pageFilterSettings?.scheduleTab === 'calendar' || pageFilterSettings?.scheduleTab === 'schedule' || pageFilterSettings?.scheduleTab === 'overdue'
+    ? pageFilterSettings.scheduleTab
+    : DEFAULT_PAGE_FILTER_SETTINGS.scheduleTab
+  const calendarView = pageFilterSettings?.calendarView === 'today' || pageFilterSettings?.calendarView === 'week' || pageFilterSettings?.calendarView === 'month'
+    ? pageFilterSettings.calendarView
+    : DEFAULT_PAGE_FILTER_SETTINGS.calendarView
+  const tagCardStatus = pageFilterSettings?.tagCardStatus === 'active'
+    ? 'in_progress'
+    : pageFilterSettings?.tagCardStatus === 'all' || pageFilterSettings?.tagCardStatus === 'waiting' || pageFilterSettings?.tagCardStatus === 'staged'
+    || pageFilterSettings?.tagCardStatus === 'done' || pageFilterSettings?.tagCardStatus === 'abandoned'
+    ? pageFilterSettings.tagCardStatus
+    : DEFAULT_PAGE_FILTER_SETTINGS.tagCardStatus
+  const boards: StoredBoard[] = value.boards.map((board) => {
+    const status = board.status === 'archived' || board.status === 'deleted' ? board.status : 'active'
+    const legacyRepeatRootIds = new Set(board.cards.filter((card) => card.repeatEnabled || card.repeatStart).map((card) => card.id))
+    return {
+      ...board,
+      titleAutoGenerated: board.titleAutoGenerated === true,
+      focusMinutes: Number(board.focusMinutes) || 0,
+      pomodoroCount: Number(board.pomodoroCount) || 0,
+      status,
+      executionMode: board.executionMode === 'serial' ? 'serial' : 'parallel',
+      filter: { waiting: board.filter?.waiting !== false, staged: board.filter?.staged === true, in_progress: board.filter?.in_progress !== false, done: board.filter?.done === true, abandoned: board.filter?.abandoned === true, deleted: false },
+      statusChangedAt: status === 'active' ? null : board.statusChangedAt || new Date().toISOString(),
+      cards: normalizeCardHierarchy(board.cards.map((card) => ({
+        ...card,
+        titleAutoGenerated: card.titleAutoGenerated === true,
+        repeatWeekdays: Array.isArray(card.repeatWeekdays) ? card.repeatWeekdays.filter((day) => Number.isInteger(day) && day >= 0 && day <= 6) : [],
+        repeatMonthDays: Array.isArray(card.repeatMonthDays) ? card.repeatMonthDays.filter((day) => Number.isInteger(day) && day >= 1 && day <= 31) : [],
+        repeatAutoAbandonEnabled: card.repeatAutoAbandonEnabled === true,
+        repeatAutoAbandonAfter: Math.max(1, Math.floor(Number(card.repeatAutoAbandonAfter) || 1)),
+        repeatDueEnabled: card.repeatDueEnabled === true,
+        repeatDueInterval: Math.max(1, Math.floor(Number(card.repeatDueInterval) || 1)),
+        repeatDueUnit: ['minute', 'hour', 'day', 'week', 'month'].includes(String(card.repeatDueUnit)) ? card.repeatDueUnit : 'hour',
+        repeatCycleInterval: card.repeatInstance ? Math.max(1, Math.floor(Number(card.repeatCycleInterval) || 1)) : null,
+        repeatCycleUnit: card.repeatInstance && ['minute', 'hour', 'day', 'week', 'month'].includes(String(card.repeatCycleUnit))
+          ? card.repeatCycleUnit
+          : null,
+        tagIds: Array.isArray(card.tagIds) ? card.tagIds.filter((id) => typeof id === 'string') : [],
+        dueAt: card.isDirectory === true || card.repeatEnabled === true ? null : card.dueAt,
+        triggerAt: card.triggerAt || (card.repeatInstance === true || Boolean(card.parentId && card.dueAt && legacyRepeatRootIds.has(card.parentId))
+          ? card.dueAt || null
+          : null),
+        availableAt: card.isDirectory === true || card.repeatEnabled === true ? null : card.availableAt || null,
+        repeatInstance: card.repeatInstance === true || Boolean(card.parentId && (card.triggerAt || card.dueAt) && legacyRepeatRootIds.has(card.parentId)),
+        isDirectory: card.isDirectory === true || card.repeatEnabled === true,
+        status: card.status === 'pending' ? 'in_progress' : card.status,
+        startedAt: card.startedAt || (card.status === 'in_progress' ? card.createdAt || null : null),
+        statusBeforeDelete: card.status === 'deleted'
+          ? card.statusBeforeDelete === 'staged' || card.statusBeforeDelete === 'done' || card.statusBeforeDelete === 'abandoned' ? card.statusBeforeDelete : 'in_progress'
+          : null,
+        statusChangedAt: card.status === 'deleted' ? card.statusChangedAt || card.updatedAt || null : null
+      })))
+    }
+  })
+  const focusRecords: StoredState['focusRecords'] = Array.isArray(value.focusRecords) ? value.focusRecords.flatMap((record) => {
+    if (!record || typeof record !== 'object' || typeof record.id !== 'string' || !record.id
+      || (record.targetType !== 'card' && record.targetType !== 'board' && record.targetType !== 'project')
+      || typeof record.targetId !== 'string' || !record.targetId || typeof record.completedAt !== 'string') return []
+    return [{
+      id: record.id,
+      targetType: record.targetType,
+      targetId: record.targetId,
+      projectId: typeof record.projectId === 'string' && record.projectId ? record.projectId : null,
+      completedAt: record.completedAt,
+      minutes: Math.max(0, Number(record.minutes) || 0),
+      pomodoros: Math.max(0, Number(record.pomodoros) || 0)
+    }]
+  }) : []
+  const normalized: StoredState = {
+    ...value,
+    focusRecords,
+    boards,
+    boardDisplaySettings: value.boardDisplaySettings && typeof value.boardDisplaySettings === 'object' ? value.boardDisplaySettings : {},
+    tagViewSettings: value.tagViewSettings && typeof value.tagViewSettings === 'object' ? value.tagViewSettings : {},
+    themeSettings: normalizeStoredThemeSettings(value.themeSettings),
+    projects: Array.isArray(value.projects) ? value.projects.map((project) => ({ ...project, titleAutoGenerated: project.titleAutoGenerated === true, focusMinutes: Number(project.focusMinutes) || 0, pomodoroCount: Number(project.pomodoroCount) || 0, archivedAt: project.archivedAt || null })) : [],
+    tags: Array.isArray(value.tags) ? value.tags.map((tag) => ({ ...tag, titleAutoGenerated: tag.titleAutoGenerated === true, deletedAt: tag.deletedAt || null })) : [],
+    lastProjectId: typeof value.lastProjectId === 'string' && value.lastProjectId ? value.lastProjectId : null,
+    lastView: ['boards', 'inbox', 'flagged', 'overdue', 'tags', 'statistics', 'settings'].includes(value.lastView) ? value.lastView : 'boards',
+    displaySettings: { language, boardColumns, boardWidth, boardHeight, fontSize, dockTimerEnabled, statusBarTimerEnabled, inAppFocusBannerEnabled },
+    inboxSettings: {
+      waiting: value.inboxSettings?.waiting !== false,
+      staged: value.inboxSettings?.staged === true,
+      in_progress: value.inboxSettings?.in_progress !== false,
+      done: value.inboxSettings?.done === true,
+      abandoned: value.inboxSettings?.abandoned === true,
+      deleted: false
+    },
+    importantSettings: {
+      waiting: value.importantSettings?.waiting !== false,
+      staged: value.importantSettings?.staged === true,
+      in_progress: value.importantSettings?.in_progress !== false,
+      done: value.importantSettings?.done === true,
+      abandoned: value.importantSettings?.abandoned === true,
+      deleted: false
+    },
+    pageFilterSettings: {
+      pageFocusTargets,
+      scheduleTab,
+      calendarView,
+      calendarProjectIds: normalizeIds(pageFilterSettings?.calendarProjectIds),
+      scheduleProjectIds: normalizeIds(pageFilterSettings?.scheduleProjectIds),
+      overdueProjectIds: normalizeIds(pageFilterSettings?.overdueProjectIds),
+      statisticsProjectIds: normalizeIds(pageFilterSettings?.statisticsProjectIds),
+      calendarFilter: {
+        waiting: pageFilterSettings?.calendarFilter?.waiting !== false,
+        staged: pageFilterSettings?.calendarFilter?.staged !== false,
+        in_progress: pageFilterSettings?.calendarFilter?.in_progress !== false,
+        done: pageFilterSettings?.calendarFilter?.done !== false,
+        abandoned: pageFilterSettings?.calendarFilter?.abandoned === true,
+        deleted: false
+      },
+      scheduleFilter: {
+        waiting: pageFilterSettings?.scheduleFilter?.waiting !== false,
+        staged: pageFilterSettings?.scheduleFilter?.staged !== false,
+        in_progress: pageFilterSettings?.scheduleFilter?.in_progress !== false,
+        done: pageFilterSettings?.scheduleFilter?.done !== false,
+        abandoned: pageFilterSettings?.scheduleFilter?.abandoned === true,
+        deleted: false
+      },
+      overdueFilter: {
+        waiting: pageFilterSettings?.overdueFilter?.waiting !== false,
+        staged: pageFilterSettings?.overdueFilter?.staged === true,
+        in_progress: pageFilterSettings?.overdueFilter?.in_progress !== false,
+        done: pageFilterSettings?.overdueFilter?.done === true,
+        abandoned: pageFilterSettings?.overdueFilter?.abandoned === true,
+        deleted: false
+      },
+      calendarFlaggedOnly: pageFilterSettings?.calendarFlaggedOnly === true,
+      scheduleFlaggedOnly: pageFilterSettings?.scheduleFlaggedOnly === true,
+      overdueFlaggedOnly: pageFilterSettings?.overdueFlaggedOnly === true,
+      importantProjectIds: normalizeIds(pageFilterSettings?.importantProjectIds),
+      selectedTagId: typeof pageFilterSettings?.selectedTagId === 'string' && pageFilterSettings.selectedTagId
+        ? pageFilterSettings.selectedTagId
+        : null,
+      tagProjectIds: normalizeIds(pageFilterSettings?.tagProjectIds),
+      tagCardStatus,
+      childDisplaySettings: Object.fromEntries(Object.entries(pageFilterSettings?.childDisplaySettings || {}).flatMap(([cardId, raw]) => {
+        if (!raw || typeof raw !== 'object') return []
+        return [[cardId, {
+          waiting: raw.waiting !== false,
+          staged: raw.staged === true,
+          in_progress: raw.in_progress !== false,
+          done: raw.done === true,
+          abandoned: raw.abandoned === true,
+          deleted: false
+        }]]
+      })),
+      mergeRepeats: {
+        important: pageFilterSettings?.mergeRepeats?.important === true,
+        overdue: pageFilterSettings?.mergeRepeats?.overdue === true,
+        tags: pageFilterSettings?.mergeRepeats?.tags === true,
+        calendar: pageFilterSettings?.mergeRepeats?.calendar === true,
+        schedule: pageFilterSettings?.mergeRepeats?.schedule === true
+      },
+      search: {
+        resultTypes: Array.isArray(pageFilterSettings?.search?.resultTypes)
+          ? [...new Set(pageFilterSettings.search.resultTypes.filter((value) => value === 'project' || value === 'board' || value === 'card'))]
+          : [],
+        lifecycles: Array.isArray(pageFilterSettings?.search?.lifecycles)
+          ? [...new Set(pageFilterSettings.search.lifecycles.filter((value) => value === 'active' || value === 'archived' || value === 'deleted'))]
+          : [],
+        cardStatuses: Array.isArray(pageFilterSettings?.search?.cardStatuses)
+          ? [...new Set(pageFilterSettings.search.cardStatuses.filter((value) => value === 'waiting' || value === 'in_progress' || value === 'staged' || value === 'done' || value === 'abandoned'))]
+          : [],
+        flaggedOnly: pageFilterSettings?.search?.flaggedOnly === true,
+        mergeRepeats: pageFilterSettings?.search?.mergeRepeats !== false,
+        projectId: typeof pageFilterSettings?.search?.projectId === 'string' && pageFilterSettings.search.projectId
+          ? pageFilterSettings.search.projectId
+          : null
+      }
+    },
+    focusSettings: { durationMinutes },
+    scheduleSettings: {
+      defaultStartTime: normalizeTime(value.scheduleSettings?.defaultStartTime, DEFAULT_SCHEDULE_SETTINGS.defaultStartTime),
+      defaultDueTime: normalizeTime(value.scheduleSettings?.defaultDueTime, DEFAULT_SCHEDULE_SETTINGS.defaultDueTime),
+      repeatDefaultStartTime: normalizeTime(value.scheduleSettings?.repeatDefaultStartTime, DEFAULT_SCHEDULE_SETTINGS.repeatDefaultStartTime),
+      repeatHourlyStartMinute: Math.min(59, Math.max(0, Math.floor(Number(value.scheduleSettings?.repeatHourlyStartMinute) || 0))),
+      repeatHourlyDurationMinutes: Math.max(1, Math.floor(Number(value.scheduleSettings?.repeatHourlyDurationMinutes) || DEFAULT_SCHEDULE_SETTINGS.repeatHourlyDurationMinutes)),
+      repeatLongDurationHours: Math.max(1, Math.floor(Number(value.scheduleSettings?.repeatLongDurationHours) || DEFAULT_SCHEDULE_SETTINGS.repeatLongDurationHours)),
+      repeatEarlyCompletionLimit
+    },
+    shortcuts
+  }
+  if (Array.isArray(value.projects)) return normalized
+  if (!value.boards.length) return { ...normalized, projects: [] }
+  const now = new Date().toISOString()
+  const project: StoredProject = {
+    id: 'default-project', title: '默认项目', titleAutoGenerated: true, color: '#657df0', sort: 0, focusMinutes: 0, pomodoroCount: 0, createdAt: now, updatedAt: now, deletedAt: null, archivedAt: null
+  }
+  return { ...normalized, projects: [project], boards: normalized.boards.map((board) => ({ ...board, projectId: project.id })) }
+}

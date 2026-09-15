@@ -1,0 +1,82 @@
+import type { PageFilterSettings, ShortcutSettings, ThemePalette } from '../types'
+
+export const DEFAULT_PAGE_FILTER_SETTINGS: PageFilterSettings = {
+  pageFocusTargets: {},
+  scheduleTab: 'overdue',
+  calendarView: 'month',
+  calendarProjectIds: [],
+  scheduleProjectIds: [],
+  overdueProjectIds: [],
+  statisticsProjectIds: [],
+  calendarFilter: { waiting: true, staged: true, in_progress: true, done: true, abandoned: false, deleted: false },
+  scheduleFilter: { waiting: true, staged: true, in_progress: true, done: true, abandoned: false, deleted: false },
+  overdueFilter: { waiting: true, staged: false, in_progress: true, done: false, abandoned: false, deleted: false },
+  calendarFlaggedOnly: false,
+  scheduleFlaggedOnly: false,
+  overdueFlaggedOnly: false,
+  importantProjectIds: [],
+  selectedTagId: null,
+  tagProjectIds: [],
+  tagCardStatus: 'in_progress',
+  childDisplaySettings: {},
+  mergeRepeats: {
+    important: false,
+    overdue: false,
+    tags: false,
+    calendar: false,
+    schedule: false
+  },
+  search: {
+    resultTypes: [],
+    lifecycles: [],
+    cardStatuses: [],
+    flaggedOnly: false,
+    mergeRepeats: true,
+    projectId: null
+  }
+}
+
+export const DEFAULT_SCHEDULE_SETTINGS = {
+  defaultStartTime: '08:00',
+  defaultDueTime: '17:00',
+  repeatDefaultStartTime: '08:00',
+  repeatHourlyStartMinute: 0,
+  repeatHourlyDurationMinutes: 50,
+  repeatLongDurationHours: 10,
+  repeatEarlyCompletionLimit: 7
+} as const
+
+export const COLORS = [
+  '#5b8def',
+  '#9b7de5',
+  '#ec6f8c',
+  '#e7a33e',
+  '#42a57c',
+  '#4aa8b8'
+] as const
+
+export const FOCUS_CREDIT_THRESHOLD = 1 / 5
+
+export const DEFAULT_THEME_PALETTE: ThemePalette = {
+  color: '#b3b3b3',
+  projectBrightness: 94,
+  boardBrightness: 79,
+  cardBrightness: 94,
+  cornerRadius: 0
+}
+
+export const DEFAULT_SHORTCUTS: ShortcutSettings = {
+  inbox: 'CommandOrControl+Shift+I',
+  projectTabs: 'Command+1',
+  projectViews: 'Control+Alt+1',
+  planTabs: 'Command+1',
+  boards: 'Command+Shift+P',
+  tags: 'Command+Shift+T',
+  settings: 'Command+Shift+S',
+  plan: 'Command+Shift+C',
+  search: 'Command+Shift+F',
+  newSiblingCard: 'Command+N',
+  newChildCard: 'Command+Shift+N',
+  undo: 'Command+Z',
+  redo: 'Command+Shift+Z'
+}

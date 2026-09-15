@@ -8,12 +8,17 @@
   "private": true,
   "scripts": {
     "dev": "electron-vite dev",
-    "build": "npm run typecheck && electron-vite build",
+    "build": "npm run check:i18n && npm run typecheck && electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "check:i18n": "node scripts/check-localization.mjs",
     "pack": "npm run build && electron-builder --dir",
     "dist": "npm run build && electron-builder",
-    "dist:mac": "npm run build && electron-builder --mac"
+    "dist:mac": "npm run build && electron-builder --mac",
+    "check:mas": "node scripts/check-mas-readiness.mjs",
+    "check:mas:artifact": "node scripts/check-mas-artifact.mjs",
+    "dist:mas:dev": "npm run check:mas -- --development && npm run build && electron-builder --mac mas-dev",
+    "dist:mas": "npm run check:mas -- --distribution && npm run build && electron-builder --mac mas"
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.2",
@@ -36,7 +41,7 @@
     "vite": "^7.1.3"
   },
   "build": {
-    "appId": "com.vistask.desktop",
+    "appId": "com.seanran.vistask",
     "productName": "Vistask",
     "asar": true,
     "directories": {
@@ -54,8 +59,25 @@
         "dmg",
         "zip"
       ],
-      "identity": null,
       "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
+    "mas": {
+      "type": "distribution",
+      "entitlements": "build/entitlements.mas.plist",
+      "entitlementsInherit": "build/entitlements.mas.inherit.plist",
+      "provisioningProfile": "build/Vistask_MAS.provisionprofile",
+      "hardenedRuntime": false,
+      "forceCodeSigning": true,
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
+    "masDev": {
+      "type": "development",
+      "identity": "Apple Development: Shaoqiang Ran (5ALBZ25376)",
+      "entitlements": "build/entitlements.mas.plist",
+      "entitlementsInherit": "build/entitlements.mas.inherit.plist",
+      "provisioningProfile": "build/Vistask_Development.provisionprofile",
+      "hardenedRuntime": false,
+      "forceCodeSigning": true
     },
     "dmg": {
       "artifactName": "${productName}-${version}-${arch}.${ext}",

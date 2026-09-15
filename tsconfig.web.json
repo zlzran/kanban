@@ -3,7 +3,9 @@
   "include": [
     "src/renderer/src/**/*",
     "src/renderer/src/**/*.tsx",
-    "src/preload/index.d.ts"
+    "src/preload/index.d.ts",
+    "src/shared/**/*.ts",
+    "src/shared/**/*.tsx"
   ],
   "compilerOptions": {
     "composite": true,

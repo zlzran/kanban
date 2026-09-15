@@ -17,6 +17,12 @@ dist/
 .env.*
 !.env.example
 
+# Apple signing materials (never commit private signing assets)
+*.p12
+*.cer
+*.provisionprofile
+*.mobileprovision
+
 # Logs
 *.log
 npm-debug.log*

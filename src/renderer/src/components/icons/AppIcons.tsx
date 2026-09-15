@@ -1,0 +1,48 @@
+import type React from 'react'
+
+export function FlagIcon({ filled = false }: { filled?: boolean }): React.JSX.Element {
+  return <svg className={filled ? 'bi bi-flag-fill' : 'bi bi-flag'} viewBox="0 0 16 16" aria-hidden="true">
+    {filled
+      ? <path d="M4 1.35C7.12-.18 9.7 3.08 14.5 1v7.1C9.7 10.18 7.12 6.92 4 8.45V15H3V1.72l1-.37Z" />
+      : <path d="M14.778.085A.5.5 0 0 1 15 .5V8a.5.5 0 0 1-.314.464l-.032.013a12.44 12.44 0 0 1-.438.164c-.255.09-.683.228-1.26.368-1.156.28-2.834.559-4.956.559-1.207 0-2.218-.1-3-.242V14.5a.5.5 0 0 1-1 0V.5a.5.5 0 0 1 .757-.429C5.491.51 6.979 1 9 1c1.871 0 3.354-.243 4.369-.49A12.93 12.93 0 0 0 14.759.06l.019-.007.004-.002h.001L14.778.085ZM5 1.149v6.725c.74.157 1.721.266 3 .266 2.038 0 3.644-.267 4.72-.528A11.72 11.72 0 0 0 14 7.199V1.162c-.33.1-.717.2-1.162.308C11.745 1.735 10.184 2 8 2c-1.854 0-3.32-.393-4-.702v-.149Z" />}
+  </svg>
+}
+
+export function ClockIcon(): React.JSX.Element {
+  return <svg className="bi bi-clock" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.6" /><path d="M8 4.25V8l2.45 1.45" /></svg>
+}
+
+export function OverdueIcon(): React.JSX.Element {
+  return <svg className="overdue-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.2v5.2l3.3 2M12 3.5V2M5.9 5.9 4.8 4.8" /></svg>
+}
+
+export function SearchIcon(): React.JSX.Element {
+  return <svg className="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.5" /><path d="m15.7 15.7 4.1 4.1" /></svg>
+}
+
+export function MoreIcon(): React.JSX.Element {
+  return <svg className="more-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
+}
+
+export function EyeIcon(): React.JSX.Element {
+  return <svg className="bi bi-eye" viewBox="0 0 16 16" aria-hidden="true"><path d="M16 8s-3-5.5-8-5.5S0 8 0 8s3 5.5 8 5.5S16 8 16 8ZM1.17 8a13.1 13.1 0 0 1 1.66-2.04C4.12 4.67 5.88 3.5 8 3.5s3.88 1.17 5.17 2.46A13.1 13.1 0 0 1 14.83 8a13.1 13.1 0 0 1-1.66 2.04C11.88 11.33 10.12 12.5 8 12.5s-3.88-1.17-5.17-2.46A13.1 13.1 0 0 1 1.17 8Z" /><path d="M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM6.5 8a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0Z" /></svg>
+}
+
+export function CardTextIcon(): React.JSX.Element {
+  return <svg className="bi bi-card-text" viewBox="0 0 16 16" aria-hidden="true"><rect x="1" y="2" width="14" height="12" rx="1.5" /><path d="M3.5 5.5h9M3.5 8h6M3.5 10.5h7.5" /></svg>
+}
+
+export function AssignIcon(): React.JSX.Element {
+  return <svg className="assign-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h8.5v4H20M16.5 7l3.5 3.5-3.5 3.5M4 10.5v7h12v-3" /></svg>
+}
+
+export function CardActionIcon({ name }: { name: 'focus' | 'delete' }): React.JSX.Element {
+  if (name === 'focus') return <svg className="tomato-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 8.2-2.4 2.3-.8 3.6.9 3.5 2.8 2.5 4.5.8 4.5-.8 2.8-2.5.9-3.5-.8-3.6L17 8.2" /><path d="m12 8.8-2.5 1.4.7-2.8-3.1-.8 3-1.1-1.8-2.2 3.4 1.2L12.5 2l1 2.5 3.2-1.2-1.8 2.2 3 1.1-3.1.8.7 2.8L12 8.8Z" /></svg>
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h15M9 7V4.5h6V7m3 0-.7 12H6.7L6 7m4 4v5m4-5v5" /></svg>
+}
+
+export function OverflowIcon({ direction }: { direction: 'right' | 'down' }): React.JSX.Element {
+  return <svg className={`bi bi-chevron-double-${direction}`} viewBox="0 0 16 16" aria-hidden="true">
+    {direction === 'right' ? <><path d="m1.5 3 5 5-5 5" /><path d="m9 3 5 5-5 5" /></> : <><path d="m3 1.5 5 5 5-5" /><path d="m3 9 5 5 5-5" /></>}
+  </svg>
+}
