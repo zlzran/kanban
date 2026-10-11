@@ -1,0 +1,269 @@
+# Cardex / Vistask Agent Guide
+
+This file is the working contract for coding agents in this repository. Read it before changing code. Prefer the current implementation when this file and old chat history disagree, and ask only when a product decision would materially change behavior.
+
+## Product
+
+Cardex (currently packaged as `Vistask`) is a macOS-first Electron task manager built around projects, kanbans, hierarchical cards, schedules, recurrence, focus timers, statistics, and Markdown notes.
+
+The application remains task-first. Notes are a distinct card type with Markdown content and deliberately limited task behavior.
+
+In English UI copy, use **kanban**, not **board**, except for internal code identifiers and technical documentation where `Board` is the established type name.
+
+## Stack and boundaries
+
+- Electron + electron-vite + React 19 + TypeScript.
+- SQLite persistence lives in the Electron main process.
+- Renderer code must use the typed `window.api` bridge; Node integration is not available in the renderer.
+- Shared types, defaults, normalizers, and utilities live under `src/shared`.
+- New platform-neutral business use cases and persistence/runtime ports live under `src/application`. They must not import React, Electron, renderer/main modules, DOM APIs, or browser storage.
+- Main-process storage and IPC live under `src/main`.
+- UI features live under `src/renderer/src/features`; domain calculations live under `domain`, state-changing workflows under `operations`, and application coordination in `App.tsx`.
+- Renderer access to workspace persistence goes through the adapter under `src/renderer/src/platform`; do not add direct `window.api` workspace calls to business, domain, or feature code.
+- The production note editor is the block editor. Every note uses a versioned `blocks_v1` document with stable block ids as its authority. `BoardCard.content` is only the generated Markdown projection used by search, export, and compact card surfaces; it is never an editable source or fallback document.
+
+## Data safety
+
+- Workspaces are user-selected SQLite files and may live at arbitrary paths.
+- Opening a workspace must use it in place; never silently copy or relocate it.
+- Removing a workspace removes only the app's reference. It must not delete the database file.
+- A missing or inaccessible workspace must still be removable from the app.
+- Do not expose raw IPC, SQLite, stack-trace, or system error wording to users. Translate failures into direct, actionable language.
+- Preserve backward compatibility in schema changes. Update types, schema/migrations, readers, writers, and normalizers together.
+- Never assume an existing workspace has newly introduced fields.
+
+## Current card model
+
+The authoritative model is `cardType: task | note | directory | recurrence_rule`. Legacy `kind`, `contentMode`, `isDirectory`, `repeatEnabled`, `noteArchivedAt`, and combined `status` fields remain mirrored during the compatibility migration and must not diverge from the authoritative fields.
+
+- Notes use block documents with generated Markdown/plain-text projections and shared execution/lifecycle statuses. They may be marked important, but have no schedule, overdue state, recurrence, focus/pomodoro, or task statistics.
+- Notes may be roots or children of directories/notes; ordinary tasks cannot parent notes, and notes cannot parent ordinary tasks.
+- Directories may contain directories, tasks, notes, and recurrence rules. Directories do not contribute their own time, importance, focus, or statistics.
+- A recurrence rule is a non-executable generator. Only its generated task instances may be children; instances cannot be manually added or independently dragged away from their rule.
+- `generatedByRuleId` records generation ownership separately from visual hierarchy.
+
+## Status, hierarchy, and recurrence invariants
+
+- Execution statuses are `staged`, `in_progress`, `done`, and `paused`. Legacy `abandoned` is displayed and migrated as `paused`.
+- Lifecycle statuses are `normal`, `archived`, and `deleted`; lifecycle changes preserve execution status. Card-level `archived` is retained only for backward compatibility with existing workspaces and is not a user action.
+- Cards cannot be archived directly. Historical archived cards and deleted cards never enter ordinary views; they remain available only in data management for restoration or permanent deletion.
+- Only projects and kanbans can be archived. Archiving one gives its descendants an inherited effective archive state without overwriting their own lifecycle or execution state. Restoring the parent reveals only descendants whose own lifecycle is normal; independently archived or deleted kanbans and legacy archived/deleted cards stay that way. Recurrence resumes only for kanbans that become effectively active.
+- Completing any parent card hides and disables its descendants without overwriting their execution states. Reopening it reveals them again. Paused, Someday, and future-start ancestors keep descendants visible but waiting; restoring the ancestor automatically removes only that inherited restriction.
+- Parent completion confirmations and last-child checks use target-scoped recursive SQLite summaries. They must include unloaded descendants without hydrating the branch or scanning unrelated resident cards.
+- Pausing a recurrence rule stops new generation and leaves generated instances unchanged.
+- Completing a recurrence rule stops generation and hides/disables its instances. Completed instances remain in historical statistics; unfinished instances do not count. Reopening the rule restores unfinished instances with their preserved statuses and does not backfill the closed period.
+- Deleting a directory/rule applies an inherited effective lifecycle to descendants. Child lifecycle values are not overwritten, so restoration is lossless; permanently deleting a rule also deletes its generated instances.
+- Deleted recurring instances do not block recurrence order. The first subsequent unfinished instance can become in progress.
+- Recurring-parent child display defaults to excluding waiting cards.
+- Minute recurrence: first trigger is the nearest valid time after enabling; do not backfill missed pre-enable trigger points.
+- Minute recurrence start offset is seconds after trigger (default `0`); due offset is seconds after start (default `60`).
+- Hour recurrence default start minute is configurable from `0` to `59`.
+- Day/week/month recurrence defaults to the trigger date at the configured default time (currently 08:00).
+- Pausing recurrence preserves recurrence identity. Do not implement pause by disabling recurrence.
+- Generated recurrence children cannot be manually added or dragged as ordinary cards.
+- Generated recurrence children use a compact double-arrow recurrence icon in the add-subcard action slot; its size and visual weight match the previous compact badge. Do not show a separate “Repeat” text badge in the title area.
+- Hovering or clicking a generated recurrence child's recurrence icon shows its recurrence details: the generated-child explanation, the full project/kanban/rule-card path, and the triggering instance time. Clicking pins the same popover until it is dismissed.
+- Parent cards are expanded by default. Any parent showing more than five filtered children uses an internal scroll area sized to the first five children.
+- Be cycle-safe whenever traversing parents or descendants.
+
+## Views and navigation
+
+- Projects, view selection, pin state, filters, and page focus are persistent and should survive refresh/restart.
+- The system inbox and project inboxes are mutually exclusive. The system inbox contains cards with neither a project nor a kanban and is shown on the sidebar Inbox page. Every project separately owns one fixed project inbox kanban for cards that belong to that project but have no ordinary kanban. A project inbox appears first when visible and cannot be renamed, reordered, moved, archived, or deleted. Its project-level visibility setting hides only the kanban surface; it does not move or delete its cards.
+- The card action assignment icon appears only in inboxes: in the system inbox it is labeled “Assign project” and selects a project plus kanban; in a project inbox it is labeled “Assign kanban” and selects an ordinary kanban in that project. Other views do not show this shortcut icon.
+- In both system and project inbox card action rows, the assignment icon sits immediately to the right of the delete icon.
+- Task view can show task, directory-style, and unarchived note cards. Task view and Status view are permanent project-toolbar actions. Notes view appears there automatically only while the project has at least one non-archived, non-deleted note, determined through a narrow SQLite existence query. These three built-in views do not appear in View management; pinning there applies only to custom tag views.
+- Cards added from a project status view or tag view are stored in that project's inbox kanban, then initialized with the selected status or tag dimensions. `waiting` remains a derived state and cannot be assigned directly.
+- A tag view may optionally map each displayed tag combination to an execution status. The mapping is event-driven: apply it only when a drag in that exact tag view actually changes the card's tag combination. Do not reconcile existing mismatches on load, refresh, view entry, mapping edits, or background work. An unmapped target changes tags only.
+- Status view reads the selected project's active cards through its own stable-cursor SQLite query. It must not depend on cards previously hydrated by Task view or on virtual status-kanban ids to trigger real-kanban pagination.
+- Tag views always show individual recurring cards and do not expose a hide/merge-repeat setting.
+- New tag views select every ordinary card-status filter by default; deleted cards remain excluded.
+- Notes view fills the project content region and uses a left kanban/note outline plus a right block editor.
+- Notes view can create and manage kanbans. Its kanban menu reuses the main kanban management component but hides execution mode.
+- Deferred note kanbans must remain visible while their first card page loads, even when empty-container filtering is enabled. Show loading state and persisted counts instead of presenting unloaded kanban shells as genuinely empty.
+- Notes view supports dragging notes to reorder siblings, reparent them under another note or kanban, and move them between kanbans. Kanbans can be reordered but cannot become children.
+- When Notes view hides empty kanbans and directories, a newly created/renamed empty kanban and the currently selected empty directory receive a temporary visibility exemption. Resume the saved filter after editing finishes or selection leaves; never force the filter off merely to create content.
+- “Locate in project” is temporary and user-controlled. It may reveal filtered ancestors/statuses without modifying saved filters.
+- Locating a note from search temporarily switches to the owning project's Notes view and selects the note there. When locating ends, the user may either return to the prior location—including its project/view/filter state and an originating search session—or remain in the located project's Notes view. Locating other active cards continues to use the main project view; temporary reveal filters are never persisted.
+- Locating an archived or deleted search result opens its exact row in Data Management without restoring it. If the lifecycle is inherited, locate the nearest archived/deleted ancestor that owns the effective state. The user can return to the complete prior location, including the originating search session.
+- Switching projects, kanbans, cards, views, pages, or tags is navigation, not a data mutation. Do not add these actions to undo history or show completion banners.
+- Clicking blank canvas space may clear the current card/kanban selection. Clicking project tabs, navigation, filters, toolbars, or other controls must not clear it.
+- Persist current focus target by page. Keyboard arrows navigate visible cards/hierarchy without changing filters.
+
+## Important interaction rules
+
+- `Command+N`: add a sibling immediately above the selected card.
+- `Command+Shift+N`: add a child to the selected card, respecting hierarchy constraints.
+- `Command+E`: edit selected card content and remain user-configurable in settings.
+- When an action is disallowed, use the bottom in-app notice for important feedback.
+- Routine success notices and navigation notices are disabled. Keep critical validation and failure notices.
+- Menus toggle closed when their trigger is clicked again. Avoid close-then-reopen event races.
+- Popovers and menus must render above sidebars, kanbans, and clipped containers. Prefer the existing document-body portal patterns.
+- Hover tooltips use a 1.2-second delay.
+- Date/time pickers toggle closed when their trigger is clicked again.
+- Validate start/due ordering on focus loss. Do not silently rewrite either value; invalid values must block closing until corrected.
+- After a card status selector changes a status that current filters would hide, keep the card visible briefly in its original surface with the new status shown, then let normal filtering remove it. Persist the status immediately; the feedback delay is visual only.
+- Clicking the status selector of a waiting card lists every active blocker in a compact message and offers both “Start now” and “Complete anyway”. “Start now” changes future start times on the card/ancestor chain to one minute before the current time so minute-precision comparisons cannot leave the card waiting, and moves affected nodes to the front of their sequential sibling queues, applying both when needed, then explains the result in the bottom important notice. “Complete anyway” changes only the card status; it does not clear start times, reorder cards, or alter dependency states.
+- Waiting task cards use a compact yellow hourglass action icon. Hovering shows and clicking pins a detail popover that identifies the waiting state and lists every current blocker without omission, including sequential parent/kanban execution, unfinished dependencies, and future start times when applicable.
+
+## Date and schedule display
+
+- If no start time exists, show due time.
+- Before a configured start, show start time; after start, show due time.
+- Distinguish not-started, started, and overdue using semantic colors and tooltip text; do not prepend time icons.
+- For today, show only hour/minute. For other dates in the current year, show date only. For a different year, include the two-digit year.
+- Calendar today/week layouts display the time scale on the left, following the Google Calendar convention.
+- The planning page exposes Calendar, Schedule, and Overdue. Schedule is a progressively paged date-grouped list: each section has a date/weekday header and each row preserves the complete available time range and kanban color while embedding the ordinary card content, tags, and action controls. The embedded card is visually flat and shares the row background with the time area in normal, hover, and selected states; do not add a separate card surface, border, or shadow. Because the full time range is already shown at the left, the embedded card's time action is icon-only while remaining clickable for editing. It follows the other action icons' visibility behavior: hidden normally and revealed on card hover or keyboard focus, even when a time is already configured.
+- Calendar Today uses the left time axis as its creation control, divided into 30-minute hit areas. Hover highlights the corresponding half-hour and clicking creates a task whose start time is that slot's beginning, regardless of cards in the content area. The content area itself must not create cards. If exactly one project is selected by the calendar filter, use that project's inbox; otherwise use the system inbox.
+- Calendar cards are dedicated lightweight event summaries in Today, Week, and Month. Every card uses the same two-line layout: title on the first line and fixed start-time/due-time slots on the second line. If either endpoint is absent, its slot remains visually empty so alignment is preserved. Never render a status selector, card content, tags, recurrence badges, or action icons on the calendar surface.
+- Clicking a Calendar event summary opens the same full card presentation used on ordinary card surfaces in a floating popover; this applies consistently to Today, Week, and Month.
+- Same-day cards with both endpoints use their real start-to-due duration as timeline height, subject to a minimum readable height. Cards with only a start or only a due time use a compact fixed-height point event and label the available endpoint explicitly. Cards without either endpoint do not enter Calendar.
+- Cards whose start and due times cross a date boundary appear once at the due date and exact due-time grid position. They do not use a multi-day strip or span intermediate date cells. Same-day ranges continue to show both endpoints and truthful duration height.
+- Today and Week calculate overlap lanes from each date column's actual rendered width. Simultaneous or intersecting entries split horizontally when each lane can retain a useful title/time width; narrow columns reduce the lane count and overflow entries remain discoverable. Duration height remains truthful. The time axis remains the Today creation control, and only the timeline's outer scrollbar is used.
+
+## Focus timer
+
+- Timer authority belongs in the Electron main process.
+- The status bar, Dock icon, and in-app banner are display outputs of the same timer state.
+- Status-bar progress display defaults on and is configurable. Dock, status-bar, and in-app banner controls belong together at the bottom of Display settings.
+- Preserve completed focus records even when below a display threshold. Display decimal pomodoro values to one decimal place, with values below `0.1` shown as `0`.
+
+## Visual system
+
+- Respect the active user theme. For themes with a clear hue, controls, hover, and selection should use that hue family with different depth/foreground/background values.
+- Use the brand color only when the active theme is effectively neutral/achromatic.
+- Preserve independent semantic colors: danger/error red, warning colors, and neutral/disabled gray.
+- Default-theme card selection uses the established filled highlight. Other themes use the established left selection stripe. Kanban selection uses its themed hover-style outline/accent treatment.
+- Do not mix brand hover colors with theme-colored selected states.
+- Dialogs, menus, pickers, and popovers must follow the selected theme, including Apple glass.
+- Filter-bar typography is globally consistent.
+- Avoid adding icons to text-only status or menu items where the existing product rule removed them.
+- Localized language names are self-identifying: `English` stays English and `简体中文` stays Chinese regardless of current locale.
+
+## Notes editor
+
+- The block editor is dynamically imported so normal task workflows do not pay its startup cost. Persist the block document, its Markdown/plain-text projections, the block lookup index, and outgoing entity references in one SQLite transaction.
+- Block references target stable ids, not text offsets. Notes and task cards may reference a note, a specific note block, or a card. Missing targets remain representable so the UI can show a broken-reference state instead of deleting user content.
+- Task-card references are stored in the entity-reference relation, not encoded into the task's plain-text `content`. Keep only the persisted reference count on ordinary card rows; load reference details on demand so kanban pagination never creates a per-card reference query.
+- Tasks generated from note task items expose a compact persistent source-note marker. Card page queries resolve its note/block origin in one indexed batch, and clicking it opens Notes view at the exact stable source block.
+- A non-empty task-list item automatically creates and persistently binds an ordinary task after the typing debounce. Split half-width `|` or full-width `｜` into task title/content; without a separator, use the first six Unicode characters as the title and the full text as content. Create the task beneath the nearest directory in the owning note's ancestor chain, or at the owning kanban root when no directory exists. The task-list text, task title/content, binding, and completion state stay synchronized in both directions; this binding remains a descriptive `task_binding` reference rather than structural task hierarchy.
+- Do not force `.milkdown-toolbar` into document flow; it is the floating selection toolbar. The persistent toolbar is `.milkdown-top-bar`.
+- Save the block document after a short typing pause and flush on focus loss, note switch, or unmount. Window close is a save-before-close handshake: the main process delays closure, editors synchronously flush final drafts, the renderer waits for all submitted incremental writes, and only then acknowledges closure. Keep `beforeunload` as a fallback; ordinary typing must remain asynchronous.
+- Clicking unused space below the block document moves the caret to the end of the last real block. It must not select ProseMirror's synthetic top-level trailing paragraph, but an existing empty nested block such as a blank list item remains a valid caret target.
+- Note images are copied into the active workspace's `assets/images` directory, deduplicated by content hash, and referenced through `vistask-attachment://image/...` URLs in Markdown. Keep the protocol resolver filename-whitelisted; never persist blob URLs or arbitrary local paths.
+- Selecting Markdown text exposes a “Convert to task cards” action. It converts only the current selection, accepts `Title | Details` with either half-width `|` or full-width `｜`, keeps the original note unchanged, and uses a compact popover to choose a project, kanban, and optional valid task/directory parent. Remember the last successfully used project and kanban.
+- Note image width presets use the image node's persisted ratio as a content-width fraction (25%, 50%, 75%, or 100%). Image captions are not shown. List folding must not change document content; persist stable folded block ids in the lightweight `note_block_folds` app-state record.
+- Theme the block editor through its CSS variables and narrowly scoped `.note-block-editor` selectors. Do not use broad global button/list resets.
+- References navigate through a narrow SQLite target lookup so unloaded targets remain reachable. A block reference opens its owning note, scrolls the exact stable block id into view, and briefly highlights it; missing targets remain visible as unavailable references instead of being silently removed.
+- Inline references and card reference chips show a theme-aware preview after the standard 1.2-second hover delay. Backlinks are navigable and refresh after local reference mutations without polling or scanning the workspace.
+- Hovering a block exposes a compact block menu. Copying a block reference writes the stable block-id Markdown reference to the clipboard; pasting that exact reference into the block editor recreates a navigable reference node. Duplicating a block must mint new block ids, while deleting it removes only that block.
+- The block-menu handle is also the drag handle. Same-parent block reordering moves the existing ProseMirror node so its stable block id and inbound references survive; show a themed before/after insertion line and reject structurally invalid cross-parent drops.
+- The reference picker offers inline Reference and block Embed modes inside the block editor. Embeds store only target identity and resolve their latest SQLite projection on render, local reference changes, and window focus; they remain clickable source links and show an unavailable state without deleting the reference.
+- Newly created empty notes initialize a `blocks_v1` document and first paragraph in the same SQLite transaction as the card, so they open directly in the block editor. A note without a valid block document is invalid data and must surface a direct load failure; do not fall back to `BoardCard.content`.
+- Markdown projections use `vistask-ref://` for inline references and `vistask-embed://` for standalone embeds. Import restores only those schemes into reference nodes, decodes target ids defensively, escapes labels/attributes, and leaves ordinary Markdown links untouched.
+- Block documents sync as the independent `note_document` entity after their owning card. Applying a remote document and rebuilding its block/search/reference projections is one SQLite transaction. Concurrent local and remote document fields create an explicit sync conflict; never silently resolve one by overwriting the other.
+
+## Performance
+
+- Startup must read only shell settings before creating the main window. Do not block first paint on StoreKit/network verification. Initial workspace hydration reads every kanban shell for the restored project plus only the first root-card pages needed for the first rendered kanbans; root-card pages load on visibility/scroll, unrelated active projects are discovered only when selected or when a global surface needs them, and archived/deleted projects remain on demand.
+- Hydration is scope-gated. Entering a project loads all of that project's lightweight kanban shells in one request so kanbans never appear progressively. Once discovered, project and kanban shells remain resident across project switches; do not impose a recent-project count limit or unload them into a dormant cache. Cards inside each kanban remain independently paged, and unvisited projects remain undiscovered until selected. Global surfaces may temporarily hydrate legacy resident card data one kanban per idle turn until each surface has its own database-backed page query; do not restore eager project-wide card hydration.
+- Avoid repeated whole-workspace scans inside per-card loops. Build `Map`/`Set` indexes once per calculation.
+- Skip blocker evaluation for parallel root cards without a future start time; they cannot be waiting. Large workspaces may contain tens of thousands of ordinary in-progress cards.
+- Gate expensive page-specific calculations so hidden pages do not recompute them. Compute calendar entries only on the calendar tab and agenda groups only on the schedule tab.
+- Schedule reads active task rows directly from SQLite with a stable `(effective schedule time, id)` cursor. Filter changes replace the query generation; automatic scroll-boundary loading appends bounded pages without hydrating unrelated projects.
+- Schedule pagination is anchored at the start of today: current/future rows are returned in ascending time order first, followed by past rows in descending order. Entering Schedule therefore lands on today or the nearest upcoming group without hydrating and scanning the full result set in the renderer.
+- Schedule pagination uses the SQLite next-page cursor as its loading authority. Its date-grouped list progressively renders lightweight rows rather than full card components.
+- Every progressively paged user-facing surface must request the next page automatically when its scroll boundary approaches. Loading indicators are status-only and must not require or accept a user click.
+- Reuse the existing compact down-overflow loading indicator on every paged surface. Its visual treatment stays identical; only its size distinguishes project/page, kanban, and parent-card loading scopes.
+- Calendar tabs query SQLite by their exact visible day/week/month range. Fetch scheduled task rows and eligible recurrence rules in bounded cursor pages, cancelling the prior generation when the visible range or filters change; never hydrate projects or rebuild a whole-workspace renderer schedule index for Calendar.
+- Calendar cursor pages must make guaranteed progress while the current range remains active. Yield between pages with cancellable tasks rather than idle-only callbacks, retain the current cursor for transient retries, and restart only when the range or filters actually change.
+- Calendar rendering consumes the bounded card entities returned by its SQLite pages directly. Do not make it wait for those query-cache cards to finish a separate low-priority merge into the shared workspace index; that merge remains supplementary for cross-feature interactions.
+- Calendar query-cache cards must be overlaid with the latest shared-index entity on every workspace-index version change. Shared lookup maps are mutated incrementally and keep stable references, so a memo that depends only on the map object will otherwise retain stale card titles and content until refresh.
+- The sidebar Tag page reads matching active cards directly from SQLite with a stable `(updated_at, id)` cursor. The query is scoped by the selected tag subtree, project filter, and derived status; changing tags on a card refreshes that bounded query only after the narrow write succeeds. Do not hydrate every active project or scan `allCards` for this page.
+- Pagination must bound calculation as well as rendering: do not fully filter, sort, or group a large result set before slicing the first page. Heavy fallback scans must run in cancellable idle chunks and stop immediately when the user leaves the page.
+- Repeated counts and statistics should be maintained incrementally at card, kanban, and project scope. Prefer persisted kanban-level metadata aggregated to projects over renderer-time workspace scans; update affected metadata when a card mutation occurs.
+- Pagination limits detail rows only. Every displayed total, completion/overdue count, focus aggregate, quota, and impact count must come from full SQLite aggregation or incrementally persisted metadata; never derive an authoritative statistic from resident `board.cards` pages.
+- The statistics page loads both card buckets and historical focus totals as project-scoped SQLite aggregates only while Statistics is visible. It must not hydrate project card pages or focus records into renderer state; keep notes, directories, and recurrence rules themselves out of task statistics while preserving completed generated instances.
+- Shared card, kanban, ownership, and hierarchy lookups come from the workspace index hook. Do not add parallel whole-workspace `Map`/`Set` construction in individual pages.
+- Periodic background work must be metadata-gated. Timers and window-focus handlers may compare cached deadlines or dirty versions, but must not poll by scanning the workspace. Rebuild background indexes in cancellable idle chunks after relevant mutations.
+- When a hidden window returns to the foreground, preserve an interaction grace period before resuming autosave, recurrence expansion, or index rebuilding so hover and navigation can paint first.
+- Renderer background workers own reusable pure-computation indexes for unloaded or expensive views. Prepare compact worker payloads in cancellable idle chunks, version every request/result, and never send Markdown content or full workspace snapshots when ids and scheduling metadata are sufficient. Periodic worker refreshes may update time-derived indexes, while React only consumes compact results.
+- Recurrence expansion must receive the ids of kanbans whose cached deadlines are actually due. A rule firing in one kanban must not build card or hierarchy indexes for unrelated kanbans.
+- Global navigation must remain an urgent React update so it can preempt large project renders; do not wrap sidebar/page navigation in `startTransition`. Stop deriving and passing project-only card collections as soon as the active page no longer consumes them.
+- Page-local navigation between Calendar and Overdue must remain inside the owning feature instead of updating the root workspace state. Persist it through the lightweight settings path, and derive tab-specific collections inside that feature so a tab click never rerenders the whole app.
+- The overdue list queries SQLite directly with a stable `(due_at, id)` cursor and returns bounded card pages plus only their kanban shells. It must not trigger cross-project workspace hydration. Keep rendering progressively paged, reset its query/render budget when overdue filters change, and reuse shared lookup maps for the bounded resident results.
+- The Important view queries SQLite directly with a stable `(updated_at, id)` cursor and bounded pages. Project/status/repeat filters belong in that query; opening Important must not hydrate unrelated projects or scan every resident card.
+- Global query indexes are partial whenever practical: overdue, important, and schedule access paths index only active eligible rows. Add or adjust an index together with every new large-card query and verify its ordering matches the cursor.
+- Project kanban surfaces mount every kanban immediately after the project's lightweight kanban shells load. Root cards remain progressively paged with full counts; locating or editing a card must immediately include its root branch in the render budget.
+- Database-backed kanban pagination uses stable `(sort, id)` cursors, not large `OFFSET` scans. Root pages return roots plus persisted direct-child counts, not complete descendant branches. Expanding a parent loads its direct children through their own stable cursor in small idle batches; deeper levels load only when expanded. Locating may load the target ancestor/descendant context directly. Moving a parent across kanbans must update unloaded descendants recursively in SQLite. After hierarchy edits, invalidate only the old and new parent cursors and refresh their direct-child counts from SQLite; never clear every hierarchy page for one local edit.
+- Keep navigation changes out of full undo descriptions and unnecessary persistence work.
+- The renderer must never send a full workspace snapshot to persistence. Every mutation uses an entity-scoped SQLite command, and exit waits only for already submitted incremental writes.
+- The main process must not expose a full-workspace read path. Startup returns shell settings/metadata plus bounded current-surface pages; cards are available only through stable kanban pages, exact context loads, or dedicated aggregate/search queries.
+- Card drag previews must update only the affected kanban references and must not schedule persistence. Commit the final move through the narrow card-position persistence path; never serialize the full workspace merely to save ordering or reparenting.
+- New cards and ordinary moves use sparse numeric sort keys. Insert before a sibling with a midpoint key (or extend the edge by one); do not renumber every sibling merely to add or move one card. Persist only the moved branch positions.
+- Shared active-card indexes must patch changed kanbans incrementally. A structural edit in one project must not rebuild the active-card array for every other project.
+- Database card-page appends must carry an incremental append marker into the shared index hook. Index only the newly returned page; never tear down and rebuild every previously loaded card in that kanban after each cursor advance.
+- On project-local and inbox surfaces, shared renderer indexes must index only the current project plus the system inbox. Unrelated projects remain opaque kanban references; cross-project pages opt into broader card indexes only while they are visible.
+- Cross-project database-backed pages scope shared renderer indexes to the card ids returned by their current bounded query pages. Merely opening Calendar, Overdue, Important, or Tags must not index every resident card in every selected project.
+- Cards and kanban shells injected only for a global database-backed page are query-cache objects. Track them separately and evict them from renderer state when leaving that page or changing its subpage, without issuing persistence deletions or removing cards that were already resident through project pagination.
+- Search queries SQLite directly and returns a bounded result page; opening search must not hydrate projects or rebuild a renderer-side whole-workspace text index. Locating an unloaded result loads only its kanban metadata, the target ancestor path, and a bounded window of 20 neighboring root branches on either side of the target root.
+- Recurrence deadline discovery runs through an indexed SQLite query. UI timers only trigger the query; they must not scan resident kanbans, rebuild renderer recurrence indexes, or prepare workspace payloads. Load and expand only the due rule branches, persist their card deltas immediately, and patch a resident kanban only when that rule is currently loaded.
+- Card tag assignment is a metadata-only mutation: persist it through the narrow tag-assignment path and update only the affected card/index entry; it must not trigger hierarchy, statistics, or whole-workspace change detection.
+- Metadata-only edits to existing cards use the incremental card batch persistence path. Legacy state-only mutations are reconciled by entity deltas; they must not fall back to workspace replacement.
+- A non-structural single-card edit must patch the shared renderer indexes and project/kanban metrics for that card only. Status, time, type, importance, and content edits must not rebuild every card index in a large kanban.
+- Restoring projects/cards and resuming recurrence must persist changed and newly generated cards through the incremental card batch path; obsolete transient recurrence instances use the exact-id transactional delete path. Do not rely on a later full snapshot to reconcile restoration.
+- Display, inbox, important, kanban-layout, theme, shortcut, focus-default, and schedule-default settings persist to their own `app_state` records. A settings-only change must never serialize the workspace.
+- Keep large optional features lazy-loaded.
+- Be careful with dependencies of top-level `useMemo` and effects: `now` updates from the focus timer can otherwise trigger workspace-wide recomputation.
+- Workspace discovery and availability checks must remain read-only and must not run schema setup for every known workspace; migrate only the workspace being opened.
+- Initial workspace hydration establishes the autosave baseline and must not trigger a full snapshot write. Defer recurrence maintenance until after the restored page can paint.
+- Initial renderer hydration omits kanbans and cards owned by archived or deleted projects. Keep their project ids as deferred runtime metadata and load those descendants only when an archive-aware surface such as Search or Data Management needs them.
+- The Settings shell, Display, Shortcuts, Cards, and System tabs must not hydrate archived/deleted descendants. Data Management reads bounded SQLite pages and restores entities through narrow lifecycle commands; archived/deleted project descendants never need to become resident merely to list or restore them.
+- Preserve loaded project/kanban shells and their pagination state across project switches. Memory control applies to card-page windows rather than to a fixed number of recently visited projects; locating a card should eventually open a bounded page window around the target instead of loading every preceding page.
+- The current SQLite reader returns the authoritative normalized card model. Do not run the full shared compatibility normalizer again during ordinary startup; reserve it for untrusted imports or legacy switch results. Build workspace indexes in one pass and create search/location-only indexes lazily.
+- Compatibility data repairs must be versioned one-time migrations. Never execute workspace-wide repair `UPDATE` statements on every database open.
+
+## Localization
+
+- Every new user-visible string must include Chinese and English through the existing localization helpers.
+- Preserve the product rule that English UI says “kanban”. Legacy untranslated internal identifiers can remain `board`.
+- Run `npm run check:i18n` after UI-copy changes.
+
+## Working in this repository
+
+- The worktree is often intentionally dirty. Preserve unrelated user changes and do not reset or revert broad areas.
+- Use `rg` for code search and `apply_patch` for edits.
+- Reuse existing shared components and operation functions before creating parallel implementations. Add small mode flags for view-specific differences.
+- Do not change product behavior merely to make a test pass.
+- For nontrivial UI changes, inspect stacking, clipping, narrow-width layout, active theme behavior, and both Chinese and English copy.
+
+## Keeping this file current
+
+- Treat this file as stable product guidance, not a complete description of the current implementation.
+- Before relying on a rule, inspect the relevant current types, defaults, normalizers, operations, tests, and UI code.
+- If code and this file conflict, do not silently follow either one:
+  - For implementation details, follow the current code and update stale implementation notes here.
+  - For product intent or user-visible behavior, report the conflict and ask before making a behavior-changing decision unless the current request clearly resolves it.
+- Whenever a task changes a rule documented here, update the corresponding `AGENTS.md` section as part of the same change.
+- Before finishing a material product-logic change, explicitly check whether this file needs an update.
+- Remove obsolete rules instead of leaving historical alternatives in the main guidance.
+- Keep unimplemented ideas explicitly labeled as proposals and never treat them as approved work.
+- Do not copy transient debugging details, one-off screenshots, or temporary implementation experiments into this file.
+
+## Verification
+
+For ordinary renderer changes, run:
+
+```bash
+npm run check:architecture
+npm run typecheck
+npm run check:i18n
+npx electron-vite build
+git diff --check
+```
+
+For storage, preload, IPC, timer, packaging, purchase, or native changes, also run the relevant build/readiness checks from `package.json` and `build/README.md`. Do not run destructive database tests against a user's real workspace.
+
+## Handoff expectations
+
+Lead with the result. Mention material behavior changes and the verification performed. Do not claim visual behavior was manually verified unless the UI was actually run and inspected.

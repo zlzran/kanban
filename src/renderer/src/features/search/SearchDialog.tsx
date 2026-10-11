@@ -1,28 +1,20 @@
 import { formatLocalized, localize, localizeGeneratedName } from '../../contexts/LanguageContext'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { FlagIcon, OverflowIcon, SearchIcon } from '../../components/icons/AppIcons'
-import { cardFilterStatus, isCardEffectivelyDeleted } from '../../domain/cardLifecycle'
 import { MergeRepeatsButton } from '../filters/MergeRepeatsButton'
-import type { SearchFilterSettings } from '../../../../shared/types'
+import type { SearchFilterSettings, SearchPageCursor, SearchResult as SharedSearchResult } from '../../../../shared/types'
+import { FileTextOutlined } from '@ant-design/icons'
+import { navigateToReference } from '../notes/referenceNavigation'
+import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
+import { AutoLoadMore } from '../../components/AutoLoadMore'
 
-const INBOX_BOARD_ID = '__cardex_inbox__'
+const SEARCH_RESULT_PAGE_SIZE = 150
 
 type SearchLifecycle = 'active' | 'archived' | 'deleted'
 export type SearchResultType = 'project' | 'board' | 'card'
 
-export interface SearchResult {
-  id: string
-  type: SearchResultType
-  title: string
-  content: string
-  lifecycle: SearchLifecycle
-  projectId: string | null
-  boardId: string | null
-  cardStatus: keyof BoardFilter | null
-  updatedAt: string | null
-  navigable: boolean
-}
+export type SearchResult = SharedSearchResult
 
 function HighlightedText({ text, query }: { text: string; query: string }): React.JSX.Element {
   const needle = query.trim().toLocaleLowerCase('zh-CN')
@@ -79,28 +71,51 @@ function SearchContentPopover({ content, query, position, onClose }: {
   </div>, document.body)
 }
 
-export function SearchDialog({ state, filterSettings, onFilterSettingsChange, onClose, onOpenResult }: {
+function SearchDialogComponent({ state, filterSettings, projectScopeIds, initialQuery, initialResultScrollTop, onSessionChange, onFilterSettingsChange, onClose, onOpenResult }: {
   state: BoardState
   filterSettings: SearchFilterSettings
+  projectScopeIds?: string[]
+  initialQuery: string
+  initialResultScrollTop: number
+  onSessionChange: (patch: { query?: string; resultScrollTop?: number }) => void
   onFilterSettingsChange: (settings: SearchFilterSettings) => void
   onClose: () => void
   onOpenResult: (result: SearchResult) => void
 }): React.JSX.Element {
-  const [query, setQuery] = useState('')
-  const resultTypes = new Set<SearchResultType>(filterSettings.resultTypes)
-  const lifecycles = new Set<SearchLifecycle>(filterSettings.lifecycles)
-  const cardStatuses = new Set<keyof BoardFilter>(filterSettings.cardStatuses)
+  const resultsRef = useRef<HTMLDivElement | null>(null)
+  const [query, setQuery] = useState(initialQuery)
+  const resultTypes = useMemo(() => new Set<SearchResultType>(filterSettings.resultTypes), [filterSettings.resultTypes])
+  const lifecycles = useMemo(() => new Set<SearchLifecycle>(filterSettings.lifecycles), [filterSettings.lifecycles])
+  const cardStatuses = useMemo(() => new Set<keyof BoardFilter>(filterSettings.cardStatuses), [filterSettings.cardStatuses])
   const flaggedOnly = filterSettings.flaggedOnly
   const mergeRepeats = filterSettings.mergeRepeats
   const projectId = filterSettings.projectId
   const [openFilter, setOpenFilter] = useState<'type' | 'status' | 'card' | 'project' | null>(null)
   const [contentPopover, setContentPopover] = useState<{ id: string; content: string; left: number; top: number; width: number } | null>(null)
+  const [results, setResults] = useState<SearchResult[]>([])
+  const [resultTotal, setResultTotal] = useState(0)
+  const [nextCursor, setNextCursor] = useState<SearchPageCursor | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [entityVersion, setEntityVersion] = useState(0)
+  const requestGenerationRef = useRef(0)
+
+  useEffect(() => {
+    const refresh = (): void => setEntityVersion((version) => version + 1)
+    window.addEventListener('cardex:entities-changed', refresh)
+    return () => window.removeEventListener('cardex:entities-changed', refresh)
+  }, [])
+
+  useLayoutEffect(() => {
+    if (resultsRef.current) resultsRef.current.scrollTop = initialResultScrollTop
+  }, [])
 
   const projectLifecycle = (project: Project): SearchLifecycle => project.deletedAt ? 'deleted' : project.archivedAt ? 'archived' : 'active'
   const projectMap = useMemo(() => new Map(state.projects.map((project) => [project.id, project])), [state.projects])
+  const projectScope = useMemo(() => projectScopeIds ? new Set(projectScopeIds) : null, [projectScopeIds])
   const availableProjects = useMemo(() => state.projects
+    .filter((project) => !projectScope || projectScope.has(project.id))
     .filter((project) => lifecycles.size === 0 || lifecycles.has(projectLifecycle(project)))
-    .sort((left, right) => left.sort - right.sort), [lifecycles, state.projects])
+    .sort((left, right) => left.sort - right.sort), [lifecycles, projectScope, state.projects])
 
   useEffect(() => {
     if (projectId && !availableProjects.some((project) => project.id === projectId)) {
@@ -116,85 +131,57 @@ export function SearchDialog({ state, filterSettings, onFilterSettingsChange, on
     return () => window.removeEventListener('keydown', closeOnEscape)
   }, [onClose])
 
-  const results = useMemo<SearchResult[]>(() => {
-    const locale = document.documentElement.lang === 'en' ? 'en-US' : 'zh-CN'
-    const normalizedQuery = query.trim().toLocaleLowerCase(locale)
-    const hasCriteria = normalizedQuery || resultTypes.size > 0 || lifecycles.size > 0 || cardStatuses.size > 0 || flaggedOnly || projectId
-    if (!hasCriteria) return []
-    const matchesText = (title: string, content: string): boolean => !normalizedQuery
-      || title.toLocaleLowerCase(locale).includes(normalizedQuery)
-      || content.toLocaleLowerCase(locale).includes(normalizedQuery)
-    const matchesLifecycle = (lifecycle: SearchLifecycle): boolean => lifecycles.size === 0 || lifecycles.has(lifecycle)
-    const matchesType = (type: SearchResultType): boolean => resultTypes.size === 0 || resultTypes.has(type)
-    const matchesCardStatus = (card: BoardCard): boolean => {
-      const status = cardFilterStatus(state, card)
-      return cardStatuses.size > 0 ? cardStatuses.has(status) : status !== 'abandoned'
-    }
-    const latestUpdate = (...values: Array<string | null | undefined>): string | null => values
-      .filter((value): value is string => typeof value === 'string' && Number.isFinite(new Date(value).getTime()))
-      .sort((left, right) => new Date(right).getTime() - new Date(left).getTime())[0] || null
-    const entries: SearchResult[] = []
+  const searchFilters = useMemo<SearchFilterSettings>(() => ({
+    resultTypes: [...resultTypes], lifecycles: [...lifecycles],
+    cardStatuses: [...cardStatuses].filter((status): status is SearchFilterSettings['cardStatuses'][number] => status !== 'deleted'),
+    flaggedOnly, mergeRepeats, projectId, projectIds: projectScopeIds
+  }), [cardStatuses, flaggedOnly, lifecycles, mergeRepeats, projectId, projectScopeIds, resultTypes])
 
-    for (const project of state.projects) {
-      const lifecycle = projectLifecycle(project)
-      const displayedProjectTitle = localizeGeneratedName(project.title, project.titleAutoGenerated)
-      if (matchesType('project') && !flaggedOnly && (!projectId || project.id === projectId) && matchesLifecycle(lifecycle) && matchesText(displayedProjectTitle, '')) {
-        entries.push({ id: project.id, type: 'project', title: displayedProjectTitle, content: '', lifecycle,
-          projectId: project.id, boardId: null, cardStatus: null, updatedAt: project.updatedAt, navigable: lifecycle === 'active' })
-      }
-    }
-    for (const board of state.boards) {
-      if (board.id === INBOX_BOARD_ID) {
-        if (!matchesType('card')) continue
-        for (const card of board.cards) {
-          const lifecycle: SearchLifecycle = isCardEffectivelyDeleted(state, card) ? 'deleted' : 'active'
-          const displayedCardTitle = localizeGeneratedName(card.title || '无标题', card.titleAutoGenerated || !card.title)
-          if (projectId || !matchesLifecycle(lifecycle) || !matchesCardStatus(card)
-            || (flaggedOnly && !card.flagged) || !matchesText(displayedCardTitle, card.content)) continue
-          entries.push({ id: card.id, type: 'card', title: displayedCardTitle, content: card.content, lifecycle,
-            projectId: null, boardId: board.id, cardStatus: cardFilterStatus(state, card), updatedAt: card.updatedAt, navigable: lifecycle === 'active' })
-        }
-        continue
-      }
-      const project = projectMap.get(board.projectId)
-      const parentLifecycle = project ? projectLifecycle(project) : 'active'
-      const lifecycle: SearchLifecycle = parentLifecycle === 'deleted' || board.status === 'deleted' ? 'deleted'
-        : parentLifecycle === 'archived' || board.status === 'archived' ? 'archived' : 'active'
-      const displayedBoardTitle = localizeGeneratedName(board.title, board.titleAutoGenerated)
-      if (matchesType('board') && !flaggedOnly && (!projectId || board.projectId === projectId) && matchesLifecycle(lifecycle) && matchesText(displayedBoardTitle, '')) {
-        const updatedAt = latestUpdate(board.statusChangedAt, ...board.cards.map((card) => card.updatedAt))
-        entries.push({ id: board.id, type: 'board', title: displayedBoardTitle, content: '', lifecycle,
-          projectId: board.projectId, boardId: board.id, cardStatus: null, updatedAt, navigable: lifecycle === 'active' })
-      }
-      for (const card of board.cards) {
-        const cardLifecycle: SearchLifecycle = lifecycle === 'deleted' || isCardEffectivelyDeleted(state, card) ? 'deleted'
-          : lifecycle === 'archived' ? 'archived' : 'active'
-        const displayedCardTitle = localizeGeneratedName(card.title || '无标题', card.titleAutoGenerated || !card.title)
-        if (matchesType('card') && (!projectId || board.projectId === projectId) && matchesLifecycle(cardLifecycle)
-          && matchesCardStatus(card) && (!flaggedOnly || card.flagged) && matchesText(displayedCardTitle, card.content)) {
-          entries.push({ id: card.id, type: 'card', title: displayedCardTitle, content: card.content, lifecycle: cardLifecycle,
-            projectId: board.projectId, boardId: board.id, cardStatus: cardFilterStatus(state, card), updatedAt: card.updatedAt, navigable: cardLifecycle === 'active' })
-        }
-      }
-    }
-    const sortedEntries = entries.sort((left, right) => {
-      const leftTime = left.updatedAt ? new Date(left.updatedAt).getTime() : 0
-      const rightTime = right.updatedAt ? new Date(right.updatedAt).getTime() : 0
-      return rightTime - leftTime
+  const localizeResults = useCallback((pageResults: SearchResult[]): SearchResult[] => pageResults.map((result) => ({
+    ...result,
+    title: localizeGeneratedName(result.title || '无标题', result.titleAutoGenerated === true || !result.title)
+  })), [])
+
+  useEffect(() => {
+    const hasCriteria = query.trim() || resultTypes.size > 0 || lifecycles.size > 0 || cardStatuses.size > 0 || flaggedOnly || projectId
+    const requestGeneration = requestGenerationRef.current + 1
+    requestGenerationRef.current = requestGeneration
+    setLoadingMore(false)
+    if (!hasCriteria) { setResults([]); setResultTotal(0); setNextCursor(null); return }
+    const timer = window.setTimeout(() => {
+      void workspaceRepository.search(query, searchFilters, null, SEARCH_RESULT_PAGE_SIZE).then((page) => {
+        if (requestGenerationRef.current !== requestGeneration) return
+        setResults(localizeResults(page.results))
+        setResultTotal(page.total)
+        setNextCursor(page.nextCursor)
+      }).catch((error) => {
+        if (requestGenerationRef.current === requestGeneration) console.error('搜索失败', error)
+      })
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [cardStatuses.size, entityVersion, flaggedOnly, lifecycles.size, localizeResults, projectId, query, resultTypes.size, searchFilters])
+
+  const loadMoreResults = useCallback((): void => {
+    if (!nextCursor || loadingMore) return
+    const requestGeneration = requestGenerationRef.current
+    const requestedCursor = nextCursor
+    setLoadingMore(true)
+    void workspaceRepository.search(query, searchFilters, requestedCursor, SEARCH_RESULT_PAGE_SIZE).then((page) => {
+      if (requestGenerationRef.current !== requestGeneration) return
+      const appended = localizeResults(page.results)
+      setResults((current) => {
+        const existing = new Set(current.map((result) => `${result.type}:${result.id}`))
+        return [...current, ...appended.filter((result) => !existing.has(`${result.type}:${result.id}`))]
+      })
+      setNextCursor(page.nextCursor)
+    }).catch((error) => {
+      if (requestGenerationRef.current === requestGeneration) console.error('加载更多搜索结果失败', error)
+    }).finally(() => {
+      if (requestGenerationRef.current === requestGeneration) setLoadingMore(false)
     })
-    if (!mergeRepeats) return sortedEntries
-    const allCards = state.boards.flatMap((board) => board.cards)
-    const cardsById = new Map(allCards.map((card) => [card.id, card]))
-    const seenRepeatRootIds = new Set<string>()
-    return sortedEntries.filter((result) => {
-      if (result.type !== 'card') return true
-      const card = cardsById.get(result.id)
-      if (!card?.repeatInstance || !card.parentId) return true
-      if (seenRepeatRootIds.has(card.parentId)) return false
-      seenRepeatRootIds.add(card.parentId)
-      return true
-    })
-  }, [cardStatuses, flaggedOnly, lifecycles, mergeRepeats, projectId, projectMap, query, resultTypes, state.boards, state.projects])
+  }, [loadingMore, localizeResults, nextCursor, query, searchFilters])
+
+  const visibleResults = results
 
   function toggleResultType(value: SearchResultType): void {
     const next = new Set(resultTypes)
@@ -232,7 +219,7 @@ export function SearchDialog({ state, filterSettings, onFilterSettingsChange, on
   const typeLabels: Record<SearchResultType, string> = { project: localize('项目', 'Project'), board: localize('看板', 'Board'), card: localize('卡片', 'Card') }
   const cardStatusLabels: Record<keyof BoardFilter, string> = {
     waiting: localize('等待中', 'Waiting'), in_progress: localize('进行中', 'In progress'), done: localize('已完成', 'Completed'),
-    staged: localize('将来某时', 'Someday'), abandoned: localize('已放弃', 'Abandoned'), deleted: localize('已删除', 'Deleted')
+    staged: localize('将来某时', 'Someday'), abandoned: localize('已暂停', 'Paused'), deleted: localize('已删除', 'Deleted')
   }
   const formatUpdatedAt = (value: string | null): string => value
     ? new Date(value).toLocaleString(document.documentElement.lang === 'en' ? 'en-US' : 'zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
@@ -246,9 +233,9 @@ export function SearchDialog({ state, filterSettings, onFilterSettingsChange, on
       onPointerDown={(event) => { if (!(event.target as HTMLElement).closest('.search-filter-control')) setOpenFilter(null) }}>
       <header className="search-input-row">
         <SearchIcon />
-        <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} onFocus={() => setOpenFilter(null)}
+        <input autoFocus value={query} onChange={(event) => { setQuery(event.target.value); onSessionChange({ query: event.target.value }) }} onFocus={() => setOpenFilter(null)}
           placeholder={localize("搜索项目、看板和卡片", "Search projects, boards, and cards")} aria-label={localize("搜索关键词", "Search terms")} />
-        {query && <button onClick={() => setQuery('')} aria-label={localize("清空搜索", "Clear search")}>×</button>}
+        {query && <button onClick={() => { setQuery(''); onSessionChange({ query: '' }) }} aria-label={localize("清空搜索", "Clear search")}>×</button>}
       </header>
       <div className="search-filter-row">
         <div className="search-filter-control">
@@ -288,7 +275,7 @@ export function SearchDialog({ state, filterSettings, onFilterSettingsChange, on
             {(['waiting', 'in_progress', 'done', 'staged', 'abandoned'] as const).map((value) => <label key={value}>
               <input type="checkbox" checked={cardStatuses.has(value)} onChange={() => toggleCardStatus(value)} />{cardStatusLabels[value]}
             </label>)}
-            <small>{localize("未选择时不包含“已放弃”", "Abandoned cards are excluded when nothing is selected")}</small>
+            <small>{localize("未选择时不包含“已暂停”", "Paused cards are excluded when nothing is selected")}</small>
           </div>}
         </div>
         <div className="search-filter-control">
@@ -297,25 +284,40 @@ export function SearchDialog({ state, filterSettings, onFilterSettingsChange, on
               ? <span>{localizeGeneratedName(projectMap.get(projectId)!.title, projectMap.get(projectId)!.titleAutoGenerated)}</span>
               : localize('项目', 'Project')}<span>⌄</span>
           </button>
-          {openFilter === 'project' && <div className="search-filter-popover project-options app-floating-menu">
+          {openFilter === 'project' && <div className={`search-filter-popover project-options app-floating-menu${navigator.platform.toLowerCase().includes('mac') && availableProjects.length > 8 ? ' two-columns' : ''}`}>
             <button className={!projectId ? 'active' : ''} onClick={() => { onFilterSettingsChange({ ...filterSettings, projectId: null }); setOpenFilter(null) }}>{localize("全部项目", "All projects")}</button>
             {availableProjects.map((project) => <button key={project.id} className={projectId === project.id ? 'active' : ''}
+              title={localizeGeneratedName(project.title, project.titleAutoGenerated)}
               onClick={() => { onFilterSettingsChange({ ...filterSettings, projectId: project.id }); setOpenFilter(null) }}>
-              <span style={{ background: project.color }} /><span>{localizeGeneratedName(project.title, project.titleAutoGenerated)}</span><small>{lifecycleLabels[projectLifecycle(project)]}</small>
+              <span className="project-option-color" style={{ background: project.color }} />
+              <span className="project-option-title">{localizeGeneratedName(project.title, project.titleAutoGenerated)}</span>
+              <small>{lifecycleLabels[projectLifecycle(project)]}</small>
             </button>)}
             {!availableProjects.length && <p>{localize("当前状态下没有项目", "No projects in the current state")}</p>}
           </div>}
         </div>
-        <span className="search-result-count">{hasCriteria ? formatLocalized('{count} 条结果', '{count} results', { count: results.length }) : localize('可组合筛选', 'Combine filters')}</span>
+        <span className="search-result-count">{hasCriteria ? formatLocalized('{count} 条结果', '{count} results', { count: resultTotal }) : localize('可组合筛选', 'Combine filters')}</span>
       </div>
-      <div className="search-results" onScroll={() => setContentPopover(null)}>
+      <div ref={resultsRef} className="search-results" onScroll={(event) => { setContentPopover(null); onSessionChange({ resultScrollTop: event.currentTarget.scrollTop }) }}>
         <div className="search-results-header"><span>{localize("类型", "Type")}</span><span>{localize("卡片状态", "Card status")}</span><span>{localize("标题", "Title")}</span><span>{localize("内容", "Details")}</span><span>{localize("更新时间", "Updated")}</span><span>{localize("操作", "Actions")}</span></div>
-        {hasCriteria ? results.length ? results.map((result) => <div className="search-result-row" key={`${result.type}-${result.id}`}>
+        {hasCriteria ? resultTotal ? visibleResults.map((result) => <div className="search-result-row" key={`${result.type}-${result.id}`}>
           <span><i className={`search-type ${result.type}`}>{typeLabels[result.type]}</i><small>{lifecycleLabels[result.lifecycle]}</small></span>
-          {result.type === 'card' && result.cardStatus
+          {result.type === 'card' && result.cardKind === 'note'
+            ? <i className="search-card-status note">{localize('笔记', 'Note')}</i>
+            : result.type === 'card' && result.cardStatus
             ? <i className={`search-card-status ${result.cardStatus}`}>{cardStatusLabels[result.cardStatus]}</i>
             : <p className="search-card-status-empty">—</p>}
-          <strong title={result.title}><HighlightedText text={result.title} query={query} /></strong>
+          <strong className="search-result-title" title={result.title}><HighlightedText text={result.title} query={query} />
+            {result.type === 'card' && result.sourceNoteBlockId && <button type="button"
+              className={`search-note-source${result.sourceNoteMissing ? ' missing' : ''}`}
+              title={result.sourceNoteMissing
+                ? localize('来源待办已不存在', 'Source task no longer exists')
+                : `${localize('该任务由笔记待办生成', 'This task was created from a note task')}\n${result.sourceNoteTitle || localize('未命名笔记', 'Untitled note')} > ${result.sourceNotePreview || localize('空待办', 'Empty task')}`}
+              onClick={(event) => {
+                event.stopPropagation()
+                if (!result.sourceNoteMissing && result.sourceNoteBlockId) navigateToReference({ targetType: 'note_block', targetId: result.sourceNoteBlockId })
+              }}><FileTextOutlined /></button>}
+          </strong>
           {result.type === 'card' && result.content
             ? <button className="search-content-preview" title={localize("点击展开内容", "Click to expand details")} onClick={(event) => showCardContent(event, result)}>
               <span><HighlightedText text={result.content} query={query} /></span>
@@ -325,9 +327,14 @@ export function SearchDialog({ state, filterSettings, onFilterSettingsChange, on
           <button className="search-locate-button" onClick={() => onOpenResult(result)}>{localize("定位", "Locate")}</button>
         </div>) : <div className="search-empty">{localize("没有找到符合条件的内容", "No matching results")}</div>
           : <div className="search-empty">{localize("输入关键词，或选择条件开始搜索", "Enter keywords or choose filters to start searching")}</div>}
+        {nextCursor && <AutoLoadMore className="cards-load-more project-level" resetKey={`${visibleResults.length}:${loadingMore}`}
+          label={localize('正在加载更多搜索结果', 'Loading more search results')}
+          onLoad={loadMoreResults} />}
       </div>
     </section>
     {contentPopover && <SearchContentPopover content={contentPopover.content} query={query} position={contentPopover}
       onClose={() => setContentPopover(null)} />}
   </div>, document.body)
 }
+
+export const SearchDialog = memo(SearchDialogComponent)

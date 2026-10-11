@@ -19,27 +19,38 @@ export interface ReversibleOperation {
 
 export function takeUndoSnapshot(state: BoardState): UndoableState {
   const { pageFocusTargets: _pageFocusTargets, ...pageFilterSettings } = state.pageFilterSettings
-  return structuredClone({
+  // BoardState updates are immutable, so retaining slice references is enough
+  // for a stable undo snapshot. Deep-cloning the entire workspace here made
+  // every basic card action proportional to the total database size.
+  return {
     projects: state.projects, tags: state.tags, boards: state.boards,
     boardDisplaySettings: state.boardDisplaySettings, tagViewSettings: state.tagViewSettings,
     themeSettings: state.themeSettings, displaySettings: state.displaySettings,
     inboxSettings: state.inboxSettings, importantSettings: state.importantSettings, focusSettings: state.focusSettings,
     scheduleSettings: state.scheduleSettings, shortcuts: state.shortcuts, pageFilterSettings
-  })
+  }
 }
 
 export function applyUndoSnapshot(current: BoardState, snapshot: UndoableState): BoardState {
   const currentCards = new Map(current.boards.flatMap((board) => board.cards.map((card) => [card.id, card] as const)))
   const currentBoards = new Map(current.boards.map((board) => [board.id, board] as const))
   const currentProjects = new Map(current.projects.map((project) => [project.id, project] as const))
-  return { ...current, ...structuredClone(snapshot), projects: structuredClone(snapshot.projects).map((project) => {
+  const cloned = structuredClone(snapshot)
+  return { ...current, ...cloned,
+    boardDisplaySettings: current.boardDisplaySettings,
+    inboxSettings: current.inboxSettings,
+    importantSettings: current.importantSettings,
+    scheduleSettings: current.scheduleSettings,
+    tagViewSettings: Object.fromEntries(Object.entries(cloned.tagViewSettings).map(([projectId, settings]) => [projectId, {
+      ...settings,
+      activeViewId: current.tagViewSettings[projectId]?.activeViewId ?? settings.activeViewId
+    }])),
+    projects: cloned.projects.map((project) => {
     const currentProject = currentProjects.get(project.id)
     return currentProject ? { ...project, focusMinutes: currentProject.focusMinutes, pomodoroCount: currentProject.pomodoroCount } : project
-  }), pageFilterSettings: {
-    ...structuredClone(snapshot.pageFilterSettings),
-    pageFocusTargets: current.pageFilterSettings.pageFocusTargets
-  }, boards: structuredClone(snapshot.boards).map((board) => ({
+  }), pageFilterSettings: current.pageFilterSettings, boards: cloned.boards.map((board) => ({
     ...board,
+    filter: currentBoards.get(board.id)?.filter ?? board.filter,
     ...(currentBoards.has(board.id) ? {
       focusMinutes: currentBoards.get(board.id)!.focusMinutes,
       pomodoroCount: currentBoards.get(board.id)!.pomodoroCount
@@ -51,8 +62,60 @@ export function applyUndoSnapshot(current: BoardState, snapshot: UndoableState):
   })) }
 }
 
+function sameTagViewData(left: UndoableState['tagViewSettings'], right: UndoableState['tagViewSettings']): boolean {
+  if (left === right) return true
+  const ids = [...new Set([...Object.keys(left), ...Object.keys(right)])]
+  return ids.every((id) => {
+    const a = left[id]
+    const b = right[id]
+    return Boolean(a && b && a.views === b.views && a.statusViewBoardOrder === b.statusViewBoardOrder
+      && a.statusViewBoardHeights === b.statusViewBoardHeights
+      && a.projectInboxVisible === b.projectInboxVisible
+      && a.taskViewPinned === b.taskViewPinned
+      && a.statusViewPinned === b.statusViewPinned
+      && a.notesViewPinned === b.notesViewPinned
+      && a.notesShowArchived === b.notesShowArchived
+      && a.notesHideEmptyContainers === b.notesHideEmptyContainers
+      && a.statusViewWaitingMergeRepeats === b.statusViewWaitingMergeRepeats)
+  })
+}
+
+function sameBoardData(left: UndoableState['boards'], right: UndoableState['boards']): boolean {
+  if (left === right) return true
+  if (left.length !== right.length) return false
+  return left.every((board, index) => {
+    const other = right[index]
+    if (board === other) return true
+    if (!other || board.id !== other.id || board.cards !== other.cards) return false
+    const { filter: _leftFilter, ...leftData } = board
+    const { filter: _rightFilter, ...rightData } = other
+    return Object.keys(leftData).every((key) => leftData[key as keyof typeof leftData] === rightData[key as keyof typeof rightData])
+  })
+}
+
 export function sameUndoSnapshot(left: UndoableState, right: UndoableState): boolean {
-  return JSON.stringify(left) === JSON.stringify(right)
+  if (left.projects !== right.projects || left.tags !== right.tags || !sameBoardData(left.boards, right.boards)
+    || !sameTagViewData(left.tagViewSettings, right.tagViewSettings)
+    || left.themeSettings !== right.themeSettings || left.displaySettings !== right.displaySettings
+    || left.focusSettings !== right.focusSettings
+    || left.shortcuts !== right.shortcuts) return false
+  return true
+}
+
+/**
+ * Pure navigation and display choices stay undoable, but should not produce an
+ * "operation completed" banner. Keep this normalization in one place so every
+ * page, view, board filter, and card-display switch follows the same rule.
+ */
+export function shouldShowOperationNotice(before: UndoableState, after: UndoableState): boolean {
+  const noticeRelevantSnapshot = (value: UndoableState): unknown => ({
+    ...value,
+    boardDisplaySettings: {},
+    tagViewSettings: {},
+    pageFilterSettings: {},
+    boards: value.boards.map(({ filter: _filter, ...board }) => board)
+  })
+  return JSON.stringify(noticeRelevantSnapshot(before)) !== JSON.stringify(noticeRelevantSnapshot(after))
 }
 
 const titleOf = (title: string | undefined, fallbackZh: string, fallbackEn = fallbackZh, autoGenerated = false): string =>
@@ -63,7 +126,7 @@ const projectStatusLabel = (project: Project): string => project.deletedAt ? loc
 const boardStatusLabel = (board: Board): string => board.status === 'deleted' ? localize('已删除', 'Deleted') : board.status === 'archived' ? localize('已归档', 'Archived') : localize('正常', 'Active')
 const cardStatusLabels: Record<BoardCard['status'], () => string> = {
   staged: () => localize('将来某时', 'Someday'), in_progress: () => localize('进行中', 'In progress'),
-  done: () => localize('已完成', 'Completed'), abandoned: () => localize('已放弃', 'Abandoned'), deleted: () => localize('已删除', 'Deleted')
+  done: () => localize('已完成', 'Completed'), abandoned: () => localize('已暂停', 'Paused'), deleted: () => localize('已删除', 'Deleted')
 }
 const filterStatusLabel = (value: keyof BoardFilter): string => value === 'waiting' ? localize('等待中', 'Waiting') : cardStatusLabels[value]()
 const valuePreview = (value: string, empty = localize('无', 'None')): string => {
@@ -99,7 +162,7 @@ const tagListLabel = (state: UndoableState, ids: string[]): string => ids.length
   : localize('无 Tag', 'No tags')
 const parentDisplayLabel = (value: BoardParentDisplay | undefined): string => ({
   all: localize('全部', 'All'), waiting: localize('等待中', 'Waiting'), staged: localize('将来某时', 'Someday'),
-  in_progress: localize('进行中', 'In progress'), done: localize('已完成', 'Completed'), abandoned: localize('已放弃', 'Abandoned')
+  in_progress: localize('进行中', 'In progress'), done: localize('已完成', 'Completed'), abandoned: localize('已暂停', 'Paused')
 }[value || 'all'])
 const projectListLabel = (state: UndoableState, ids: string[]): string => ids.length
   ? ids.map((id) => { const project = state.projects.find((item) => item.id === id); return project ? localizeGeneratedName(project.title, project.titleAutoGenerated) : localize('未知项目', 'Unknown project') }).join(localize('、', ', '))
@@ -109,7 +172,7 @@ const simpleValueLabel = (value: unknown): string => {
   if (value === null || value === undefined || value === '') return localize('未设置', 'Not set')
   const labels: Record<string, string> = {
     'zh-CN': localize('简体中文', 'Simplified Chinese'), en: localize('English', 'English'), auto: localize('自适应', 'Auto'),
-    narrow: localize('窄', 'Narrow'), medium: localize('中', 'Medium'), wide: localize('宽', 'Wide'),
+    narrow: localize('窄', 'Narrow'), medium: localize('中', 'Medium'), wide: localize('宽', 'Wide'), 'extra-wide': localize('超宽', 'Extra wide'),
     small: localize('小', 'Small'), large: localize('大', 'Large'), 'extra-large': localize('超大', 'Extra large'),
     calendar: localize('日历', 'Calendar'), schedule: localize('日程', 'Schedule'), overdue: localize('过期', 'Overdue'),
     today: localize('今天', 'Today'), week: localize('本周', 'Week'), month: localize('本月', 'Month')
@@ -132,12 +195,12 @@ function changedEntries<T extends { id: string }>(before: T[], after: T[]): Arra
   const beforeMap = new Map(before.map((item) => [item.id, item]))
   const afterMap = new Map(after.map((item) => [item.id, item]))
   return [...new Set([...beforeMap.keys(), ...afterMap.keys()])]
-    .filter((id) => JSON.stringify(beforeMap.get(id)) !== JSON.stringify(afterMap.get(id)))
+    .filter((id) => beforeMap.get(id) !== afterMap.get(id))
     .map((id) => ({ before: beforeMap.get(id), after: afterMap.get(id) }))
 }
 
 export function describeOperation(before: UndoableState, after: UndoableState): string {
-  if (JSON.stringify(before.projects) !== JSON.stringify(after.projects)) {
+  if (before.projects !== after.projects) {
     const changes = changedEntries(before.projects, after.projects)
     const added = changes.find((change) => !change.before && change.after)?.after
     const removed = changes.find((change) => change.before && !change.after)?.before
@@ -155,7 +218,7 @@ export function describeOperation(before: UndoableState, after: UndoableState): 
     const projectOrder = (items: Project[]): string => items.sort((a, b) => a.sort - b.sort).map((item) => localizeGeneratedName(item.title, item.titleAutoGenerated)).join(localize('、', ', '))
     return formatLocalized('项目顺序已经从“{before}”调整为“{after}”', 'Project order changed from “{before}” to “{after}”', { before: projectOrder([...before.projects]), after: projectOrder([...after.projects]) })
   }
-  if (JSON.stringify(before.tags) !== JSON.stringify(after.tags)) {
+  if (before.tags !== after.tags) {
     const changes = changedEntries(before.tags, after.tags)
     const added = changes.find((change) => !change.before && change.after)?.after
     const removed = changes.find((change) => change.before && !change.after)?.before
@@ -176,7 +239,7 @@ export function describeOperation(before: UndoableState, after: UndoableState): 
     }
     return localize('标签的顺序或层级已经调整好了', 'Tag order or hierarchy was updated')
   }
-  if (JSON.stringify(before.boards) !== JSON.stringify(after.boards)) {
+  if (before.boards !== after.boards) {
     const beforeBoards = new Map(before.boards.map((board) => [board.id, board]))
     const afterBoards = new Map(after.boards.map((board) => [board.id, board]))
     const beforeCards = new Map(before.boards.flatMap((board) => board.cards.map((card) => [card.id, card] as const)))
@@ -186,7 +249,7 @@ export function describeOperation(before: UndoableState, after: UndoableState): 
     if (addedBoard) return createdDescription('看板', 'board', titleOf(addedBoard.title, '未命名看板', 'Untitled board', addedBoard.titleAutoGenerated))
     if (removedBoard) return deletedDescription('看板', 'Board', titleOf(removedBoard.title, '未命名看板', 'Untitled board', removedBoard.titleAutoGenerated))
     const boardChange = [...beforeBoards].map(([id, board]) => ({ before: board, after: afterBoards.get(id) }))
-      .find((change) => change.after && JSON.stringify({ ...change.before, cards: [] }) !== JSON.stringify({ ...change.after, cards: [] }))
+      .find((change) => change.after && change.before !== change.after && change.before.cards === change.after.cards)
     if (boardChange?.after) {
       if (boardChange.before.status !== boardChange.after.status) {
         return propertyDescription('看板', 'board', titleOf(boardChange.after.title, '未命名看板', 'Untitled board', boardChange.after.titleAutoGenerated), '状态', 'Status', arrow(boardStatusLabel(boardChange.before), boardStatusLabel(boardChange.after)))
@@ -211,7 +274,7 @@ export function describeOperation(before: UndoableState, after: UndoableState): 
       ? deletedDescription('卡片', 'Card', titleOf(removedCards[0].title, '无标题', 'Untitled', removedCards[0].titleAutoGenerated))
       : formatLocalized('已彻底删除 {count} 张卡片，其中包括{name}', 'Permanently deleted {count} cards, including {name}', { count: removedCards.length, name: titleOf(removedCards[0].title, '无标题', 'Untitled', removedCards[0].titleAutoGenerated) })
     const cardChanges = [...beforeCards].map(([id, card]) => ({ before: card, after: afterCards.get(id) }))
-      .filter((change): change is { before: BoardCard; after: BoardCard } => Boolean(change.after && JSON.stringify(change.before) !== JSON.stringify(change.after)))
+      .filter((change): change is { before: BoardCard; after: BoardCard } => Boolean(change.after && change.before !== change.after))
     const change = cardChanges.find((item) => item.before.status !== item.after.status || item.before.title !== item.after.title
       || item.before.boardId !== item.after.boardId) || cardChanges[0]
     if (change) {
@@ -222,6 +285,8 @@ export function describeOperation(before: UndoableState, after: UndoableState): 
         return `${propertyDescription('卡片', 'card', name, '状态', 'Status', arrow(cardStatusLabels[previous.status](), cardStatusLabels[current.status]()))}${affected}`
       }
       if (previous.title !== current.title) return settingDescription('卡片名称', 'Card name', titleOf(previous.title, '无标题', 'Untitled', previous.titleAutoGenerated), name)
+      if (previous.kind !== current.kind) return propertyDescription('卡片', 'card', name, '类型', 'Type', arrow(previous.kind === 'note' ? localize('笔记', 'Note') : localize('任务', 'Task'), current.kind === 'note' ? localize('笔记', 'Note') : localize('任务', 'Task')))
+      if (previous.noteArchivedAt !== current.noteArchivedAt) return propertyDescription('笔记', 'note', name, '归档状态', 'Archive status', arrow(previous.noteArchivedAt ? localize('已归档', 'Archived') : localize('正常', 'Active'), current.noteArchivedAt ? localize('已归档', 'Archived') : localize('正常', 'Active')))
       if (previous.boardId !== current.boardId) {
         return propertyDescription('卡片', 'card', name, '所属看板', 'Board', arrow(boardTitleById(before, previous.boardId), boardTitleById(after, current.boardId)))
       }
@@ -253,7 +318,7 @@ export function describeOperation(before: UndoableState, after: UndoableState): 
     if (added) return formatLocalized('已在项目{project}中新建标签视图{view}', 'Created tag view {view} in project {project}', { project: projectName, view: titleOf(added.title, '未命名', 'Untitled', added.titleAutoGenerated) })
     if (removed) return formatLocalized('已从项目{project}中删除标签视图{view}', 'Deleted tag view {view} from project {project}', { project: projectName, view: titleOf(removed.title, '未命名', 'Untitled', removed.titleAutoGenerated) })
     if (previous.activeViewId !== current.activeViewId) {
-      const viewTitle = (id: string | null): string => { const view = id ? afterViews.get(id) || beforeViews.get(id) : undefined; return titleOf(view?.title, '主视图', 'Main view', view?.titleAutoGenerated) }
+      const viewTitle = (id: string | null): string => { const view = id ? afterViews.get(id) || beforeViews.get(id) : undefined; return titleOf(view?.title, '任务视图', 'Task view', view?.titleAutoGenerated) }
       return propertyDescription('项目', 'project', projectName, '当前显示的视图', 'Active view', arrow(viewTitle(previous.activeViewId), viewTitle(current.activeViewId)))
     }
     const changed = current.views.find((view) => JSON.stringify(beforeViews.get(view.id)) !== JSON.stringify(view))
@@ -269,7 +334,9 @@ export function describeOperation(before: UndoableState, after: UndoableState): 
     return formatLocalized('项目{project}的视图顺序或高度已经调整好了', 'View order or height for project {project} was updated', { project: projectName })
   }
   if (JSON.stringify(before.themeSettings) !== JSON.stringify(after.themeSettings)) {
-    const themeTitle = (state: UndoableState, id: string): string => id === 'default' ? localize('默认主题', 'Default theme') : state.themeSettings.themes.find((theme) => theme.id === id)?.title || localize('自定义主题', 'Custom theme')
+    const themeTitle = (state: UndoableState, id: string): string => id === 'default' ? localize('默认主题', 'Default theme')
+      : id === 'apple-glass' ? localize('Apple 毛玻璃', 'Apple Glass')
+        : state.themeSettings.themes.find((theme) => theme.id === id)?.title || localize('自定义主题', 'Custom theme')
     if (before.themeSettings.activeThemeId !== after.themeSettings.activeThemeId) return settingDescription('应用主题', 'Active theme', themeTitle(before, before.themeSettings.activeThemeId), themeTitle(after, after.themeSettings.activeThemeId))
     const added = after.themeSettings.themes.find((theme) => !before.themeSettings.themes.some((item) => item.id === theme.id))
     const removed = before.themeSettings.themes.find((theme) => !after.themeSettings.themes.some((item) => item.id === theme.id))
@@ -286,12 +353,15 @@ export function describeOperation(before: UndoableState, after: UndoableState): 
   if (JSON.stringify(before.displaySettings) !== JSON.stringify(after.displaySettings)) {
     const labels: Record<keyof BoardState['displaySettings'], string> = {
       language: localize('界面语言', 'Interface language'), boardColumns: localize('每行看板列数', 'Board columns per row'),
-      boardWidth: localize('看板宽度', 'Board width'), boardHeight: localize('看板最大高度', 'Maximum board height'),
+      boardWidth: localize('看板宽度', 'Board width'), customBoardLayoutEnabled: localize('自定义看板布局', 'Custom board layout'),
+      customBoardLayout: localize('自定义看板布局参数', 'Custom board layout parameters'), boardHeight: localize('看板最大高度', 'Maximum board height'),
       fontSize: localize('字体大小', 'Font size'), dockTimerEnabled: localize('Dock 推进提示', 'Dock focus indicator'),
       statusBarTimerEnabled: localize('状态栏推进提示', 'Menu bar focus indicator'),
       inAppFocusBannerEnabled: localize('应用内 Banner 推进提示', 'In-app focus banner')
     }
-    const key = (Object.keys(labels) as Array<keyof BoardState['displaySettings']>).find((item) => before.displaySettings[item] !== after.displaySettings[item])
+    const key = (Object.keys(labels) as Array<keyof BoardState['displaySettings']>)
+      .find((item) => JSON.stringify(before.displaySettings[item]) !== JSON.stringify(after.displaySettings[item]))
+    if (key === 'customBoardLayout') return localize('自定义看板布局参数已经更新', 'Custom board layout parameters were updated')
     return key ? formatLocalized('{setting}{change}', '{setting} {change}', { setting: labels[key], change: arrow(simpleValueLabel(before.displaySettings[key]), simpleValueLabel(after.displaySettings[key])) }) : localize('显示设置已经更新', 'Display settings were updated')
   }
   if (JSON.stringify(before.inboxSettings) !== JSON.stringify(after.inboxSettings)) {
@@ -313,7 +383,7 @@ export function describeOperation(before: UndoableState, after: UndoableState): 
     return key ? formatLocalized('{setting}{change}', '{setting} {change}', { setting: labels[key], change: arrow(simpleValueLabel(before.scheduleSettings[key]), simpleValueLabel(after.scheduleSettings[key])) }) : localize('卡片时间与重复规则设置已经更新', 'Card timing and recurrence settings were updated')
   }
   if (JSON.stringify(before.shortcuts) !== JSON.stringify(after.shortcuts)) {
-    const labels: Record<keyof BoardState['shortcuts'], string> = { inbox: localize('快速添加到收件箱', 'Quick add to Inbox'), projectTabs: localize('切换标签页', 'Switch tabs'), projectViews: localize('切换项目视图', 'Switch project views'), planTabs: localize('切换计划标签', 'Switch Plan tabs'), boards: localize('进入项目主页', 'Open project home'), tags: localize('进入 Tag 页面', 'Open Tags'), settings: localize('进入设置页面', 'Open Settings'), plan: localize('进入计划页面', 'Open Plan'), search: localize('搜索', 'Search'), newSiblingCard: localize('在上方新增同级卡片', 'Add sibling card above'), newChildCard: localize('新增子卡片', 'Add child card'), undo: localize('撤回', 'Undo'), redo: localize('重做', 'Redo') }
+    const labels: Record<keyof BoardState['shortcuts'], string> = { inbox: localize('快速添加到收件箱', 'Quick add to Inbox'), inboxView: localize('进入收件箱', 'Open Inbox'), projectTabs: localize('切换标签页', 'Switch tabs'), projectViews: localize('切换项目视图', 'Switch project views'), planTabs: localize('切换计划标签', 'Switch Plan tabs'), boards: localize('进入项目主页', 'Open project home'), important: localize('进入重要页面', 'Open Important'), tags: localize('进入 Tag 页面', 'Open Tags'), settings: localize('进入设置页面', 'Open Settings'), plan: localize('进入计划页面', 'Open Plan'), search: localize('搜索', 'Search'), visitHistory: localize('打开足迹', 'Open visit history'), projectFocus: localize('打开聚焦', 'Open project focus'), syncWorkspace: localize('同步当前空间', 'Sync current workspace'), newSiblingCard: localize('在上方新增同级卡片', 'Add sibling card above'), newChildCard: localize('新增子卡片', 'Add child card'), editCardContent: localize('编辑卡片内容', 'Edit card content'), undo: localize('撤回', 'Undo'), redo: localize('重做', 'Redo') }
     const key = (Object.keys(labels) as Array<keyof BoardState['shortcuts']>).find((item) => before.shortcuts[item] !== after.shortcuts[item])
     return key ? formatLocalized('“{action}”的快捷键{change}', 'Shortcut for “{action}” {change}', { action: labels[key], change: arrow(before.shortcuts[key], after.shortcuts[key]) }) : localize('快捷键设置已经更新', 'Shortcut settings were updated')
   }
@@ -343,8 +413,8 @@ export function describeOperation(before: UndoableState, after: UndoableState): 
     ]
     const projectFilter = projectFilters.find(([key]) => JSON.stringify(previous[key]) !== JSON.stringify(current[key]))
     if (projectFilter) return formatLocalized('{page}显示的项目{change}', 'Projects shown on {page} {change}', { page: projectFilter[1], change: arrow(projectListLabel(before, previous[projectFilter[0]]), projectListLabel(after, current[projectFilter[0]])) })
-    const statusFilters: Array<[keyof Pick<PageFilterSettings, 'calendarFilter' | 'scheduleFilter' | 'overdueFilter'>, string]> = [
-      ['calendarFilter', localize('日历页面', 'Calendar page')], ['scheduleFilter', localize('日程页面', 'Schedule page')], ['overdueFilter', localize('过期页面', 'Overdue page')]
+    const statusFilters: Array<[keyof Pick<PageFilterSettings, 'calendarFilter' | 'scheduleFilter' | 'overdueFilter' | 'tagFilter'>, string]> = [
+      ['calendarFilter', localize('日历页面', 'Calendar page')], ['scheduleFilter', localize('日程页面', 'Schedule page')], ['overdueFilter', localize('过期页面', 'Overdue page')], ['tagFilter', localize('Tag 页面', 'Tags page')]
     ]
     const statusFilter = statusFilters.find(([key]) => JSON.stringify(previous[key]) !== JSON.stringify(current[key]))
     if (statusFilter) return formatLocalized('{page}显示的卡片状态{change}', 'Card statuses shown on {page} {change}', { page: statusFilter[1], change: arrow(filterLabel(previous[statusFilter[0]]), filterLabel(current[statusFilter[0]])) })
@@ -353,28 +423,59 @@ export function describeOperation(before: UndoableState, after: UndoableState): 
     ]
     const importantFlag = importantFlags.find(([key]) => previous[key] !== current[key])
     if (importantFlag) return formatLocalized('{page}的“仅显示重要卡片”{change}', '“Important cards only” on {page} {change}', { page: importantFlag[1], change: arrow(enabledLabel(previous[importantFlag[0]]), enabledLabel(current[importantFlag[0]])) })
-    if (previous.tagCardStatus !== current.tagCardStatus) return settingDescription('Tag 页面显示的卡片状态', 'Card status shown on Tags page', parentDisplayLabel(previous.tagCardStatus), parentDisplayLabel(current.tagCardStatus))
     if (JSON.stringify(previous.search) !== JSON.stringify(current.search)) return localize('搜索筛选已经按当前选择更新好了', 'Search filters were updated')
     return localize('页面筛选已经按当前选择更新好了', 'Page filters were updated')
   }
   return localize('应用设置已经更新好了', 'Application settings were updated')
 }
 
-export function operationMergeKey(before: UndoableState, after: UndoableState): string {
+export function operationMergeKey(before: UndoableState, after: UndoableState, knownCardIds: readonly string[] = []): string {
   const changedIds = <T extends { id: string }>(left: T[], right: T[]): string[] => {
     const leftMap = new Map(left.map((item) => [item.id, item]))
     const rightMap = new Map(right.map((item) => [item.id, item]))
     return [...new Set([...leftMap.keys(), ...rightMap.keys()])]
-      .filter((id) => JSON.stringify(leftMap.get(id)) !== JSON.stringify(rightMap.get(id))).sort()
+      .filter((id) => leftMap.get(id) !== rightMap.get(id)).sort()
   }
   const projectIds = changedIds(before.projects, after.projects)
   if (projectIds.length) return `projects:${projectIds.join(',')}`
   const tagIds = changedIds(before.tags, after.tags)
   if (tagIds.length) return `tags:${tagIds.join(',')}`
-  const cardIds = changedIds(before.boards.flatMap((board) => board.cards), after.boards.flatMap((board) => board.cards))
-  if (cardIds.length) return `cards:${cardIds.join(',')}`
-  const boardIds = changedIds(before.boards.map((board) => ({ ...board, cards: [] })), after.boards.map((board) => ({ ...board, cards: [] })))
+  if (knownCardIds.length) return `cards:${[...new Set(knownCardIds)].sort().join(',')}`
+  const beforeBoards = new Map(before.boards.map((board) => [board.id, board]))
+  const afterBoards = new Map(after.boards.map((board) => [board.id, board]))
+  const affectedBoardIds = [...new Set([...beforeBoards.keys(), ...afterBoards.keys()])]
+    .filter((id) => beforeBoards.get(id)?.cards !== afterBoards.get(id)?.cards)
+  const changedCardIds = new Set<string>()
+  for (const boardId of affectedBoardIds) {
+    const left = beforeBoards.get(boardId)?.cards || []
+    const right = afterBoards.get(boardId)?.cards || []
+    const aligned = left.length === right.length && left.every((card, index) => card.id === right[index]?.id)
+    if (aligned) {
+      for (let index = 0; index < left.length; index += 1) {
+        if (left[index] !== right[index]) changedCardIds.add(left[index].id)
+      }
+      continue
+    }
+    const leftById = new Map(left.map((card) => [card.id, card]))
+    const rightById = new Map(right.map((card) => [card.id, card]))
+    for (const id of new Set([...leftById.keys(), ...rightById.keys()])) {
+      if (leftById.get(id) !== rightById.get(id)) changedCardIds.add(id)
+    }
+  }
+  if (changedCardIds.size) return `cards:${[...changedCardIds].sort().join(',')}`
+  const boardIds = [...new Set([...beforeBoards.keys(), ...afterBoards.keys()])].filter((id) => {
+    const left = beforeBoards.get(id)
+    const right = afterBoards.get(id)
+    return left !== right && (!left || !right || left.cards === right.cards)
+  }).sort()
   if (boardIds.length) return `boards:${boardIds.join(',')}`
+  const reorderedCardBoardIds = affectedBoardIds.filter((id) => {
+    const left = beforeBoards.get(id)
+    const right = afterBoards.get(id)
+    if (!left || !right || left.cards === right.cards || left.cards.length !== right.cards.length) return false
+    return left.cards.some((card, index) => card.id !== right.cards[index]?.id)
+  }).sort()
+  if (reorderedCardBoardIds.length) return `card-order:${reorderedCardBoardIds.join(',')}`
   if (JSON.stringify(before.tagViewSettings) !== JSON.stringify(after.tagViewSettings)) return 'tag-view-settings'
   if (JSON.stringify(before.themeSettings) !== JSON.stringify(after.themeSettings)) return 'theme-settings'
   if (JSON.stringify(before.boardDisplaySettings) !== JSON.stringify(after.boardDisplaySettings)) return 'board-display-settings'

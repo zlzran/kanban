@@ -22,6 +22,7 @@ declare global {
   type DatabaseInfo = Shared.DatabaseInfo
   type DatabaseSwitchResult = Shared.DatabaseSwitchResult
   type SystemInfo = Shared.SystemInfo
+  type PurchaseStatus = Shared.PurchaseStatus
 }
 
 export {}

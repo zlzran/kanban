@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "lib": ["ES2022", "DOM"],
+    "types": ["node"],
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "rootDir": ".",
+    "outDir": ".contract-test-dist"
+  },
+  "include": [
+    "tests/contracts/**/*.ts",
+    "src/application/cards/applyCardPatch.ts",
+    "src/application/kernel/contracts.ts",
+    "src/main/storage/schema.ts",
+    "src/shared/types/**/*.ts",
+    "src/shared/utils/cardModel.ts",
+    "src/shared/utils/cardRelations.ts",
+    "src/shared/utils/datetime.ts",
+    "src/shared/utils/uid.ts"
+  ]
+}

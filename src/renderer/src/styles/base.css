@@ -5,7 +5,8 @@
   background: #f3f3f2;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
-  --primary: #25ae9f;
+  --theme-color: #b3b3b3;
+  --primary: #168f83;
   --primary-hover: #168f83;
   --primary-soft: #ddf4f0;
   --border: #dededc;

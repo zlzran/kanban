@@ -21,6 +21,7 @@
 
 .statistics-metric strong { color: #292a2e; }
 .statistics-metric.hours strong { color: #278b80; }
+.statistics-metric.habits strong { color: #4f9688; }
 
 .surface-preview-enabled .statistics-page { border-color: transparent; background: var(--preview-board-surface); box-shadow: none; }
 .surface-preview-enabled .statistics-card { background: var(--preview-card-surface); }

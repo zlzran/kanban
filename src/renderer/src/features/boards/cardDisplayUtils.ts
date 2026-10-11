@@ -38,18 +38,37 @@ export function displayedChildCards(
   resolveStatus?: (card: BoardCard) => keyof ChildDisplay
 ): BoardCard[] {
   const ordered = orderedChildCards(board, parent)
+  return displayedOrderedChildCards(parent, ordered, selectedDisplay, resolveStatus)
+}
+
+export function displayedOrderedChildCards(
+  parent: BoardCard,
+  ordered: BoardCard[],
+  selectedDisplay?: ChildDisplay,
+  resolveStatus?: (card: BoardCard) => keyof ChildDisplay,
+  revealCompletedBranch = false
+): BoardCard[] {
+  // Completing any parent closes the branch without overwriting descendants.
+  // Reopening it therefore reveals every child in its preserved state.
+  if (parent.status === 'done' && !revealCompletedBranch) return []
   const activeOrdered = ordered.filter((card) => card.status !== 'deleted')
   const display = selectedDisplay || { waiting: true, in_progress: true, done: false, staged: true, abandoned: false, deleted: false }
   const now = Date.now()
+  const seriallyBlocked = new Set<string>()
+  if (!resolveStatus && parent.childMode === 'serial') {
+    let hasUnfinishedBefore = false
+    for (const card of activeOrdered) {
+      if (hasUnfinishedBefore) seriallyBlocked.add(card.id)
+      if (!isEndedCard(card)) hasUnfinishedBefore = true
+    }
+  }
   return ordered.filter((card) => {
     if (card.status === 'deleted') return display.deleted
     if (resolveStatus) return display[resolveStatus(card)]
-    const activeIndex = activeOrdered.findIndex((candidate) => candidate.id === card.id)
     const waiting = card.status === 'in_progress' && (
-      Boolean(card.availableAt && new Date(card.availableAt).getTime() > now)
-      || Boolean(parent.availableAt && new Date(parent.availableAt).getTime() > now)
-      || parent.childMode === 'serial' && activeIndex > 0
-        && activeOrdered.slice(0, activeIndex).some((candidate) => !isEndedCard(candidate))
+      Boolean(!card.isDirectory && card.availableAt && new Date(card.availableAt).getTime() > now)
+      || Boolean(!parent.isDirectory && parent.availableAt && new Date(parent.availableAt).getTime() > now)
+      || seriallyBlocked.has(card.id)
     )
     return display[waiting ? 'waiting' : card.status]
   })

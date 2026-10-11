@@ -33,7 +33,7 @@ export function localizeCardStatus(status: 'all' | 'waiting' | 'staged' | 'in_pr
   return ({
     all: localize('全部', 'All'), waiting: localize('等待中', 'Waiting'), staged: localize('将来某时', 'Someday'),
     in_progress: localize('进行中', 'In progress'), done: localize('已完成', 'Completed'),
-    abandoned: localize('已放弃', 'Abandoned'), deleted: localize('已删除', 'Deleted')
+    abandoned: localize('已暂停', 'Paused'), deleted: localize('已删除', 'Deleted')
   })[status]
 }
 

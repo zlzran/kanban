@@ -3,9 +3,84 @@ export interface CardStartBlocker {
   message: string
 }
 
+interface CardBlockerContext {
+  at: number
+  cards: BoardCard[]
+  cardsById: Map<string, BoardCard>
+  boardsById: Map<string, Board>
+  previousUnfinishedByCardId: Map<string, BoardCard>
+  results: Map<string, CardStartBlocker[]>
+  computing: Set<string>
+}
+
+// Navigation and view settings live on BoardState too, but they cannot change
+// card blockers. Cache against the boards collection so switching views keeps
+// the already-built card/board indexes and blocker results alive.
+const blockerContexts = new WeakMap<Board[], CardBlockerContext>()
+
+function blockerContext(state: BoardState, at: number): CardBlockerContext {
+  const cached = blockerContexts.get(state.boards)
+  if (cached?.at === at) return cached
+  if (cached) {
+    // The clock ticked but the workspace did not: keep the already-built
+    // card/board indexes and only drop time-sensitive blocker results.
+    cached.at = at
+    cached.results.clear()
+    cached.computing.clear()
+    return cached
+  }
+  const cards = state.boards.flatMap((board) => board.cards)
+  const previousUnfinishedByCardId = new Map<string, BoardCard>()
+  const indexExecutionOrder = (items: BoardCard[], orderByOccurrence = false): void => {
+    const ordered = [...items].sort((left, right) => {
+      if (orderByOccurrence) {
+        const occurrence = (value: BoardCard): number => value.dueAt
+          ? new Date(value.dueAt).getTime()
+          : Number.POSITIVE_INFINITY
+        if (occurrence(left) !== occurrence(right)) return occurrence(left) - occurrence(right)
+      }
+      return left.sort - right.sort || left.createdAt.localeCompare(right.createdAt)
+    })
+    let firstUnfinished: BoardCard | undefined
+    for (const card of ordered) {
+      if (firstUnfinished) previousUnfinishedByCardId.set(card.id, firstUnfinished)
+      if (!firstUnfinished && !isEndedCard(card)) firstUnfinished = card
+    }
+  }
+  for (const board of state.boards) {
+    if (board.executionMode === 'serial') {
+      indexExecutionOrder(board.cards.filter((card) => !card.parentId && card.status !== 'deleted' && cardTypeOf(card) === 'task'))
+    }
+    const childrenByParentId = new Map<string, BoardCard[]>()
+    for (const card of board.cards) {
+      if (!card.parentId || card.status === 'deleted' || cardTypeOf(card) !== 'task') continue
+      const children = childrenByParentId.get(card.parentId)
+      if (children) children.push(card)
+      else childrenByParentId.set(card.parentId, [card])
+    }
+    const cardsById = new Map(board.cards.map((card) => [card.id, card]))
+    for (const [parentId, children] of childrenByParentId) {
+      const parent = cardsById.get(parentId)
+      if (!parent || cardTypeOf(parent) !== 'task' && cardTypeOf(parent) !== 'recurrence_rule' || parent.childMode !== 'serial') continue
+      indexExecutionOrder(children, Boolean(parent.repeatEnabled || children.some((card) => card.repeatInstance)))
+    }
+  }
+  const context: CardBlockerContext = {
+    at,
+    cards,
+    cardsById: new Map(cards.map((card) => [card.id, card])),
+    boardsById: new Map(state.boards.map((board) => [board.id, board])),
+    previousUnfinishedByCardId,
+    results: new Map(),
+    computing: new Set()
+  }
+  blockerContexts.set(state.boards, context)
+  return context
+}
+
 export function dateTimeInputValue(date = new Date()): string {
   const pad = (value: number): string => String(value).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}${date.getSeconds() ? `:${pad(date.getSeconds())}` : ''}`
 }
 
 export function defaultDateTimeInputValue(time: string, date = new Date()): string {
@@ -15,13 +90,24 @@ export function defaultDateTimeInputValue(time: string, date = new Date()): stri
 export function defaultRepeatStartValue(unit: RepeatUnit, defaultTime: string, hourlyStartMinute: number, trigger = new Date()): string {
   const value = new Date(trigger)
   value.setSeconds(0, 0)
-  if (unit === 'hour') {
+  if (unit === 'minute') {
+    // A newly enabled minute recurrence starts at the next future boundary;
+    // it must never backfill the current minute's already-missed occurrence.
+    if (value.getTime() <= trigger.getTime()) value.setMinutes(value.getMinutes() + 1)
+  } else if (unit === 'hour') {
     const minute = Number.isFinite(hourlyStartMinute) ? Math.floor(hourlyStartMinute) : 0
     value.setMinutes(Math.min(59, Math.max(0, minute)))
   } else if (unit === 'day' || unit === 'week' || unit === 'month') {
     const [hours, minutes] = defaultTime.split(':').map(Number)
     value.setHours(Number.isFinite(hours) ? hours : 8, Number.isFinite(minutes) ? minutes : 0)
   }
+  return dateTimeInputValue(value)
+}
+
+export function nextMinuteRepeatStartValue(secondOffset: number, trigger = new Date()): string {
+  const value = new Date(trigger)
+  value.setSeconds(Math.min(59, Math.max(0, Math.floor(secondOffset) || 0)), 0)
+  if (value.getTime() <= trigger.getTime()) value.setMinutes(value.getMinutes() + 1)
   return dateTimeInputValue(value)
 }
 
@@ -52,6 +138,18 @@ export function formatScheduleDateTime(value: string): string {
   }).format(date)
 }
 
+export function formatTriggerDateTime(value: string | null | undefined): string {
+  if (!value) return ''
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return ''
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  const hours = String(date.getHours()).padStart(2, '0')
+  const minutes = String(date.getMinutes()).padStart(2, '0')
+  return `${year}${month}${day}${hours}${minutes}`
+}
+
 function formatWaitingDuration(milliseconds: number): string {
   const totalMinutes = Math.max(1, Math.ceil(milliseconds / 60_000))
   const days = Math.floor(totalMinutes / 1_440)
@@ -70,9 +168,9 @@ export function isEndedCard(card: BoardCard | undefined): boolean {
   return Boolean(card && (card.status === 'done' || card.status === 'staged' || card.status === 'abandoned'))
 }
 
-export function isCardEffectivelyDeleted(state: BoardState, card: BoardCard): boolean {
+export function isCardEffectivelyDeleted(state: BoardState, card: BoardCard, existingCardsById?: Map<string, BoardCard>): boolean {
   if (card.status === 'deleted') return true
-  const cardsById = new Map(state.boards.flatMap((board) => board.cards).map((candidate) => [candidate.id, candidate]))
+  const cardsById = existingCardsById || blockerContext(state, Date.now()).cardsById
   const visited = new Set<string>()
   let parentId = card.parentId
   while (parentId && !visited.has(parentId)) {
@@ -86,9 +184,13 @@ export function isCardEffectivelyDeleted(state: BoardState, card: BoardCard): bo
 }
 
 export function cardStartBlockers(state: BoardState, cardId: string, at = Date.now()): CardStartBlocker[] {
-  const cards = state.boards.flatMap((board) => board.cards)
-  const card = cards.find((item) => item.id === cardId)
+  const context = blockerContext(state, at)
+  const cached = context.results.get(cardId)
+  if (cached) return cached
+  if (context.computing.has(cardId)) return [{ kind: 'dependency', message: localize('卡片层级存在循环关系', 'The card hierarchy contains a cycle') }]
+  const card = context.cardsById.get(cardId)
   if (!card) return [{ kind: 'dependency', message: localize('找不到这张卡片', 'Card not found') }]
+  context.computing.add(cardId)
   const blockers: CardStartBlocker[] = []
   if (card.availableAt) {
     const availableTime = new Date(card.availableAt).getTime()
@@ -99,61 +201,91 @@ export function cardStartBlockers(state: BoardState, cardId: string, at = Date.n
       })
     })
   }
-  const board = state.boards.find((item) => item.id === card.boardId)
-  if (!board) return [...blockers, { kind: 'dependency', message: localize('找不到所属看板', 'Board not found') }]
+  const board = context.boardsById.get(card.boardId)
+  if (!board) {
+    const result = [...blockers, { kind: 'dependency' as const, message: localize('找不到所属看板', 'Board not found') }]
+    context.computing.delete(cardId)
+    context.results.set(cardId, result)
+    return result
+  }
   if (!card.parentId && board.executionMode === 'serial') {
-    const roots = board.cards.filter((item) => !item.parentId && item.status !== 'deleted')
-      .sort((left, right) => left.sort - right.sort || left.createdAt.localeCompare(right.createdAt))
-    const index = roots.findIndex((item) => item.id === card.id)
-    const previous = index > 0 ? roots.slice(0, index).find((item) => !isEndedCard(item)) : undefined
+    const previous = context.previousUnfinishedByCardId.get(card.id)
     if (previous) blockers.push({
       kind: 'dependency',
-      message: formatLocalized('依赖卡片尚未完成：“{name}”（看板按顺序执行，完成或移至“将来某时”后解锁）', 'Required card is not finished: “{name}” (this board runs sequentially; finish it or move it to Someday to unlock)', {
+      message: formatLocalized('依赖卡片“{name}”尚未完成，请先完成卡片“{name}”，或者调整所属看板为并行执行', 'Required card “{name}” is not finished. Complete “{name}” first, or change the board to parallel execution.', {
         name: localizeGeneratedName(previous.title || '无标题', previous.titleAutoGenerated || !previous.title)
       })
     })
   }
   if (card.parentId) {
-    const parent = cards.find((item) => item.id === card.parentId)
-    if (!parent || parent.status === 'deleted') blockers.push({ kind: 'dependency', message: localize('依赖异常：父卡片已删除或不存在', 'Dependency error: the parent card was deleted or no longer exists') })
-    else if (parent.status === 'done' || parent.status === 'staged' || parent.status === 'abandoned') blockers.push({
+    const parent = context.cardsById.get(card.parentId)
+    // Renderer collections are intentionally paged. A missing parent means the
+    // relationship is unknown here, not that the persisted parent was deleted.
+    // Destructive/status decisions use loadCardExecutionContext instead.
+    const executionParent = parent && (cardTypeOf(parent) === 'task' || cardTypeOf(parent) === 'recurrence_rule')
+      && cardTypeOf(card) === 'task' ? parent : undefined
+    if (!parent) {
+      // Keep the local display neutral until exact target-scoped facts arrive.
+    } else if (!executionParent) {
+      // Directories and legacy cross-type parents organize content only. They
+      // never block a task or contribute sequential execution semantics.
+    } else if (executionParent.status === 'deleted') blockers.push({ kind: 'dependency', message: localize('依赖异常：父卡片已删除或不存在', 'Dependency error: the parent card was deleted or no longer exists') })
+    else if (executionParent.status === 'done' || executionParent.status === 'staged' || executionParent.status === 'abandoned') blockers.push({
       kind: 'dependency',
       message: formatLocalized('依赖卡片不可继续：“{name}”{state}', 'Required card cannot continue: “{name}” {state}', {
-        name: localizeGeneratedName(parent.title || '无标题', parent.titleAutoGenerated || !parent.title),
-        state: parent.status === 'done' ? localize('已经完成', 'is completed') : parent.status === 'abandoned' ? localize('已放弃', 'is abandoned') : localize('已移至“将来某时”', 'was moved to Someday')
+        name: localizeGeneratedName(executionParent.title || '无标题', executionParent.titleAutoGenerated || !executionParent.title),
+        state: executionParent.status === 'done' ? localize('已经完成', 'is completed') : executionParent.status === 'abandoned' ? localize('已暂停', 'is paused') : localize('已移至“将来某时”', 'was moved to Someday')
       })
     })
-    else blockers.push(...cardStartBlockers(state, parent.id, at).map((blocker) => ({ ...blocker, message: formatLocalized('父卡片“{name}”：{reason}', 'Parent card “{name}”: {reason}', {
-      name: localizeGeneratedName(parent.title || '无标题', parent.titleAutoGenerated || !parent.title), reason: blocker.message
+    else blockers.push(...cardStartBlockers(state, executionParent.id, at).map((blocker) => ({ ...blocker, message: formatLocalized('父卡片“{name}”：{reason}', 'Parent card “{name}”: {reason}', {
+      name: localizeGeneratedName(executionParent.title || '无标题', executionParent.titleAutoGenerated || !executionParent.title), reason: blocker.message
     }) })))
-    if (parent?.childMode === 'serial') {
-      const siblingCards = board.cards.filter((item) => item.parentId === parent.id && item.status !== 'deleted')
-      const orderByOccurrence = parent.repeatEnabled || siblingCards.some((item) => item.repeatInstance)
-      const siblings = siblingCards.sort((left, right) => {
-        if (orderByOccurrence) {
-          const due = (value: BoardCard): number => value.dueAt ? new Date(value.dueAt).getTime() : Number.POSITIVE_INFINITY
-          if (due(left) !== due(right)) return due(left) - due(right)
-        }
-        return left.sort - right.sort || left.createdAt.localeCompare(right.createdAt)
-      })
-      const index = siblings.findIndex((item) => item.id === card.id)
-      const previous = index > 0 ? siblings.slice(0, index).find((item) => !isEndedCard(item)) : undefined
+    if (executionParent?.childMode === 'serial') {
+      const previous = context.previousUnfinishedByCardId.get(card.id)
       if (previous) blockers.push({
         kind: 'dependency',
-        message: formatLocalized('依赖卡片尚未完成：“{name}”（子任务按顺序执行，完成或移至“将来某时”后解锁）', 'Required card is not finished: “{name}” (subcards run sequentially; finish it or move it to Someday to unlock)', {
+        message: formatLocalized('依赖卡片“{name}”尚未完成，请先完成卡片“{name}”，或者调整父卡片为并行执行', 'Required card “{name}” is not finished. Complete “{name}” first, or change the parent card to parallel execution.', {
           name: localizeGeneratedName(previous.title || '无标题', previous.titleAutoGenerated || !previous.title)
         })
       })
     }
   }
+  const result = blockers.filter((blocker, index) => blockers.findIndex((candidate) => candidate.kind === blocker.kind && candidate.message === blocker.message) === index)
+  context.computing.delete(cardId)
+  context.results.set(cardId, result)
+  return result
+}
+
+export function cardStartBlockersFromExecutionContext(
+  state: BoardState,
+  context: import('../../../shared/types').CardExecutionContext,
+  cardId: string,
+  at = Date.now()
+): CardStartBlocker[] {
+  const blockers = cardStartBlockers(state, cardId, at)
+  for (const dependency of context.unfinishedDependencies) blockers.push({
+    kind: 'dependency',
+    message: formatLocalized('依赖卡片“{name}”尚未完成', 'Required card “{name}” is not finished', {
+      name: localizeGeneratedName(dependency.title || '无标题', dependency.titleAutoGenerated || !dependency.title)
+    })
+  })
   return blockers.filter((blocker, index) => blockers.findIndex((candidate) => candidate.kind === blocker.kind && candidate.message === blocker.message) === index)
 }
 
 export function cardFilterStatus(state: BoardState, card: BoardCard, at = Date.now()): keyof BoardFilter {
-  return card.status === 'in_progress' && cardStartBlockers(state, card.id, at).length > 0 ? 'waiting' : card.status
+  if (card.status !== 'in_progress') return card.status
+  if (!card.availableAt && !card.parentId) {
+    // Parallel root cards without a future start can never be waiting. Looking
+    // up the owning kanban directly avoids constructing the workspace-wide
+    // blocker context for the overwhelmingly common status-filter path.
+    const board = state.boards.find((candidate) => candidate.id === card.boardId)
+    if (board?.executionMode !== 'serial') return card.status
+  }
+  return cardStartBlockers(state, card.id, at).length > 0 ? 'waiting' : card.status
 }
 
 export function cardFilterStatusFromBlockers(card: BoardCard, blockers: string[] | undefined): keyof BoardFilter {
   return card.status === 'in_progress' && Boolean(blockers?.length) ? 'waiting' : card.status
 }
 import { formatLocalized, localize, localizeGeneratedName } from '../contexts/LanguageContext'
+import { cardTypeOf } from '../../../shared/utils/cardModel'

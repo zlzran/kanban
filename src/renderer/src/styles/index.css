@@ -6,8 +6,10 @@
 @import './project.css';
 @import './tag.css';
 @import './settings.css';
+@import './habits.css';
 @import './search.css';
 @import './statistics.css';
+@import './notes.css';
 @import './focus.css';
 @import './theme.css';
 @import './filter-typography.css';

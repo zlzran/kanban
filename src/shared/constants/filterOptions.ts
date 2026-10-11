@@ -1,6 +1,7 @@
 import type { BoardFilter, CardStatus } from '../types'
 
 export const STATUS_VIEW_ID = '__status_view__'
+export const NOTES_VIEW_ID = '__notes_view__'
 export const STATUS_VIEW_STATUSES = ['staged', 'in_progress', 'done', 'abandoned', 'waiting'] as const
 
 export const EDITABLE_STATUSES: CardStatus[] = ['in_progress', 'done', 'staged', 'abandoned']
@@ -22,6 +23,11 @@ export const DEFAULT_FILTER: BoardFilter = {
   done: false,
   abandoned: false,
   deleted: false
+}
+
+export const REPEAT_CHILD_DEFAULT_FILTER: BoardFilter = {
+  ...DEFAULT_FILTER,
+  waiting: false
 }
 
 export const INBOX_FILTER: BoardFilter = {

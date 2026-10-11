@@ -1,56 +1,124 @@
 import { activateLanguage, formatLocalized, localize, localizeGeneratedName } from './contexts/LanguageContext'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { cardFilterStatus, cardStartBlockers, dateTimeInputValue, isCardEffectivelyDeleted } from './domain/cardLifecycle'
-import { createBoardAppOperations } from './operations/boardAppOperations'
-import { SearchDialog } from './features/search/SearchDialog'
-import type { SearchResultType } from '../../shared/types'
-import { DEFAULT_PAGE_FILTER_SETTINGS, DEFAULT_THEME_PALETTE, DEFAULT_SHORTCUTS, INBOX_BOARD_ID, COLORS, STATUS_VIEW_ID, STATUS_VIEW_STATUSES } from '../../shared/constants'
-import { uid } from '../../shared/utils'
+import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { cardFilterStatus, cardStartBlockers, cardStartBlockersFromExecutionContext, dateTimeInputValue, defaultRepeatStartValue } from './domain/cardLifecycle'
+import { useBoardAppOperations } from './operations/boardAppOperations'
+import type { ActiveWorkspaceCounts, BoardCardPageCursor, BoardCardPageQuery, BoardShell, CardExecutionContext, DataManagementLocateTarget, DataManagementRecord, FocusStatisticsSummary, GlobalCardPage, GlobalCardPageCursor, HabitStatisticsSummary, ProjectStatusCardQuery, SearchResultType, TaskStatisticsSummary, VisitHistoryDestination } from '../../shared/types'
+import { APPLE_GLASS_THEME_ID, APPLE_GLASS_THEME_PALETTE, DEFAULT_FILTER, DEFAULT_PAGE_FILTER_SETTINGS, DEFAULT_THEME_PALETTE, DEFAULT_SHORTCUTS, INBOX_BOARD_ID, COLORS, NOTES_VIEW_ID, REPEAT_CHILD_DEFAULT_FILTER, STATUS_VIEW_ID, STATUS_VIEW_STATUSES, PRO_PRODUCT_ID, isProjectInboxBoardId, projectInboxBoardId } from '../../shared/constants'
+import { nextRepeatOccurrence, uid } from '../../shared/utils'
+import { isCardVisible } from '../../shared/utils/cardModel'
 import { useAppBootstrap } from './hooks/useAppBootstrap'
 import { useAutosave } from './hooks/useAutosave'
 import { useBoardsViewport } from './hooks/useBoardsViewport'
+import { markAppendedCardPage, markMetadataOnlyCardChange, useWorkspaceIndexes } from './hooks/useWorkspaceIndexes'
 import { useFocusTimer } from './hooks/useFocusTimer'
 import { useHoverTooltip, type HoverTooltip } from './hooks/useHoverTooltip'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
+import { ShortcutSettingsProvider } from './contexts/ShortcutSettingsContext'
 import { useRepeatExpander } from './hooks/useRepeatExpander'
 import { useUndoRedo } from './hooks/useUndoRedo'
 import { CardEditorPopover } from './features/boards/CardEditorPopover'
+import { CardInfoModal } from './features/boards/CardInfoModal'
+import { NoteCardEditModal } from './features/notes/NoteCardEditModal'
+import { NoteVersionPanel } from './features/notes/NoteVersionPanel'
+import { SelectionToTasksModal } from './features/notes/SelectionToTasksModal'
+import { requestBlockReveal, type ReferenceNavigationTarget } from './features/notes/referenceNavigation'
+import { BatchAddCardsModal, type BatchCardInput } from './features/boards/BatchAddCardsModal'
 import { BoardEditorModal } from './features/boards/BoardEditorModal'
 import { ProjectManagerModal } from './features/projects/ProjectManagerModal'
 import { ProjectRenameModal } from './features/projects/ProjectRenameModal'
 import { ThemeEditorModal } from './features/themes/ThemeEditorModal'
+import { BoardLayoutTuner, DEFAULT_BOARD_LAYOUT_TUNING, type BoardLayoutTuning } from './features/settings/BoardLayoutTuner'
 import { BoardsView } from './features/boards/BoardsView'
-import { InboxView } from './features/inbox/InboxView'
-import { ImportantView } from './features/important/ImportantView'
-import { ScheduleView } from './features/overdue/ScheduleView'
-import { TagsView } from './features/tags/TagsView'
 import { HistoryNotice, HoverTooltipPortal } from './layouts/GlobalOverlays'
+import { CalendarAddCardModal } from './features/overdue/CalendarAddCardModal'
 import { type AppView } from './layouts/AppSidebar'
-import { SettingsView, StatisticsView } from './layouts/SettingsAndStats'
 import { AppLayout, type AppLayoutSurfaceBrightness } from './layouts/AppLayout'
 import { ScheduleSettingsProvider } from './contexts/ScheduleSettingsContext'
 import { LanguageProvider } from './contexts/LanguageContext'
 import type { BoardParentDisplay } from './features/boards/cardDisplayUtils'
-import { hideRepeatedCards, mergeRepeatedCards } from './features/boards/cardDisplayUtils'
+import { mergeRepeatedCards } from './features/boards/cardDisplayUtils'
 import { AppDialogPopoverHost, showAppAlert, showAppConfirm } from './components/feedback/AppDialogPopover'
-import { boardListDescription, cardCountDescription, projectDeletionImpact } from './domain/deletionImpact'
+import { boardListDescription, cardCountDescription } from './domain/deletionImpact'
+import { createControlPalette } from './domain/controlPalette'
+import { CardStatusFeedbackProvider } from './contexts/CardStatusFeedbackContext'
+import { AssignmentDestinationProvider } from './contexts/AssignmentDestinationContext'
+import { workspaceRepository } from './platform/electronWorkspaceRepository'
+import type { SettingsLocation, SettingsTab } from './features/settings/SettingsPage'
 
-// 暂时关闭操作完成浮层；保留通知生成与展示代码，后续可直接恢复为 true。
-const OPERATION_NOTICE_OVERLAY_ENABLED = false
+const SearchDialog = lazy(() => import('./features/search/SearchDialog').then((module) => ({ default: module.SearchDialog })))
+const NotesView = lazy(() => import('./features/notes/NotesView').then((module) => ({ default: module.NotesView })))
+const InboxView = lazy(() => import('./features/inbox/InboxView'))
+const ImportantView = lazy(() => import('./features/important/ImportantView'))
+const ScheduleView = lazy(() => import('./features/overdue/ScheduleView'))
+const HabitsPage = lazy(() => import('./pages/HabitsPage'))
+const TagsView = lazy(() => import('./features/tags/TagsView'))
+const SettingsView = lazy(() => import('./layouts/SettingsAndStats'))
+const StatisticsView = lazy(() => import('./layouts/SettingsAndStats').then((module) => ({ default: module.StatisticsView })))
 
 function App(): React.JSX.Element {
   const [state, setState] = useState<BoardState | null>(null)
+  const stateRef = useRef<BoardState | null>(null)
+  stateRef.current = state
+  const closeFlushStartedRef = useRef(false)
+  // Bumped on every bootstrap effect mount so the in-flight workspace load can
+  // detect when it has been superseded by a newer mount. StrictMode/dev
+  // double-invocation previously caused the older in-flight load to either
+  // drop the newer result or be dropped by the newer effect's cancelled flag,
+  // leaving state stuck at null and the renderer on the loading screen.
+  const loadGenerationRef = useRef(0)
+  const [purchaseStatus, setPurchaseStatus] = useState<PurchaseStatus>({
+    productId: PRO_PRODUCT_ID, isPro: false, available: false, canMakePayments: false,
+    state: 'free', localizedTitle: null, formattedPrice: null, error: null
+  })
   const [view, setView] = useState<AppView>('boards')
+  const [visitHistory, setVisitHistory] = useState<VisitHistoryDestination[]>([])
+  useEffect(() => setVisitHistory(state?.visitHistory || []), [state?.visitHistory])
+  const [pendingCalendarRange, setPendingCalendarRange] = useState<{ startAt: string; dueAt: string } | null>(null)
   const [editingCard, setEditingCard] = useState<BoardCard | null>(null)
   const [editingCardAnchor, setEditingCardAnchor] = useState<DOMRect | null>(null)
+  const [infoCardId, setInfoCardId] = useState<string | null>(null)
+  const [versionHistoryNoteId, setVersionHistoryNoteId] = useState<string | null>(null)
+  const [infoCardContext, setInfoCardContext] = useState<CardExecutionContext | null>(null)
+  const [editingCardExecutionContext, setEditingCardExecutionContext] = useState<CardExecutionContext | null>(null)
   const [editingBoard, setEditingBoard] = useState<{ id: string | null; title: string } | null>(null)
+  const [batchAddTarget, setBatchAddTarget] = useState<{ boardId: string; parentId: string | null; name: string; kind?: BoardCard['kind'] } | null>(null)
+  const [selectionTaskTarget, setSelectionTaskTarget] = useState<{
+    text: string
+    sourceBoardId: string
+    binding?: { noteId: string; blockId: string }
+  } | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
+  const searchSessionRef = useRef({ query: '', resultScrollTop: 0 })
   const [shortcutNotice, setShortcutNotice] = useState<string | null>(null)
   const [locatedSearchResult, setLocatedSearchResult] = useState<{ type: SearchResultType; id: string } | null>(null)
+  const [dataManagementLocateTarget, setDataManagementLocateTarget] = useState<DataManagementLocateTarget | null>(null)
   const [projectManagerOpen, setProjectManagerOpen] = useState(false)
   const [themeEditor, setThemeEditor] = useState<{ themeId: string | null; previousActiveThemeId: string; previousDraft: ThemePalette } | null>(null)
+  const [boardLayoutTunerOpen, setBoardLayoutTunerOpen] = useState(false)
+  const [boardLayoutTuning, setBoardLayoutTuning] = useState<BoardLayoutTuning>(DEFAULT_BOARD_LAYOUT_TUNING)
   const [requestedProjectRenameId, setRequestedProjectRenameId] = useState<string | null>(null)
+  const [pendingBoardProjectId, setPendingBoardProjectId] = useState<string | null>(null)
+  const [completedProjectRenameId, setCompletedProjectRenameId] = useState<string | null>(null)
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null)
+  const [activeViewIds, setActiveViewIds] = useState<Record<string, string | null>>({})
+  const locationReturnTargetRef = useRef<{
+    view: AppView
+    activeProjectId: string | null
+    activeViewIds: Record<string, string | null>
+    storedActiveViewIds: Record<string, string | null>
+    selectedTagId: string | null
+    searchOpen: boolean
+  } | null>(null)
+  const dataManagementReturnTargetRef = useRef<{
+    view: AppView
+    activeProjectId: string | null
+    activeViewIds: Record<string, string | null>
+    storedActiveViewIds: Record<string, string | null>
+    selectedTagId: string | null
+    searchOpen: boolean
+  } | null>(null)
+  const [selectedTagIdOverride, setSelectedTagIdOverride] = useState<string | null | undefined>(undefined)
+  const selectedTagIdRef = useRef<string | null>(null)
   const [filterBoardId, setFilterBoardId] = useState<string | null>(null)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [, setBoardDisplaySelections] = useState<Record<string, BoardParentDisplay>>({})
@@ -61,16 +129,106 @@ function App(): React.JSX.Element {
   const [dragBoardTargetId, setDragBoardTargetId] = useState<string | null>(null)
   const dragBoardIdRef = useRef<string | null>(null)
   const dragBoardTargetIdRef = useRef<string | null>(null)
+  const pageFocusTargetsRef = useRef<BoardState['pageFilterSettings']['pageFocusTargets']>({})
+  const pageFocusTargetsSourceRef = useRef<BoardState['pageFilterSettings']['pageFocusTargets'] | null>(null)
+  const selectedPageElementsRef = useRef<HTMLElement[]>([])
+  const visiblePageCardElementsRef = useRef<HTMLElement[] | null>(null)
+  const pageFilterSettingsRef = useRef<BoardState['pageFilterSettings']>(DEFAULT_PAGE_FILTER_SETTINGS)
+  const scheduleTabRef = useRef<BoardState['pageFilterSettings']['scheduleTab']>(DEFAULT_PAGE_FILTER_SETTINGS.scheduleTab)
+  const pageFilterSettingsHydratedRef = useRef(false)
+  const settingsLocationHydratedRef = useRef(false)
+  const collapsedCardsHydratedRef = useRef(false)
+  const persistedCollapsedCardsKeyRef = useRef('')
+  const [, setPageFocusRenderVersion] = useState(0)
   const [inlineEditingCardId, setInlineEditingCardId] = useState<string | null>(null)
   const [inlineEditingCardField, setInlineEditingCardField] = useState<'title' | 'content'>('title')
   const [inlineEditingBoardId, setInlineEditingBoardId] = useState<string | null>(null)
   const [now, setNow] = useState(Date.now())
+  const [focusStatistics, setFocusStatistics] = useState<FocusStatisticsSummary | null>(null)
+  const [taskStatistics, setTaskStatistics] = useState<TaskStatisticsSummary | null>(null)
+  const [habitStatistics, setHabitStatistics] = useState<HabitStatisticsSummary | null>(null)
+  const [workspaceSummary, setWorkspaceSummary] = useState<ActiveWorkspaceCounts | null>(null)
+  const [systemInboxStatistics, setSystemInboxStatistics] = useState<import('../../shared/types').BoardStatistics | null>(null)
+  const [activeProjectBoardStatistics, setActiveProjectBoardStatistics] = useState<Record<string, import('../../shared/types').BoardStatistics> | null>(null)
+  const [scheduleActiveTab, setScheduleActiveTabState] = useState<BoardState['pageFilterSettings']['scheduleTab']>(DEFAULT_PAGE_FILTER_SETTINGS.scheduleTab)
+  const [scheduleAnchorDate, setScheduleAnchorDate] = useState(() => dateTimeInputValue(new Date()).slice(0, 10))
+  const [calendarHistoryDate, setCalendarHistoryDate] = useState(() => dateTimeInputValue(new Date()).slice(0, 10))
+  const [calendarCursorRequest, setCalendarCursorRequest] = useState<{ date: string; requestId: number } | undefined>(undefined)
+  const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ tab: 'data', dataTab: 'archived' })
+  const [databaseStatusCards, setDatabaseStatusCards] = useState<BoardCard[]>([])
+  const [databaseStatusCursor, setDatabaseStatusCursor] = useState<GlobalCardPageCursor | null>(null)
+  const [databaseStatusCounts, setDatabaseStatusCounts] = useState<Record<'waiting' | 'staged' | 'in_progress' | 'done' | 'abandoned', number>>({
+    waiting: 0, staged: 0, in_progress: 0, done: 0, abandoned: 0
+  })
+  const [, setDatabaseStatusLoading] = useState(false)
+  const statusQueryGenerationRef = useRef(0)
+  const statusLoadingRef = useRef(false)
+  const statusCursorRef = useRef<GlobalCardPageCursor | null>(null)
+  const statusLoadMoreRef = useRef<(() => void) | null>(null)
+  const statusCountRefreshRef = useRef<(() => void) | null>(null)
+  const statusCountRefreshTimerRef = useRef<number | null>(null)
+  const statusQueryScopeRef = useRef<string | null>(null)
+  const [databaseTagViewCards, setDatabaseTagViewCards] = useState<BoardCard[]>([])
+  const [databaseTagViewCursor, setDatabaseTagViewCursor] = useState<GlobalCardPageCursor | null>(null)
+  const tagViewQueryGenerationRef = useRef(0)
+  const tagViewLoadingRef = useRef(false)
+  const tagViewCursorRef = useRef<GlobalCardPageCursor | null>(null)
+  const tagViewLoadMoreRef = useRef<(() => void) | null>(null)
+  const statusPlacementRef = useRef(new Map<string, { executionStatus: BoardCard['status']; displayStatus: keyof BoardFilter }>())
+  const globalInteractionIds = useMemo(() => new Set<string>(), [])
+  const [exactExecutionContextsById, setExactExecutionContextsById] = useState<Record<string, CardExecutionContext>>({})
+  const exactExecutionContextsRef = useRef<Record<string, CardExecutionContext>>({})
+  exactExecutionContextsRef.current = exactExecutionContextsById
+  const loadingExecutionContextIdsRef = useRef(new Set<string>())
+  const calendarDataVersion = 0
+  const [statusFeedback, setStatusFeedback] = useState<Record<string, keyof BoardFilter>>({})
+  const statusFeedbackTimersRef = useRef(new Map<string, number>())
+  const blockerNow = Math.floor(now / 60_000) * 60_000
+  const databaseQueryNow = dateTimeInputValue(new Date(blockerNow))
   const [storageSwitching, setStorageSwitching] = useState(false)
   const [hasMoreBoardsRight, setHasMoreBoardsRight] = useState(false)
   const [hasMoreBoardsBelow, setHasMoreBoardsBelow] = useState(false)
   const boardsViewportRef = useRef<HTMLDivElement | null>(null)
-  const saveTimerRef = useRef<number | null>(null)
+  const flushPendingSaveRef = useRef<(() => void) | null>(null)
+  // Kanban shells stay resident once their project has been visited. Cards
+  // inside each shell remain independently paged from SQLite.
+  const boardProjectRef = useRef(new Map<string, string>())
+  const loadingBoardPagesRef = useRef(new Set<string>())
+  const loadingChildPagesRef = useRef(new Set<string>())
+  const childPageCursorsRef = useRef(new Map<string, BoardCardPageCursor | null>())
+  const boardPageQueryKeysRef = useRef(new Map<string, string>())
+  const childPageQueryKeysRef = useRef(new Map<string, string>())
+  const cardPageQueryRef = useRef<(boardId: string, parentId?: string) => BoardCardPageQuery | undefined>(() => undefined)
+  const globalInjectedCardIdsRef = useRef(new Set<string>())
+  const globalInjectedBoardIdsRef = useRef(new Set<string>())
   const shortcutNoticeTimerRef = useRef<number | null>(null)
+  const refreshAffectedExecutionContexts = useCallback((changedCardIds: Set<string>): void => {
+    if (!changedCardIds.size) return
+    const affectedIds = Object.entries(exactExecutionContextsRef.current).flatMap(([targetId, context]) => {
+      if (changedCardIds.has(targetId)
+        || context.board.cards.some((card) => changedCardIds.has(card.id))
+        || context.unfinishedDependencies.some((card) => changedCardIds.has(card.id))) {
+        return loadingExecutionContextIdsRef.current.has(targetId) ? [] : [targetId]
+      }
+      return []
+    })
+    if (!affectedIds.length) return
+    const affected = new Set(affectedIds)
+    for (const cardId of affected) loadingExecutionContextIdsRef.current.add(cardId)
+    // Keep the previous facts on screen until their replacements arrive. The
+    // in-flight id set synchronously coalesces the paired IPC mutation event.
+    void workspaceRepository.loadCardExecutionContexts(affectedIds.slice(0, 120)).then((contexts) => {
+      // Keep the previous visual column stable while SQLite is reading. Only
+      // invalidate placement when the replacement facts are ready, avoiding a
+      // transient jump through “In progress” during parent edits.
+      for (const cardId of affected) statusPlacementRef.current.delete(cardId)
+      const merged = { ...exactExecutionContextsRef.current, ...contexts }
+      exactExecutionContextsRef.current = merged
+      setExactExecutionContextsById(merged)
+    }).catch((error) => console.error('刷新卡片执行上下文失败', error)).finally(() => {
+      for (const cardId of affected) loadingExecutionContextIdsRef.current.delete(cardId)
+    })
+  }, [])
   const childDisplaySelections = state?.pageFilterSettings.childDisplaySettings || DEFAULT_PAGE_FILTER_SETTINGS.childDisplaySettings
   const setChildDisplaySelections = useCallback<React.Dispatch<React.SetStateAction<Record<string, ChildDisplay>>>>((value) => {
     setState((current) => {
@@ -83,7 +241,7 @@ function App(): React.JSX.Element {
         ...current,
         pageFilterSettings: { ...current.pageFilterSettings, childDisplaySettings: selections }
       }
-      void window.api.saveBoards(next).catch((error) => console.error('保存子卡片筛选失败', error))
+      void workspaceRepository.patchPageFilterSettings({ childDisplaySettings: selections }).catch((error) => console.error('保存子卡片筛选失败', error))
       return next
     })
   }, [])
@@ -95,6 +253,8 @@ function App(): React.JSX.Element {
     clearHistory: clearOperationHistory,
     historyNotice,
     showNotice,
+    showImportantNotice,
+    importantNotice,
     markSnapshotIgnoredNext
   } = useUndoRedo({ state, setState, setBoardDisplaySelections, uid })
 
@@ -102,27 +262,357 @@ function App(): React.JSX.Element {
     state, view, setState, setView,
     setBoardDisplaySelections:
       setBoardDisplaySelections as unknown as React.Dispatch<React.SetStateAction<Record<string, unknown>>>,
-    setActiveProjectId, activeProjectId
+    setActiveProjectId, activeProjectId,
+    loadGenerationRef
   })
-  useAutosave(state, storageSwitching, saveTimerRef)
-  useRepeatExpander(setState, markSnapshotIgnoredNext, setNow)
-  useFocusTimer({ state, setState, markSnapshotIgnoredNext, now, setNow })
+  useEffect(() => {
+    void window.api.getPurchaseStatus().then(setPurchaseStatus).catch(() => undefined)
+    return window.api.onPurchaseStatusChanged(setPurchaseStatus)
+  }, [])
+  useAutosave(state, storageSwitching, flushPendingSaveRef)
+  const loadNextBoardCardPage = useCallback((boardId: string, onSettled?: () => void): void => {
+    const current = stateRef.current
+    const query = cardPageQueryRef.current(boardId)
+    const queryKey = JSON.stringify(query ? { statuses: query.statuses, cardTypes: query.cardTypes } : null)
+    const queryChanged = boardPageQueryKeysRef.current.get(boardId) !== queryKey
+    const needsFirstPage = Boolean(current?.deferredBoardIds?.includes(boardId))
+    const cursor = queryChanged ? null : current?.boardPageCursors?.[boardId] || null
+    if (!current || (!needsFirstPage && !cursor && !queryChanged) || loadingBoardPagesRef.current.has(boardId)) {
+      onSettled?.()
+      return
+    }
+    loadingBoardPagesRef.current.add(boardId)
+    boardPageQueryKeysRef.current.set(boardId, queryKey)
+    // A root page includes each selected root's complete descendant branch,
+    // so a seemingly small root limit can still clone hundreds of cards.
+    // Keep the first interaction batch intentionally small.
+    void workspaceRepository.loadBoardCardPage(boardId, cursor, 12, query).then((page) => {
+      startTransition(() => setState((latest) => {
+          if (!latest) return latest
+          const boardPageCursors = { ...(latest.boardPageCursors || {}), [boardId]: page.nextCursor }
+          return {
+            ...latest,
+            boards: latest.boards.map((board) => {
+              if (board.id !== boardId) return board
+              const existingIndexes = new Map(board.cards.map((card, index) => [card.id, index]))
+              const added = page.cards.filter((card) => !existingIndexes.has(card.id))
+              let cards = board.cards
+              let updatedExisting = false
+              for (const incoming of page.cards) {
+                const index = existingIndexes.get(incoming.id)
+                if (index === undefined) continue
+                const existing = cards[index]
+                const newer = (incoming.recordVersion || 0) > (existing.recordVersion || 0)
+                const childCountChanged = incoming.directChildCount !== undefined
+                  && incoming.directChildCount !== existing.directChildCount
+                if (!newer && !childCountChanged) continue
+                if (cards === board.cards) cards = [...board.cards]
+                cards[index] = newer ? incoming : { ...existing, directChildCount: incoming.directChildCount }
+                updatedExisting = true
+              }
+              if (added.length) cards = [...cards, ...added]
+              if (cards === board.cards) return board
+              if (added.length && !updatedExisting) markAppendedCardPage(cards, board.cards, added)
+              return { ...board, cards }
+            }),
+            deferredBoardIds: (latest.deferredBoardIds || []).filter((id) => id !== boardId),
+            pagedBoardIds: page.nextCursor
+              ? [...new Set([...(latest.pagedBoardIds || []), boardId])]
+              : (latest.pagedBoardIds || []).filter((id) => id !== boardId),
+            boardPageCursors,
+            deferredHydrationVersion: (latest.deferredHydrationVersion || 0) + 1
+          }
+        }))
+    }).catch((error) => console.error('加载下一页卡片失败', error)).finally(() => {
+      loadingBoardPagesRef.current.delete(boardId)
+      onSettled?.()
+    })
+  }, [])
+  const loadMoreCardsForBoard = useCallback((boardId: string, onSettled?: () => void): void => {
+    if (boardId.startsWith(`${STATUS_VIEW_ID}:`)) {
+      statusLoadMoreRef.current?.()
+      return
+    }
+    if (boardId.startsWith('__tag_view__:')) {
+      tagViewLoadMoreRef.current?.()
+      return
+    }
+    loadNextBoardCardPage(boardId, onSettled)
+  }, [loadNextBoardCardPage])
+  const ensureProjectBoardShells = useCallback((projectId: string): void => {
+    void workspaceRepository.loadProjectBoardShells(projectId).then((shells) => {
+      for (const shell of shells) boardProjectRef.current.set(shell.id, projectId)
+      startTransition(() => setState((current) => {
+        if (!current) return current
+        const existingIds = new Set(current.boards.map((board) => board.id))
+        const newBoards = shells.filter((shell) => !existingIds.has(shell.id))
+          .map(({ rootCardCount: _rootCardCount, cardCount: _cardCount, ...metadata }) => ({ ...metadata, cards: [] }))
+        const nonEmptyShellIds = shells.filter((shell) => shell.cardCount > 0 && !current.boards.some((board) => board.id === shell.id)).map((shell) => shell.id)
+        const boardCardCounts = { ...(current.boardCardCounts || {}) }
+        for (const shell of shells) boardCardCounts[shell.id] = shell.cardCount
+        return {
+          ...current,
+          boards: newBoards.length ? [...current.boards, ...newBoards] : current.boards,
+          backgroundProjectIds: (current.backgroundProjectIds || []).filter((id) => id !== projectId),
+          deferredBoardIds: [...new Set([...(current.deferredBoardIds || []), ...nonEmptyShellIds])],
+          pagedBoardIds: [...new Set([...(current.pagedBoardIds || []), ...nonEmptyShellIds])],
+          boardCardCounts,
+          deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1
+        }
+      }))
+    }).catch((error) => console.error('加载目标项目看板失败', error))
+  }, [])
+  const loadCardChildren = useCallback((parentId: string, onFirstPage?: () => void, onSettled?: () => void): void => {
+    if (loadingChildPagesRef.current.has(parentId)) { onSettled?.(); return }
+    const query = cardPageQueryRef.current('', parentId)
+    const queryKey = JSON.stringify(query ? { statuses: query.statuses, cardTypes: query.cardTypes } : null)
+    if (childPageQueryKeysRef.current.get(parentId) !== queryKey) {
+      childPageCursorsRef.current.delete(parentId)
+      childPageQueryKeysRef.current.set(parentId, queryKey)
+    }
+    // A null cursor only means the previous snapshot was exhausted. Status
+    // view may subsequently discover a newer persisted child count, so allow
+    // an explicit expansion there to refresh the first page.
+    if (childPageCursorsRef.current.has(parentId) && childPageCursorsRef.current.get(parentId) === null) {
+      if (statusQueryScopeRef.current) childPageCursorsRef.current.delete(parentId)
+      else { onSettled?.(); return }
+    }
+    loadingChildPagesRef.current.add(parentId)
+    const firstPage = !childPageCursorsRef.current.has(parentId)
+    const cursor = childPageCursorsRef.current.get(parentId) || null
+    void workspaceRepository.loadCardChildren(parentId, cursor, 40, query).then((page) => {
+        if (statusQueryScopeRef.current) {
+          setDatabaseStatusCards((current) => {
+            const byId = new Map(current.map((card) => [card.id, card]))
+            for (const card of page.cards) {
+              const existing = byId.get(card.id)
+              if (!existing || (card.recordVersion || 0) >= (existing.recordVersion || 0)) byId.set(card.id, card)
+            }
+            return [...byId.values()]
+          })
+        }
+        startTransition(() => setState((current) => {
+          if (!current) return current
+          const board = current.boards.find((candidate) => candidate.id === page.boardId)
+          if (!board) return current
+          const existingIndexes = new Map(board.cards.map((card, index) => [card.id, index]))
+          const added = page.cards.filter((card) => !existingIndexes.has(card.id))
+          let cards = board.cards
+          let updatedExisting = false
+          for (const incoming of page.cards) {
+            const index = existingIndexes.get(incoming.id)
+            if (index === undefined) continue
+            const existing = cards[index]
+            const newer = (incoming.recordVersion || 0) > (existing.recordVersion || 0)
+            const childCountChanged = incoming.directChildCount !== undefined
+              && incoming.directChildCount !== existing.directChildCount
+            if (!newer && !childCountChanged) continue
+            if (cards === board.cards) cards = [...board.cards]
+            cards[index] = newer ? incoming : { ...existing, directChildCount: incoming.directChildCount }
+            updatedExisting = true
+          }
+          if (added.length) cards = [...cards, ...added]
+          if (added.length && !updatedExisting) markAppendedCardPage(cards, board.cards, added)
+          const parentIndex = cards.findIndex((card) => card.id === parentId)
+          if (parentIndex >= 0 && cards[parentIndex].directChildCount !== page.rootCount) {
+            cards = [...cards]
+            cards[parentIndex] = { ...cards[parentIndex], directChildCount: page.rootCount }
+          }
+          if (cards === board.cards) return current
+          return {
+            ...current,
+            boards: current.boards.map((candidate) => candidate.id === board.id ? { ...candidate, cards } : candidate),
+            deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1
+          }
+        }))
+        childPageCursorsRef.current.set(parentId, page.nextCursor)
+        if (firstPage) onFirstPage?.()
+        loadingChildPagesRef.current.delete(parentId)
+        onSettled?.()
+      }).catch((error) => {
+        loadingChildPagesRef.current.delete(parentId)
+        onSettled?.()
+        console.error('加载子卡片失败', error)
+      })
+  }, [])
+  const invalidateChildPages = useCallback((parentIds: Array<string | null | undefined>): void => {
+    for (const parentId of parentIds) {
+      if (!parentId) continue
+      childPageCursorsRef.current.delete(parentId)
+      childPageQueryKeysRef.current.delete(parentId)
+      loadingChildPagesRef.current.delete(parentId)
+    }
+  }, [])
+  useEffect(() => {
+    if (!storageSwitching) return
+    childPageCursorsRef.current.clear()
+    childPageQueryKeysRef.current.clear()
+    boardPageQueryKeysRef.current.clear()
+    loadingChildPagesRef.current.clear()
+  }, [storageSwitching])
+  useEffect(() => window.api.onPrepareClose(() => {
+    if (closeFlushStartedRef.current) return
+    closeFlushStartedRef.current = true
+    window.dispatchEvent(new Event('cardex:flush-before-close'))
+    // Let title/draft handlers submit their narrow writes, then wait for every
+    // tracked SQLite mutation. No workspace snapshot is created on exit.
+    window.setTimeout(() => {
+      void workspaceRepository.flushPendingWrites().catch((error) => console.error('退出前保存失败', error)).finally(() => {
+        void window.api.completeCloseFlush()
+      })
+    }, 0)
+  }), [])
+  useEffect(() => {
+    const handleRestoredData = (event: Event): void => {
+      const record = (event as CustomEvent<DataManagementRecord>).detail
+      if (!record?.id) return
+      setState((current) => {
+        if (!current) return current
+        if (record.type === 'project') return {
+          ...current,
+          projects: current.projects.map((project) => project.id === record.id ? { ...project, archivedAt: null, deletedAt: null } : project),
+          deferredProjectIds: (current.deferredProjectIds || []).filter((id) => id !== record.id),
+          backgroundProjectIds: [...new Set([...(current.backgroundProjectIds || []), record.id])]
+        }
+        if (record.type === 'tag') return {
+          ...current,
+          tags: current.tags.map((tag) => tag.id === record.id ? { ...tag, deletedAt: null } : tag)
+        }
+        if (record.type === 'board') return {
+          ...current,
+          boards: current.boards.map((board) => board.id === record.id ? { ...board, status: 'active', statusChangedAt: null } : board),
+          backgroundProjectIds: record.projectId ? [...new Set([...(current.backgroundProjectIds || []), record.projectId])] : current.backgroundProjectIds
+        }
+        return current
+      })
+      if (record.type === 'card') {
+        void workspaceRepository.loadCardContext(record.id).then((context) => {
+          if (!context) return
+          setState((current) => {
+            if (!current) return current
+            const existing = current.boards.find((board) => board.id === context.board.id)
+            return {
+              ...current,
+              boards: existing
+                ? current.boards.map((board) => board.id === existing.id ? {
+                  ...board,
+                  cards: [...board.cards.filter((card) => !context.board.cards.some((loaded) => loaded.id === card.id)), ...context.board.cards]
+                } : board)
+                : [...current.boards, context.board],
+              deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1
+            }
+          })
+        }).catch((error) => console.error('加载恢复卡片失败', error))
+      }
+    }
+    window.addEventListener('cardex:data-management-restored', handleRestoredData)
+    return () => window.removeEventListener('cardex:data-management-restored', handleRestoredData)
+  }, [])
+  // Only cross-project card surfaces hydrate background projects. Settings,
+  // search and the system inbox query their own narrow data and must not wake
+  // every active project merely because they are not project-local boards.
+  useEffect(() => {
+    if (!state) return
+    const pendingProjects = state.backgroundProjectIds || []
+    const selectedProjectPending = Boolean(activeProjectId && pendingProjects.includes(activeProjectId))
+    let cancelled = false
+    let idleHandle: number | null = null
+    let timerHandle: number | null = null
+    const discoverProject = async (projectId: string): Promise<void> => {
+      try {
+        const shells = await workspaceRepository.loadProjectBoardShells(projectId)
+        if (cancelled) return
+        for (const shell of shells) boardProjectRef.current.set(shell.id, projectId)
+        startTransition(() => setState((current) => {
+          if (!current) return current
+          const existingIds = new Set(current.boards.map((board) => board.id))
+          const newBoards = shells.filter((shell) => !existingIds.has(shell.id)).map(({ rootCardCount: _rootCardCount, cardCount: _cardCount, ...metadata }) => ({ ...metadata, cards: [] }))
+          const nonEmptyShellIds = shells.filter((shell) => shell.cardCount > 0).map((shell) => shell.id)
+          const boardCardCounts = { ...(current.boardCardCounts || {}) }
+          for (const shell of shells) boardCardCounts[shell.id] = shell.cardCount
+          return {
+            ...current,
+            boards: [...current.boards, ...newBoards],
+            backgroundProjectIds: (current.backgroundProjectIds || []).filter((id) => id !== projectId),
+            deferredBoardIds: [...new Set([...(current.deferredBoardIds || []), ...nonEmptyShellIds])],
+            pagedBoardIds: [...new Set([...(current.pagedBoardIds || []), ...nonEmptyShellIds])],
+            boardCardCounts,
+            deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1
+          }
+        }))
+      } catch (error) {
+        console.error('准备后台项目数据失败', error)
+      }
+    }
+    const run = (deadline?: IdleDeadline): void => {
+      const scheduling = navigator as Navigator & { scheduling?: { isInputPending?: () => boolean } }
+      if (scheduling.scheduling?.isInputPending?.() || (deadline && !deadline.didTimeout && deadline.timeRemaining() < 6)) {
+        idleHandle = window.requestIdleCallback(run)
+        return
+      }
+      if (selectedProjectPending && activeProjectId) {
+        void discoverProject(activeProjectId)
+        return
+      }
+    }
+    // Selecting an unloaded project is user-blocking and starts immediately.
+    // Everything else waits for an idle slice; SQLite work runs in Electron's
+    // main process and only small kanban batches are cloned back to the UI.
+    if (selectedProjectPending) timerHandle = window.setTimeout(run, 0)
+    return () => {
+      cancelled = true
+      if (idleHandle !== null) window.cancelIdleCallback(idleHandle)
+      if (timerHandle !== null) window.clearTimeout(timerHandle)
+    }
+  }, [activeProjectId, state?.backgroundProjectIds?.join('|')])
+  useRepeatExpander(state, setState, markSnapshotIgnoredNext, setNow)
+  useFocusTimer({ state, setState, markSnapshotIgnoredNext, onClockChanged: setNow })
 
   const updateFilterState = useCallback((updater: (current: BoardState) => BoardState): void => {
     setState((current) => {
       if (!current) return current
       const next = updater(current)
       if (next === current) return current
-      void window.api.saveBoards(next).catch((error) => console.error('保存页面筛选失败', error))
-      return next
+      if (next.inboxSettings !== current.inboxSettings) {
+        const patch = Object.fromEntries(Object.entries(next.inboxSettings).filter(([key, value]) => current.inboxSettings[key as keyof typeof current.inboxSettings] !== value))
+        void workspaceRepository.patchInboxSettings(patch).catch((error) => console.error('保存收件箱筛选失败', error))
+      }
+      if (next.importantSettings !== current.importantSettings) {
+        const patch = Object.fromEntries(Object.entries(next.importantSettings).filter(([key, value]) => current.importantSettings[key as keyof typeof current.importantSettings] !== value))
+        void workspaceRepository.patchImportantSettings(patch).catch((error) => console.error('保存重要筛选失败', error))
+      }
+      return {
+        ...next,
+        incrementalPersistenceVersion: (current.incrementalPersistenceVersion || 0) + 1
+      }
     })
   }, [])
   const updatePageFilterSettings = useCallback((patch: Partial<BoardState['pageFilterSettings']>): void => {
-    updateFilterState((current) => ({
-      ...current,
-      pageFilterSettings: { ...current.pageFilterSettings, ...patch }
-    }))
-  }, [updateFilterState])
+    setState((current) => {
+      if (!current) return current
+      const pageFilterSettings = { ...pageFilterSettingsRef.current, ...patch }
+      pageFilterSettingsRef.current = pageFilterSettings
+      // Filter/tab switches are navigation-grade state. Persist them through the
+      // lightweight page-filter path instead of cloning the whole workspace,
+      // which serializes every card across IPC and stalls large workspaces.
+      void workspaceRepository.patchPageFilterSettings(patch).catch((error) => console.error('保存页面筛选失败', error))
+      return { ...current, pageFilterSettings }
+    })
+  }, [])
+  const persistScheduleTab = useCallback((scheduleTab: BoardState['pageFilterSettings']['scheduleTab']): void => {
+    scheduleTabRef.current = scheduleTab
+    const pageFilterSettings = { ...pageFilterSettingsRef.current, scheduleTab }
+    pageFilterSettingsRef.current = pageFilterSettings
+    void workspaceRepository.patchPageFilterSettings({ scheduleTab }).catch((error) => console.error('保存计划页签失败', error))
+  }, [])
+  const handleScheduleActiveTabChange = useCallback((scheduleTab: BoardState['pageFilterSettings']['scheduleTab']): void => {
+    scheduleTabRef.current = scheduleTab
+    setScheduleActiveTabState(scheduleTab)
+  }, [])
+  const setScheduleTab = useCallback<React.Dispatch<React.SetStateAction<BoardState['pageFilterSettings']['scheduleTab']>>>((value) => {
+    const scheduleTab = typeof value === 'function' ? value(scheduleTabRef.current) : value
+    window.dispatchEvent(new CustomEvent('cardex:schedule-tab-request', { detail: scheduleTab }))
+  }, [])
   const showShortcutNotice = useCallback((message: string): void => {
     if (shortcutNoticeTimerRef.current !== null) window.clearTimeout(shortcutNoticeTimerRef.current)
     setShortcutNotice(message)
@@ -131,40 +621,159 @@ function App(): React.JSX.Element {
       setShortcutNotice(null)
     }, 3500)
   }, [])
+  const updateSearchSession = useCallback((patch: { query?: string; resultScrollTop?: number }): void => {
+    searchSessionRef.current = { ...searchSessionRef.current, ...patch }
+  }, [])
+  const updateSearchFilters = useCallback((search: BoardState['pageFilterSettings']['search']): void => {
+    updatePageFilterSettings({ search })
+  }, [updatePageFilterSettings])
+  const closeSearch = useCallback(() => setSearchOpen(false), [])
   useEffect(() => () => {
     if (shortcutNoticeTimerRef.current !== null) window.clearTimeout(shortcutNoticeTimerRef.current)
   }, [])
   const setSelectedTagId = useCallback<React.Dispatch<React.SetStateAction<string | null>>>((value) => {
-    setState((current) => {
-      if (!current) return current
-      const selectedTagId = typeof value === 'function'
-        ? value(current.pageFilterSettings.selectedTagId)
-        : value
-      if (selectedTagId === current.pageFilterSettings.selectedTagId) return current
-      const next = { ...current, pageFilterSettings: { ...current.pageFilterSettings, selectedTagId } }
-      void window.api.saveBoards(next).catch((error) => console.error('保存标签筛选失败', error))
-      return next
-    })
+    const selectedTagId = typeof value === 'function' ? value(selectedTagIdRef.current) : value
+    if (selectedTagId === selectedTagIdRef.current) return
+    selectedTagIdRef.current = selectedTagId
+    setSelectedTagIdOverride(selectedTagId)
+    void workspaceRepository.savePageNavigation({ selectedTagId }).catch((error) => console.error('保存标签选择失败', error))
   }, [])
-  const setScheduleTab = useCallback<React.Dispatch<React.SetStateAction<BoardState['pageFilterSettings']['scheduleTab']>>>((value) => {
-    setState((current) => {
-      if (!current) return current
-      const scheduleTab = typeof value === 'function'
-        ? value(current.pageFilterSettings.scheduleTab)
-        : value
-      if (scheduleTab === current.pageFilterSettings.scheduleTab) return current
-      const next = { ...current, pageFilterSettings: { ...current.pageFilterSettings, scheduleTab } }
-      void window.api.saveBoards(next).catch((error) => console.error('保存计划页签失败', error))
-      return next
-    })
-  }, [])
-
-  const activeProjects = useMemo(() => state?.projects.filter((p) => !p.deletedAt && !p.archivedAt).sort((a, b) => a.sort - b.sort) ?? [], [state])
-  const activeTags = useMemo(() => state?.tags.filter((t) => !t.deletedAt).sort((a, b) => a.sort - b.sort) ?? [], [state])
-  const activeProjectIds = useMemo(() => new Set(activeProjects.map((p) => p.id)), [activeProjects])
   const pageFilterSettings = state?.pageFilterSettings || DEFAULT_PAGE_FILTER_SETTINGS
-  const selectedTagId = pageFilterSettings.selectedTagId
-  const scheduleTab = pageFilterSettings.scheduleTab
+  const allActiveProjects = useMemo(() => state?.projects.filter((p) => !p.deletedAt && !p.archivedAt).sort((a, b) => a.sort - b.sort) ?? [], [state?.projects])
+  const allActiveProjectIds = useMemo(() => new Set(allActiveProjects.map((project) => project.id)), [allActiveProjects])
+  const storedProjectFocusIds = pageFilterSettings.projectFocusIds || DEFAULT_PAGE_FILTER_SETTINGS.projectFocusIds
+  const projectFocusIds = useMemo(() => new Set(storedProjectFocusIds.filter((id) => allActiveProjectIds.has(id))), [allActiveProjectIds, storedProjectFocusIds])
+  const projectFocusEnabled = pageFilterSettings.projectFocusEnabled && projectFocusIds.size > 0
+  const projectFocusQueryIds = useMemo(() => projectFocusEnabled ? [...projectFocusIds].sort() : undefined, [projectFocusEnabled, projectFocusIds])
+  const activeProjects = useMemo(() => projectFocusEnabled
+    ? allActiveProjects.filter((project) => projectFocusIds.has(project.id))
+    : allActiveProjects, [allActiveProjects, projectFocusEnabled, projectFocusIds])
+  const applyProjectFocus = useCallback((enabled: boolean, ids: Set<string>): void => {
+    const validIds = [...ids].filter((id) => allActiveProjectIds.has(id)).sort()
+    updatePageFilterSettings({ projectFocusEnabled: enabled && validIds.length > 0, projectFocusIds: validIds })
+  }, [allActiveProjectIds, updatePageFilterSettings])
+  useEffect(() => {
+    if (!state || storedProjectFocusIds.length === projectFocusIds.size) return
+    updatePageFilterSettings({
+      projectFocusIds: [...projectFocusIds].sort(),
+      projectFocusEnabled: pageFilterSettings.projectFocusEnabled && projectFocusIds.size > 0
+    })
+  }, [pageFilterSettings.projectFocusEnabled, projectFocusIds, state, storedProjectFocusIds.length, updatePageFilterSettings])
+  const selectionTaskSourceBoard = selectionTaskTarget && state
+    ? state.boards.find((board) => board.id === selectionTaskTarget.sourceBoardId) || null
+    : null
+  const rememberedTaskProject = state?.noteTaskDestination
+    ? activeProjects.find((project) => project.id === state.noteTaskDestination?.projectId)
+    : null
+  const selectionTaskProjectId = rememberedTaskProject?.id || selectionTaskSourceBoard?.projectId || activeProjectId || ''
+  const selectionTaskInitialBoardId = state && selectionTaskProjectId
+    ? state.boards.find((board) => board.id === state.noteTaskDestination?.boardId && board.projectId === selectionTaskProjectId && board.status === 'active')?.id
+      || state.boards.find((board) => board.projectId === selectionTaskProjectId && board.status === 'active' && isProjectInboxBoardId(board.id))?.id
+      || selectionTaskSourceBoard?.id || ''
+    : ''
+  const activeTags = useMemo(() => state?.tags.filter((t) => !t.deletedAt).sort((a, b) => a.sort - b.sort) ?? [], [state?.tags])
+  const activeProjectIds = useMemo(() => new Set(activeProjects.map((p) => p.id)), [activeProjects])
+  useEffect(() => {
+    if (!projectFocusEnabled || !activeProjects.length || (activeProjectId && activeProjectIds.has(activeProjectId))) return
+    setActiveProjectId(activeProjects[0].id)
+    setEditingCard(null)
+    setEditingCardAnchor(null)
+    setInfoCardId(null)
+  }, [activeProjectId, activeProjectIds, activeProjects, projectFocusEnabled])
+  const indexedProjectIds = useMemo(() => {
+    // Project-local work must not index cards owned by unrelated projects.
+    // Cross-project pages opt into the full active set only while visible.
+    if ((view === 'boards' || view === 'inbox') && activeProjectId) return new Set([activeProjectId])
+    if (view === 'inbox') return new Set<string>()
+    if (view === 'statistics' || view === 'habits' || view === 'settings') return new Set<string>()
+    return activeProjectIds
+  }, [activeProjectId, activeProjectIds, view])
+  const globalCardIdScope = useMemo(() => {
+    if (view === 'flagged') return globalInteractionIds
+    if (view === 'tags') return globalInteractionIds
+    if (view === 'overdue') return globalInteractionIds
+    return undefined
+  }, [globalInteractionIds, view])
+  const includeSystemInboxInIndexes = view === 'inbox' || view === 'flagged' || view === 'tags' || view === 'overdue'
+  const workspaceIndexes = useWorkspaceIndexes(state?.boards, indexedProjectIds, globalCardIdScope, includeSystemInboxInIndexes)
+  const { workspaceVersion, cardsById, boardsById, boardIdByCardId, cardIndexById, childrenByParentId, activeBoardsByProjectId, activeTaskCards: allCards } = workspaceIndexes
+  const projectsById = useMemo(() => new Map((state?.projects || []).map((project) => [project.id, project])), [state?.projects])
+  useEffect(() => {
+    if (view !== 'settings') return
+    let cancelled = false
+    void workspaceRepository.loadWorkspaceSummary()
+      .then((summary) => { if (!cancelled) setWorkspaceSummary(summary) })
+      .catch((error) => console.error('加载工作区统计失败', error))
+    return () => { cancelled = true }
+  }, [state?.incrementalPersistenceVersion, view])
+  if (state && !pageFilterSettingsHydratedRef.current) {
+    pageFilterSettingsHydratedRef.current = true
+    pageFilterSettingsRef.current = pageFilterSettings
+    scheduleTabRef.current = pageFilterSettings.scheduleTab
+  }
+  useLayoutEffect(() => {
+    if (!state || collapsedCardsHydratedRef.current) return
+    collapsedCardsHydratedRef.current = true
+    const ids = state.pageFilterSettings.collapsedCardIds || []
+    persistedCollapsedCardsKeyRef.current = [...ids].sort().join('\n')
+    setCollapsed(new Set(ids))
+  }, [state])
+  useEffect(() => {
+    if (!collapsedCardsHydratedRef.current) return
+    const ids = [...collapsed].sort()
+    const key = ids.join('\n')
+    if (key === persistedCollapsedCardsKeyRef.current) return
+    persistedCollapsedCardsKeyRef.current = key
+    pageFilterSettingsRef.current = { ...pageFilterSettingsRef.current, collapsedCardIds: ids }
+    void workspaceRepository.patchPageFilterSettings({ collapsedCardIds: ids })
+      .catch((error) => console.error('保存子卡片折叠状态失败', error))
+  }, [collapsed])
+  useEffect(() => {
+    if (!state || settingsLocationHydratedRef.current) return
+    settingsLocationHydratedRef.current = true
+    setSettingsLocation(state.pageFilterSettings.settingsLocation || DEFAULT_PAGE_FILTER_SETTINGS.settingsLocation)
+  }, [state])
+  const handleSettingsLocationChange = useCallback((location: SettingsLocation): void => {
+    setSettingsLocation((current) => current.tab === location.tab && current.dataTab === location.dataTab ? current : location)
+    const current = pageFilterSettingsRef.current.settingsLocation || DEFAULT_PAGE_FILTER_SETTINGS.settingsLocation
+    if (current.tab === location.tab && current.dataTab === location.dataTab) return
+    const pageFilterSettings = { ...pageFilterSettingsRef.current, settingsLocation: location }
+    pageFilterSettingsRef.current = pageFilterSettings
+    void workspaceRepository.patchPageFilterSettings({ settingsLocation: location })
+      .catch((error) => console.error('保存设置页位置失败', error))
+  }, [])
+  const selectedTagId = selectedTagIdOverride === undefined ? pageFilterSettings.selectedTagId : selectedTagIdOverride
+  selectedTagIdRef.current = selectedTagId
+  const setLocatedSearchResultWithReturn = useCallback<typeof setLocatedSearchResult>((value) => {
+    setLocatedSearchResult((current) => {
+      const next = typeof value === 'function' ? value(current) : value
+      if (next?.type === 'card' && !current && !locationReturnTargetRef.current) {
+        locationReturnTargetRef.current = {
+          view,
+          activeProjectId,
+          activeViewIds: { ...activeViewIds },
+          storedActiveViewIds: Object.fromEntries(Object.entries(state?.tagViewSettings || {}).map(([projectId, settings]) => [projectId, settings.activeViewId])),
+          selectedTagId,
+          searchOpen
+        }
+      }
+      return next
+    })
+  }, [activeProjectId, activeViewIds, searchOpen, selectedTagId, state?.tagViewSettings, view])
+  const locateDataManagementResult = useCallback((target: DataManagementLocateTarget): void => {
+    if (!dataManagementReturnTargetRef.current) {
+      dataManagementReturnTargetRef.current = {
+        view,
+        activeProjectId,
+        activeViewIds: { ...activeViewIds },
+        storedActiveViewIds: Object.fromEntries(Object.entries(state?.tagViewSettings || {}).map(([projectId, settings]) => [projectId, settings.activeViewId])),
+        selectedTagId,
+        searchOpen
+      }
+    }
+    setDataManagementLocateTarget(target)
+  }, [activeProjectId, activeViewIds, searchOpen, selectedTagId, state?.tagViewSettings, view])
+  const initialScheduleTab = pageFilterSettings.scheduleTab
   const calendarView = pageFilterSettings.calendarView
   const calendarFilter = pageFilterSettings.calendarFilter
   const scheduleFilter = pageFilterSettings.scheduleFilter
@@ -173,182 +782,663 @@ function App(): React.JSX.Element {
   const scheduleFlaggedOnly = pageFilterSettings.scheduleFlaggedOnly
   const overdueFlaggedOnly = pageFilterSettings.overdueFlaggedOnly
   const mergeRepeats = pageFilterSettings.mergeRepeats
-  const tagCardStatus = pageFilterSettings.tagCardStatus
-  const calendarProjectIds = useMemo(() => new Set(pageFilterSettings.calendarProjectIds.filter((id) => activeProjectIds.has(id))), [activeProjectIds, pageFilterSettings.calendarProjectIds])
-  const scheduleProjectIds = useMemo(() => new Set(pageFilterSettings.scheduleProjectIds.filter((id) => activeProjectIds.has(id))), [activeProjectIds, pageFilterSettings.scheduleProjectIds])
-  const tagProjectIds = useMemo(() => new Set(pageFilterSettings.tagProjectIds.filter((id) => activeProjectIds.has(id))), [activeProjectIds, pageFilterSettings.tagProjectIds])
-  const importantProjectIds = useMemo(() => new Set(pageFilterSettings.importantProjectIds.filter((id) => activeProjectIds.has(id))), [activeProjectIds, pageFilterSettings.importantProjectIds])
-  const overdueProjectIds = useMemo(() => new Set(pageFilterSettings.overdueProjectIds.filter((id) => activeProjectIds.has(id))), [activeProjectIds, pageFilterSettings.overdueProjectIds])
-  const statisticsProjectIds = useMemo(() => new Set(pageFilterSettings.statisticsProjectIds.filter((id) => activeProjectIds.has(id))), [activeProjectIds, pageFilterSettings.statisticsProjectIds])
-  const allCards = useMemo(() => state?.boards
-    .filter((b) => b.id === INBOX_BOARD_ID || (b.status === 'active' && activeProjectIds.has(b.projectId)))
-    .flatMap((b) => b.cards)
-    .filter((card) => !isCardEffectivelyDeleted(state, card)) ?? [], [activeProjectIds, state])
-  const selectedTagIds = useMemo(() => {
-    const ids = new Set<string>()
-    if (!selectedTagId || !state) return ids
-    const visit = (tagId: string): void => {
-      if (ids.has(tagId)) return
-      ids.add(tagId)
-      activeTags.filter((t) => t.parentId === tagId).forEach((t) => visit(t.id))
+  const tagFilter = pageFilterSettings.tagFilter
+  const effectiveProjectIds = useCallback((storedIds: string[]): Set<string> => {
+    const selected = new Set(storedIds.filter((id) => activeProjectIds.has(id)))
+    return selected.size || !projectFocusEnabled ? selected : new Set(activeProjectIds)
+  }, [activeProjectIds, projectFocusEnabled])
+  const focusedFilterIds = useCallback((key: string, ordinaryIds: string[]): string[] => projectFocusEnabled
+    ? pageFilterSettings.focusedProjectFilters?.[key] || []
+    : ordinaryIds, [pageFilterSettings.focusedProjectFilters, projectFocusEnabled])
+  const updateScopedProjectFilter = useCallback((key: string, ordinaryKey: 'calendarProjectIds' | 'scheduleProjectIds' | 'tagProjectIds' | 'importantProjectIds' | 'overdueProjectIds' | 'statisticsProjectIds' | 'habitProjectIds', ids: Set<string>): void => {
+    const values = [...ids].sort()
+    if (!projectFocusEnabled) { updatePageFilterSettings({ [ordinaryKey]: values }); return }
+    updatePageFilterSettings({ focusedProjectFilters: { ...(pageFilterSettings.focusedProjectFilters || {}), [key]: values } })
+  }, [pageFilterSettings.focusedProjectFilters, projectFocusEnabled, updatePageFilterSettings])
+  const calendarProjectIds = useMemo(() => effectiveProjectIds(focusedFilterIds('calendar', pageFilterSettings.calendarProjectIds)), [effectiveProjectIds, focusedFilterIds, pageFilterSettings.calendarProjectIds])
+  const scheduleProjectIds = useMemo(() => effectiveProjectIds(focusedFilterIds('schedule', pageFilterSettings.scheduleProjectIds)), [effectiveProjectIds, focusedFilterIds, pageFilterSettings.scheduleProjectIds])
+  const tagProjectIds = useMemo(() => effectiveProjectIds(focusedFilterIds('tags', pageFilterSettings.tagProjectIds)), [effectiveProjectIds, focusedFilterIds, pageFilterSettings.tagProjectIds])
+  const importantProjectIds = useMemo(() => effectiveProjectIds(focusedFilterIds('important', pageFilterSettings.importantProjectIds)), [effectiveProjectIds, focusedFilterIds, pageFilterSettings.importantProjectIds])
+  const overdueProjectIds = useMemo(() => effectiveProjectIds(focusedFilterIds('overdue', pageFilterSettings.overdueProjectIds)), [effectiveProjectIds, focusedFilterIds, pageFilterSettings.overdueProjectIds])
+  const statisticsProjectIds = useMemo(() => effectiveProjectIds(focusedFilterIds('statistics', pageFilterSettings.statisticsProjectIds)), [effectiveProjectIds, focusedFilterIds, pageFilterSettings.statisticsProjectIds])
+  const habitProjectIds = useMemo(() => effectiveProjectIds(focusedFilterIds('habits', pageFilterSettings.habitProjectIds || [])), [effectiveProjectIds, focusedFilterIds, pageFilterSettings.habitProjectIds])
+  const mergeGlobalCardPage = useCallback((page: GlobalCardPage, trackGlobalInjection = true, urgent = false): void => {
+    for (const board of page.boards) boardProjectRef.current.set(board.id, board.projectId)
+    const merge = (): void => setState((current) => {
+      if (!current) return current
+      const shellsById = new Map(page.boards.map((board) => [board.id, board]))
+      const cardsByBoard = new Map<string, BoardCard[]>()
+      for (const card of page.cards) cardsByBoard.set(card.boardId, [...(cardsByBoard.get(card.boardId) || []), card])
+      const existingBoardIds = new Set(current.boards.map((board) => board.id))
+      const boards = current.boards.map((board) => {
+        const incoming = cardsByBoard.get(board.id)
+        if (!incoming?.length) return board
+        const incomingById = new Map(incoming.map((card) => [card.id, card]))
+        const existingIds = new Set(board.cards.map((card) => card.id))
+        const added = incoming.filter((card) => !existingIds.has(card.id))
+        if (trackGlobalInjection) for (const card of added) globalInjectedCardIdsRef.current.add(card.id)
+        const updatesExisting = incoming.some((card) => existingIds.has(card.id))
+        const cards = [...board.cards.map((card) => {
+          const incomingCard = incomingById.get(card.id)
+          return incomingCard && (incomingCard.recordVersion || 0) >= (card.recordVersion || 0) ? incomingCard : card
+        }), ...added]
+        if (added.length && !updatesExisting) markAppendedCardPage(cards, board.cards, added)
+        return { ...board, cards }
+      })
+      for (const [boardId, incoming] of cardsByBoard) {
+        if (existingBoardIds.has(boardId)) continue
+        const shell = shellsById.get(boardId)
+        if (!shell) continue
+        if (trackGlobalInjection) globalInjectedBoardIdsRef.current.add(boardId)
+        const { cardCount: _cardCount, rootCardCount: _rootCardCount, ...metadata } = shell
+        boards.push({ ...metadata, cards: incoming })
+      }
+      return { ...current, boards, deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1 }
+    })
+    if (urgent) merge()
+    else startTransition(merge)
+    if (trackGlobalInjection) {
+      const executionIds = page.cards.filter((card) => card.status === 'in_progress').map((card) => card.id)
+      if (executionIds.length) void workspaceRepository.loadCardExecutionContexts(executionIds).then((contexts) => {
+        setExactExecutionContextsById((current) => ({ ...current, ...contexts }))
+      }).catch((error) => console.error('加载分页卡片执行上下文失败', error))
     }
-    visit(selectedTagId)
-    return ids
-  }, [activeTags, selectedTagId, state])
-  const taggedCards = useMemo(() => {
-    if (!selectedTagIds.size) return []
-    const projectBoardIds = tagProjectIds.size && state
-      ? new Set(state.boards.filter((b) => b.id !== INBOX_BOARD_ID && b.status === 'active' && tagProjectIds.has(b.projectId)).map((b) => b.id))
-      : null
-    return allCards.filter((c) => c.status !== 'deleted'
-      && (!projectBoardIds || projectBoardIds.has(c.boardId))
-      && (tagCardStatus === 'all' || state && cardFilterStatus(state, c) === tagCardStatus)
-      && c.tagIds.some((t) => selectedTagIds.has(t)))
-  }, [allCards, selectedTagIds, state, tagCardStatus, tagProjectIds])
-  const visibleTaggedCards = useMemo(() => mergeRepeats.tags
-    ? hideRepeatedCards(taggedCards, allCards) : taggedCards,
-  [allCards, mergeRepeats.tags, taggedCards])
-  const tagBoard = useMemo<Board>(() => ({
-    id: '__vistask_tags__', projectId: '', status: 'active', statusChangedAt: null, title: 'Tag', titleAutoGenerated: true, color: '#25ae9f', sort: 0, height: null,
-    executionMode: 'parallel', focusMinutes: 0, pomodoroCount: 0, filter: { waiting: true, staged: true, in_progress: true, done: true, abandoned: false, deleted: false }, cards: visibleTaggedCards
-  }), [visibleTaggedCards])
-
+  }, [])
+  const globalSurfaceKey = view === 'flagged' || view === 'tags'
+    ? view
+    : view === 'overdue' ? `overdue:${scheduleActiveTab}` : null
+  useEffect(() => {
+    if (!globalSurfaceKey) return
+    return () => {
+      const injectedCardIds = new Set(globalInjectedCardIdsRef.current)
+      const injectedBoardIds = new Set(globalInjectedBoardIdsRef.current)
+      globalInjectedCardIdsRef.current.clear()
+      globalInjectedBoardIdsRef.current.clear()
+      setExactExecutionContextsById({})
+      if (!injectedCardIds.size && !injectedBoardIds.size) return
+      // This is renderer-cache eviction only. Incremental persistence owns the
+      // database, so removing query-only objects here cannot delete user data.
+      setState((current) => current ? {
+        ...current,
+        boards: current.boards
+          .filter((board) => !injectedBoardIds.has(board.id))
+          .map((board) => {
+            if (!board.cards.some((card) => injectedCardIds.has(card.id))) return board
+            return { ...board, cards: board.cards.filter((card) => !injectedCardIds.has(card.id)) }
+          }),
+        deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1
+      } : current)
+    }
+  }, [globalSurfaceKey])
+  const statisticsProjectKey = [...statisticsProjectIds].sort().join('|')
+  useEffect(() => {
+    if (view !== 'statistics') return
+    let cancelled = false
+    const current = new Date()
+    const todayStart = new Date(current); todayStart.setHours(0, 0, 0, 0)
+    const weekStart = new Date(todayStart); weekStart.setDate(weekStart.getDate() - 6)
+    const monthStart = new Date(todayStart); monthStart.setDate(monthStart.getDate() - 29)
+    const yearStart = new Date(todayStart); yearStart.setDate(yearStart.getDate() - 364)
+    void workspaceRepository.flushPendingWrites()
+      .then(() => Promise.all([
+        workspaceRepository.loadFocusStatistics([...statisticsProjectIds], todayStart.toISOString(), weekStart.toISOString(), monthStart.toISOString(), yearStart.toISOString()),
+        workspaceRepository.loadTaskStatistics([...statisticsProjectIds], databaseQueryNow, todayStart.toISOString(), weekStart.toISOString(), monthStart.toISOString(), yearStart.toISOString()),
+        workspaceRepository.loadHabitStatistics([...statisticsProjectIds], todayStart.toISOString(), weekStart.toISOString(), monthStart.toISOString(), yearStart.toISOString())
+      ]))
+      .then(([focus, tasks, habits]) => {
+        if (cancelled) return
+        setFocusStatistics(focus)
+        setTaskStatistics(tasks)
+        setHabitStatistics(habits)
+      })
+      .catch((error) => console.error('加载统计失败', error))
+    return () => { cancelled = true }
+  }, [databaseQueryNow, state?.focusRecords.length, state?.incrementalPersistenceVersion, statisticsProjectKey, view])
   useEffect(() => {
     if (!activeTags.length) { if (selectedTagId) setSelectedTagId(null); return }
     if (!selectedTagId || !activeTags.some((t) => t.id === selectedTagId)) setSelectedTagId(activeTags[0].id)
   }, [activeTags, selectedTagId])
-  const flaggedCards = useMemo(() => {
-    const boardIds = importantProjectIds.size && state
-      ? new Set(state.boards.filter((b) => b.status === 'active' && importantProjectIds.has(b.projectId)).map((b) => b.id)) : null
-    return allCards.filter((c) => !c.isDirectory && (!boardIds || boardIds.has(c.boardId)) && c.flagged && c.status !== 'deleted'
-      && Boolean(state?.importantSettings[cardFilterStatus(state, c, now)]))
-  }, [allCards, importantProjectIds, now, state])
-  const displayedFlaggedCards = useMemo(() => {
-    const candidateIds = new Set<string>()
-    for (const card of flaggedCards) {
-      const descendants: BoardCard[] = []
-      const pending = allCards.filter((candidate) => candidate.parentId === card.id)
-      const visited = new Set<string>([card.id])
-      while (pending.length) {
-        const descendant = pending.shift()!
-        if (visited.has(descendant.id)) continue
-        visited.add(descendant.id)
-        descendants.push(descendant)
-        pending.push(...allCards.filter((candidate) => candidate.parentId === descendant.id))
+  const databaseSurfaceCardsById = useMemo(() => {
+    const result = new Map<string, BoardCard>()
+    for (const card of databaseStatusCards) result.set(card.id, card)
+    for (const card of databaseTagViewCards) result.set(card.id, card)
+    return result
+  }, [databaseStatusCards, databaseTagViewCards])
+  const startBlockersById = useMemo<Record<string, string[]>>(() => {
+    if (!state) return {}
+    const cache = new Map<string, string[]>()
+    return new Proxy(Object.create(null) as Record<string, string[]>, {
+      get: (_target, cardId: string | symbol): string[] | undefined => {
+        if (typeof cardId !== 'string') return undefined
+        const cached = cache.get(cardId)
+        if (cached) return cached
+        const exact = exactExecutionContextsById[cardId]
+        // Status/tag views render bounded SQLite query rows directly. Those
+        // rows deliberately do not have to be materialized into the shared
+        // workspace index, so use the query entity (or exact context target)
+        // when deriving the card's waiting presentation.
+        const card = databaseSurfaceCardsById.get(cardId)
+          || cardsById.get(cardId)
+          || exact?.board.cards.find((candidate) => candidate.id === cardId)
+        if (!card || card.status !== 'in_progress' || !(
+          (card.availableAt && new Date(card.availableAt).getTime() > blockerNow)
+          || card.parentId || boardsById.get(card.boardId)?.executionMode === 'serial'
+          || exact?.board.executionMode === 'serial'
+          || Boolean(exact?.unfinishedDependencies.length)
+        )) return undefined
+        const blockerState = exact
+          ? { ...state, boards: [...state.boards.filter((board) => board.id !== exact.board.id), exact.board] }
+          : state
+        const blockers = exact
+          ? cardStartBlockersFromExecutionContext(blockerState, exact, card.id, blockerNow).map((blocker) => blocker.message)
+          : cardStartBlockers(blockerState, card.id, blockerNow).map((blocker) => blocker.message)
+        cache.set(cardId, blockers)
+        return blockers
       }
-      if (!card.isDirectory || descendants.length === 0) {
-        candidateIds.add(card.id)
-        continue
-      }
-      descendants.filter((candidate) => !candidate.isDirectory && candidate.status !== 'deleted'
-        && Boolean(state?.importantSettings[cardFilterStatus(state, candidate, now)]))
-        .forEach((candidate) => candidateIds.add(candidate.id))
-    }
-    const candidates = allCards.filter((c) => candidateIds.has(c.id))
-    return candidates
-  }, [allCards, flaggedCards, now, state])
-  const visibleFlaggedCards = useMemo(() => mergeRepeats.important
-    ? hideRepeatedCards(displayedFlaggedCards, allCards) : displayedFlaggedCards,
-  [allCards, displayedFlaggedCards, mergeRepeats.important])
-  const importantBoard = useMemo<Board>(() => ({
-    id: '__cardex_important__', projectId: '', status: 'active', statusChangedAt: null, title: localize('重要', 'Important'), titleAutoGenerated: true, color: '#e6a02d', sort: 0, height: null,
-    executionMode: 'parallel', focusMinutes: 0, pomodoroCount: 0, filter: { ...state?.importantSettings, deleted: false } as BoardFilter, cards: visibleFlaggedCards
-  }), [state?.displaySettings.language, state?.importantSettings, visibleFlaggedCards])
-  const overdueCards = useMemo(() => {
-    const boardIds = overdueProjectIds.size && state
-      ? new Set(state.boards.filter((b) => b.status === 'active' && overdueProjectIds.has(b.projectId)).map((b) => b.id)) : null
-    return allCards.filter((c) => {
-      if (c.isDirectory) return false
-      if (boardIds && !boardIds.has(c.boardId)) return false
-      if (c.status === 'deleted' || !c.dueAt || !state) return false
-      const due = new Date(c.dueAt).getTime()
-      return Number.isFinite(due) && due < now && overdueFilter[cardFilterStatus(state, c, now)]
     })
-  }, [allCards, now, overdueFilter, overdueProjectIds, state])
-  const filteredOverdueCards = useMemo(() => overdueFlaggedOnly ? overdueCards.filter((c) => c.flagged) : overdueCards, [overdueCards, overdueFlaggedOnly])
-  const visibleOverdueCards = useMemo(() => mergeRepeats.overdue
-    ? mergeRepeatedCards(filteredOverdueCards) : filteredOverdueCards,
-  [filteredOverdueCards, mergeRepeats.overdue])
-  const overdueBoard = useMemo<Board>(() => ({
-    id: '__cardex_overdue__', projectId: '', status: 'active', statusChangedAt: null, title: localize('过期', 'Overdue'), titleAutoGenerated: true, color: '#d96767', sort: 0, height: null,
-    executionMode: 'parallel', focusMinutes: 0, pomodoroCount: 0, filter: { ...overdueFilter, deleted: false }, cards: visibleOverdueCards
-  }), [overdueFilter, state?.displaySettings.language, visibleOverdueCards])
-  const scheduledCards = useMemo(() => allCards
-    .filter((c) => !c.isDirectory && c.status !== 'deleted' && c.dueAt && Number.isFinite(new Date(c.dueAt).getTime()))
-    .sort((l, r) => {
-      const dueDiff = new Date(r.dueAt as string).getTime() - new Date(l.dueAt as string).getTime()
-      return dueDiff || new Date(r.updatedAt).getTime() - new Date(l.updatedAt).getTime()
-    }), [allCards])
-  const boardsById = useMemo(() => new Map(state?.boards.map((b) => [b.id, b]) || []), [state])
-  const startBlockersById = useMemo<Record<string, string[]>>(() => state ? Object.fromEntries(
-    allCards.filter((c) => c.status === 'in_progress').map((c) => [c.id, cardStartBlockers(state, c.id, now).map((b) => b.message)])
-  ) : {}, [allCards, now, state])
+  }, [blockerNow, boardsById, cardsById, databaseSurfaceCardsById, exactExecutionContextsById, state?.boards])
+  useEffect(() => {
+    if (!infoCardId) {
+      setInfoCardContext(null)
+      return
+    }
+    let cancelled = false
+    setInfoCardContext(null)
+    void workspaceRepository.loadCardExecutionContext(infoCardId).then((context) => {
+      if (!cancelled) setInfoCardContext(context)
+    }).catch((error) => console.error('加载卡片信息上下文失败', error))
+    return () => { cancelled = true }
+  }, [infoCardId])
+  useEffect(() => {
+    if (!editingCard) {
+      setEditingCardExecutionContext(null)
+      return
+    }
+    let cancelled = false
+    setEditingCardExecutionContext(null)
+    void workspaceRepository.loadCardExecutionContext(editingCard.id).then((context) => {
+      if (!cancelled) setEditingCardExecutionContext(context)
+    }).catch((error) => console.error('加载卡片执行上下文失败', error))
+    return () => { cancelled = true }
+  }, [editingCard?.id, editingCard?.recordVersion])
+  const editingCardWaiting = useMemo(() => {
+    if (!state || !editingCard || editingCard.status !== 'in_progress') return false
+    if (!editingCardExecutionContext) return Boolean(startBlockersById[editingCard.id]?.length)
+    const exactState = {
+      ...state,
+      boards: [...state.boards.filter((board) => board.id !== editingCardExecutionContext.board.id), editingCardExecutionContext.board]
+    }
+    return cardStartBlockersFromExecutionContext(exactState, editingCardExecutionContext, editingCard.id, blockerNow).length > 0
+  }, [blockerNow, editingCard, editingCardExecutionContext, startBlockersById, state])
+  const cardInfo = useMemo(() => {
+    if (!infoCardId || !state) return null
+    const contextCards = infoCardContext?.board.cards || []
+    const infoCardsById = new Map(cardsById)
+    contextCards.forEach((candidate) => infoCardsById.set(candidate.id, candidate))
+    const card = infoCardsById.get(infoCardId)
+    if (!card) return null
+    const board = infoCardContext?.board || boardsById.get(boardIdByCardId.get(card.id) || '') || null
+    const project = board ? projectsById.get(board.projectId) || null : null
+    const ancestors: BoardCard[] = []
+    const visitedAncestors = new Set<string>([card.id])
+    let parentId = card.parentId
+    while (parentId && !visitedAncestors.has(parentId)) {
+      visitedAncestors.add(parentId)
+      const parent = infoCardsById.get(parentId)
+      if (!parent) break
+      ancestors.unshift(parent)
+      parentId = parent.parentId
+    }
+    const blockerState = infoCardContext ? {
+      ...state,
+      boards: [...state.boards.filter((candidate) => candidate.id !== infoCardContext.board.id), infoCardContext.board]
+    } : state
+    const waitingReasons = card.status === 'in_progress' && infoCardContext
+      ? cardStartBlockersFromExecutionContext(blockerState, infoCardContext, card.id, blockerNow).map((blocker) => blocker.message)
+      : []
+    return {
+      card, board, project, ancestors,
+      descendantCount: infoCardContext?.hierarchy.descendantCount || 0,
+      directChildCount: infoCardContext?.hierarchy.directChildCount || 0,
+      waitingReasons
+    }
+  }, [blockerNow, boardIdByCardId, boardsById, cardsById, infoCardContext, infoCardId, projectsById, state])
   const statistics = useMemo(() => {
-    const statisticsBoardIds = statisticsProjectIds.size && state
-      ? new Set(state.boards.filter((board) => board.status === 'active' && statisticsProjectIds.has(board.projectId)).map((board) => board.id))
-      : null
-    const actionableCards = allCards.filter((card) => !card.isDirectory && (!statisticsBoardIds || statisticsBoardIds.has(card.boardId)))
-    const currentCards = actionableCards.filter((c) => c.status === 'in_progress')
-    const waitingCards = currentCards.filter((c) => state && cardStartBlockers(state, c.id, now).length > 0)
-    const currentOverdue = currentCards.filter((c) => c.dueAt && new Date(c.dueAt).getTime() < now)
-    const selectedFocusRecords = (state?.focusRecords || []).filter((record) =>
-      !statisticsProjectIds.size || Boolean(record.projectId && statisticsProjectIds.has(record.projectId)))
-    const totalPomodoros = selectedFocusRecords.reduce((sum, record) => sum + record.pomodoros, 0)
-    const totalMinutes = selectedFocusRecords.reduce((sum, record) => sum + record.minutes, 0)
-    const current = {
-      started: currentCards.length - waitingCards.length,
-      important: currentCards.filter((c) => c.flagged).length,
-      overdue: currentOverdue.length,
-      importantOverdue: currentOverdue.filter((c) => c.flagged).length,
-      totalCompletedCards: actionableCards.filter((card) => card.status === 'done').length,
-      totalPomodoros,
-      totalHours: totalMinutes / 60
+    const empty = {
+      habitCount: 0,
+      current: { started: 0, important: 0, overdue: 0, importantOverdue: 0, totalCompletedCards: 0, totalPomodoros: 0, totalHours: 0 },
+      today: { completedCards: 0, pomodoros: 0, hours: 0, habitCompletionRate: null },
+      week: { completedCards: 0, pomodoros: 0, hours: 0, habitCompletionRate: null },
+      month: { completedCards: 0, pomodoros: 0, hours: 0, habitCompletionRate: null },
+      year: { completedCards: 0, pomodoros: 0, hours: 0, habitCompletionRate: null }
     }
-    const todayStart = new Date(now); todayStart.setHours(0, 0, 0, 0)
-    const monthStart = new Date(now); monthStart.setMonth(monthStart.getMonth() - 1)
-    const period = (start: number) => {
-      const completed = actionableCards.filter((c) => c.status === 'done' && new Date(c.updatedAt).getTime() >= start)
-      const focusRecords = selectedFocusRecords.filter((record) => new Date(record.completedAt).getTime() >= start)
-      const pomodoros = focusRecords.reduce((sum, record) => sum + record.pomodoros, 0)
-      const minutes = focusRecords.reduce((sum, record) => sum + record.minutes, 0)
-      return { completedCards: completed.length, pomodoros, hours: minutes / 60 }
+    if (view !== 'statistics') return empty
+    const totalPomodoros = focusStatistics?.totalPomodoros || 0
+    const totalMinutes = focusStatistics?.totalMinutes || 0
+    return {
+      habitCount: habitStatistics?.habitCount || 0,
+      current: {
+        started: taskStatistics?.started || 0,
+        important: taskStatistics?.important || 0,
+        overdue: taskStatistics?.overdue || 0,
+        importantOverdue: taskStatistics?.importantOverdue || 0,
+        totalCompletedCards: taskStatistics?.totalCompletedCards || 0, totalPomodoros, totalHours: totalMinutes / 60
+      },
+      today: { completedCards: taskStatistics?.todayCompletedCards || 0, pomodoros: focusStatistics?.todayPomodoros || 0, hours: (focusStatistics?.todayMinutes || 0) / 60, habitCompletionRate: habitStatistics?.today.rate ?? null },
+      week: { completedCards: taskStatistics?.weekCompletedCards || 0, pomodoros: focusStatistics?.weekPomodoros || 0, hours: (focusStatistics?.weekMinutes || 0) / 60, habitCompletionRate: habitStatistics?.week.rate ?? null },
+      month: { completedCards: taskStatistics?.monthCompletedCards || 0, pomodoros: focusStatistics?.monthPomodoros || 0, hours: (focusStatistics?.monthMinutes || 0) / 60, habitCompletionRate: habitStatistics?.month.rate ?? null },
+      year: { completedCards: taskStatistics?.yearCompletedCards || 0, pomodoros: focusStatistics?.yearPomodoros || 0, hours: (focusStatistics?.yearMinutes || 0) / 60, habitCompletionRate: habitStatistics?.year.rate ?? null }
     }
-    return { current, today: period(todayStart.getTime()), week: period(now - 7 * 24 * 60 * 60 * 1000), month: period(monthStart.getTime()) }
-  }, [allCards, now, state, statisticsProjectIds])
-  const inboxBoard = useMemo(() => state?.boards.find((b) => b.id === INBOX_BOARD_ID) ?? null, [state])
-  const displayedInboxBoard = useMemo<Board | null>(() => inboxBoard && state ? {
-    ...inboxBoard, filter: {
+  }, [focusStatistics, habitStatistics, taskStatistics, view])
+  const systemInboxBoard = useMemo(() => state?.boards.find((board) => board.id === INBOX_BOARD_ID) || null, [state?.boards])
+  const displayedInboxBoard = useMemo<Board | null>(() => systemInboxBoard && state ? {
+    ...systemInboxBoard,
+    filter: {
       waiting: state.inboxSettings.waiting, staged: state.inboxSettings.staged,
       in_progress: state.inboxSettings.in_progress, done: state.inboxSettings.done,
       abandoned: state.inboxSettings.abandoned, deleted: false
     }
-  } : null, [inboxBoard, state])
-  const inboxVisibleCount = displayedInboxBoard?.cards.filter((c) => state && displayedInboxBoard.filter[cardFilterStatus(state, c, now)] !== false).length ?? 0
+  } : null, [state, systemInboxBoard])
+  useEffect(() => {
+    if (view !== 'inbox' || !displayedInboxBoard) return
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      void workspaceRepository.flushPendingWrites().then(() => workspaceRepository.loadBoardStatistics([displayedInboxBoard.id]))
+        .then((statistics) => { if (!cancelled) setSystemInboxStatistics(statistics[displayedInboxBoard.id] || null) })
+        .catch((error) => console.error('加载收件箱统计失败', error))
+    }, 60)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [displayedInboxBoard?.id, state?.incrementalPersistenceVersion, view])
+  const inboxVisibleCount = systemInboxStatistics?.cardCount ?? state?.boardCardCounts?.[INBOX_BOARD_ID] ?? displayedInboxBoard?.cards.length ?? 0
+  const locationReveal = useMemo(() => {
+    if (!state || locatedSearchResult?.type !== 'card') return null
+    const board = boardsById.get(boardIdByCardId.get(locatedSearchResult.id) || '')
+    const card = cardsById.get(locatedSearchResult.id)
+    if (!board || !card || card.status === 'deleted') return null
+    const ancestorIds: string[] = []
+    const visited = new Set<string>([card.id])
+    let root = card
+    while (root.parentId && !visited.has(root.parentId)) {
+      visited.add(root.parentId)
+      ancestorIds.push(root.parentId)
+      const parent = cardsById.get(root.parentId)
+      if (!parent) break
+      root = parent
+    }
+    return {
+      boardId: board.id,
+      projectId: board.projectId,
+      cardTitle: localizeGeneratedName(card.title || '无标题', card.titleAutoGenerated || !card.title),
+      cardKind: card.kind,
+      ancestorIds,
+      rootStatus: cardFilterStatus(state, root, now)
+    }
+  }, [boardIdByCardId, boardsById, cardsById, locatedSearchResult, now, state])
   const regularVisibleBoards = useMemo(() => {
-    if (!state) return []
-    const boards = state.boards.filter((b) => b.id !== INBOX_BOARD_ID && b.status === 'active' && activeProjectIds.has(b.projectId)).sort((a, b) => a.sort - b.sort)
-    return activeProjectId ? boards.filter((b) => b.projectId === activeProjectId) : boards
-  }, [activeProjectId, activeProjectIds, state])
-  const activeProjectTagViews = activeProjectId ? state?.tagViewSettings[activeProjectId] : undefined
+    if (view !== 'boards') return []
+    const projectBoards = activeProjectId ? activeBoardsByProjectId.get(activeProjectId) || []
+      : [...activeBoardsByProjectId.values()].flat()
+    return projectBoards.filter((board) => !isProjectInboxBoardId(board.id)
+      || state?.tagViewSettings[board.projectId]?.projectInboxVisible !== false
+      // Locating is a temporary reveal, not a settings mutation. A hidden
+      // project inbox must still surface long enough to show its target card;
+      // ending location immediately restores the saved visibility setting.
+      || board.id === locationReveal?.boardId).map((board) => ({
+      ...(board.id === locationReveal?.boardId ? { ...board, filter: { ...board.filter, [locationReveal.rootStatus]: true } } : board),
+      cards: board.cards.filter((card) => isCardVisible(card, cardsById)
+        || Boolean(locatedSearchResult?.type === 'card' && (card.id === locatedSearchResult.id || locationReveal?.ancestorIds.includes(card.id))))
+    }))
+  }, [activeBoardsByProjectId, activeProjectId, cardsById, locatedSearchResult, locationReveal, state?.tagViewSettings, view, workspaceVersion])
+  const storedActiveProjectTagViews = activeProjectId ? state?.tagViewSettings[activeProjectId] : undefined
+  const selectedActiveViewId = activeProjectId && Object.prototype.hasOwnProperty.call(activeViewIds, activeProjectId)
+    ? activeViewIds[activeProjectId]
+    : storedActiveProjectTagViews?.activeViewId
+  const effectiveActiveProjectTagViews = useMemo(() => storedActiveProjectTagViews
+    ? { ...storedActiveProjectTagViews, activeViewId: selectedActiveViewId ?? null }
+    : undefined, [selectedActiveViewId, storedActiveProjectTagViews])
+  const activeProjectTagViews = useMemo(() => locationReveal?.projectId === activeProjectId && effectiveActiveProjectTagViews
+    ? { ...effectiveActiveProjectTagViews, activeViewId: locationReveal.cardKind === 'note' ? NOTES_VIEW_ID : null }
+    : effectiveActiveProjectTagViews, [activeProjectId, effectiveActiveProjectTagViews, locationReveal?.cardKind, locationReveal?.projectId])
   const isStatusViewActive = Boolean(activeProjectId && activeProjectTagViews?.activeViewId === STATUS_VIEW_ID)
+  const isNotesViewActive = Boolean(activeProjectId && activeProjectTagViews?.activeViewId === NOTES_VIEW_ID)
   const activeTagViewConfig = activeProjectTagViews?.views.find((c) => c.id === activeProjectTagViews.activeViewId)
+  const statusViewWaitingMergeRepeats = activeProjectTagViews?.statusViewWaitingMergeRepeats !== false
+  cardPageQueryRef.current = (boardId, parentId) => {
+    const current = stateRef.current
+    if (!current) return undefined
+    const parent = parentId ? cardsById.get(parentId) : undefined
+    const filter = parent
+      ? current.pageFilterSettings.childDisplaySettings[parent.id] || (parent.repeatEnabled ? REPEAT_CHILD_DEFAULT_FILTER : DEFAULT_FILTER)
+      : boardId === INBOX_BOARD_ID ? current.inboxSettings
+        : current.boards.find((board) => board.id === boardId)?.filter || DEFAULT_FILTER
+    const statuses = (['waiting', 'staged', 'in_progress', 'done', 'abandoned'] as const).filter((status) => filter[status] !== false)
+    return {
+      statuses,
+      cardTypes: isNotesViewActive ? ['note', 'directory'] : ['task', 'directory', 'recurrence_rule'],
+      now: databaseQueryNow
+    }
+  }
+  const projectCardPageScope = view === 'boards' && activeProjectId && !isStatusViewActive && !activeTagViewConfig
+    ? `${activeProjectId}:${isNotesViewActive ? 'notes' : 'tasks'}` : null
+  const previousProjectCardPageScopeRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!projectCardPageScope || previousProjectCardPageScopeRef.current === projectCardPageScope) return
+    previousProjectCardPageScopeRef.current = projectCardPageScope
+    setState((current) => {
+      if (!current) return current
+      const boardIds = current.boards.filter((board) => board.projectId === activeProjectId && board.status === 'active').map((board) => board.id)
+      for (const boardId of boardIds) boardPageQueryKeysRef.current.delete(boardId)
+      const excluded = new Set(boardIds)
+      return {
+        ...current,
+        deferredBoardIds: [...new Set([...(current.deferredBoardIds || []), ...boardIds])],
+        boardPageCursors: Object.fromEntries(Object.entries(current.boardPageCursors || {}).filter(([boardId]) => !excluded.has(boardId)))
+      }
+    })
+  }, [activeProjectId, projectCardPageScope])
+  const inboxCardPageScope = view === 'inbox' && state
+    ? JSON.stringify((['waiting', 'staged', 'in_progress', 'done', 'abandoned'] as const).filter((status) => state.inboxSettings[status] !== false))
+    : null
+  const previousInboxCardPageScopeRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!inboxCardPageScope || previousInboxCardPageScopeRef.current === inboxCardPageScope) return
+    previousInboxCardPageScopeRef.current = inboxCardPageScope
+    boardPageQueryKeysRef.current.delete(INBOX_BOARD_ID)
+    setState((current) => current ? {
+      ...current,
+      deferredBoardIds: [...new Set([...(current.deferredBoardIds || []), INBOX_BOARD_ID])],
+      boardPageCursors: Object.fromEntries(Object.entries(current.boardPageCursors || {}).filter(([boardId]) => boardId !== INBOX_BOARD_ID))
+    } : current)
+  }, [inboxCardPageScope])
+  useEffect(() => {
+    if (view !== 'boards' || !activeProjectId || isStatusViewActive || isNotesViewActive || activeTagViewConfig) return
+    // Project kanbans and hierarchy branches are independently paged. A child
+    // can therefore be resident while its parent is not. In that case the
+    // renderer must ask SQLite for the child's narrow ancestor/blocker context;
+    // otherwise a child of a paused/completed parent is incorrectly presented
+    // as an ordinary in-progress card until the parent happens to be loaded.
+    const unresolvedIds: string[] = []
+    for (const card of cardsById.values()) {
+      if (unresolvedIds.length >= 120) break
+      if (card.status !== 'in_progress' || !card.parentId || cardsById.has(card.parentId)) continue
+      if (exactExecutionContextsById[card.id] || loadingExecutionContextIdsRef.current.has(card.id)) continue
+      if (boardsById.get(card.boardId)?.projectId !== activeProjectId) continue
+      unresolvedIds.push(card.id)
+      loadingExecutionContextIdsRef.current.add(card.id)
+    }
+    if (!unresolvedIds.length) return
+    let cancelled = false
+    void workspaceRepository.loadCardExecutionContexts(unresolvedIds).then((contexts) => {
+      if (!cancelled) setExactExecutionContextsById((current) => ({ ...current, ...contexts }))
+    }).catch((error) => console.error('加载任务视图执行上下文失败', error)).finally(() => {
+      for (const cardId of unresolvedIds) loadingExecutionContextIdsRef.current.delete(cardId)
+    })
+    return () => { cancelled = true }
+  }, [activeProjectId, activeTagViewConfig, boardsById, cardsById, exactExecutionContextsById, isNotesViewActive, isStatusViewActive, view, workspaceVersion])
+  useEffect(() => {
+    const generation = statusQueryGenerationRef.current + 1
+    statusQueryGenerationRef.current = generation
+    const scopeKey = isStatusViewActive && activeProjectId ? activeProjectId : null
+    const refreshInPlace = scopeKey !== null && statusQueryScopeRef.current === scopeKey
+    statusQueryScopeRef.current = scopeKey
+    if (!refreshInPlace) {
+      setDatabaseStatusCards([])
+      setDatabaseStatusCounts({ waiting: 0, staged: 0, in_progress: 0, done: 0, abandoned: 0 })
+      statusPlacementRef.current.clear()
+    }
+    setDatabaseStatusCursor(null)
+    statusCursorRef.current = null
+    setDatabaseStatusLoading(false)
+    statusLoadingRef.current = false
+    if (!isStatusViewActive || !activeProjectId) return
+    const query: ProjectStatusCardQuery = {
+      projectId: activeProjectId,
+      now: databaseQueryNow,
+      mergeWaitingRepeats: statusViewWaitingMergeRepeats
+    }
+    let cancelled = false
+    const load = (cursor: GlobalCardPageCursor | null): void => {
+      if (statusLoadingRef.current) return
+      statusLoadingRef.current = true
+      setDatabaseStatusLoading(true)
+      void workspaceRepository.loadProjectStatusCards(query, cursor, 120).then((page) => {
+        if (cancelled || generation !== statusQueryGenerationRef.current) return
+        const executionIds = page.cards.filter((card) => card.status === 'in_progress').map((card) => card.id)
+        if (executionIds.length) void workspaceRepository.loadCardExecutionContexts(executionIds).then((contexts) => {
+          if (!cancelled && generation === statusQueryGenerationRef.current) {
+            // The first paint may classify a paged card using only its compact
+            // row. Once exact ancestors/dependencies arrive, invalidate just
+            // those provisional placements so waiting/in-progress counts are
+            // corrected without recalculating every loaded card.
+            for (const cardId of Object.keys(contexts)) statusPlacementRef.current.delete(cardId)
+            setExactExecutionContextsById((current) => ({ ...current, ...contexts }))
+          }
+        }).catch((error) => console.error('加载状态视图执行上下文失败', error))
+        setDatabaseStatusCards((current) => {
+          const byId = new Map(current.map((card) => [card.id, card]))
+          page.cards.forEach((card) => {
+            const existing = byId.get(card.id)
+            if (!existing || (card.recordVersion || 0) >= (existing.recordVersion || 0)) byId.set(card.id, card)
+          })
+          return [...byId.values()]
+        })
+        if (!cursor && page.statusCounts) setDatabaseStatusCounts(page.statusCounts)
+        if (!cursor && refreshInPlace) statusPlacementRef.current.clear()
+        setDatabaseStatusCursor(page.nextCursor)
+        statusCursorRef.current = page.nextCursor
+      }).catch((error) => console.error('加载状态视图卡片失败', error)).finally(() => {
+        if (cancelled || generation !== statusQueryGenerationRef.current) return
+        statusLoadingRef.current = false
+        setDatabaseStatusLoading(false)
+      })
+    }
+    load(null)
+    const loadMore = (): void => {
+      const cursor = statusCursorRef.current
+      if (cursor) load(cursor)
+    }
+    statusLoadMoreRef.current = loadMore
+    statusCountRefreshRef.current = () => {
+      if (statusCountRefreshTimerRef.current !== null) window.clearTimeout(statusCountRefreshTimerRef.current)
+      statusCountRefreshTimerRef.current = window.setTimeout(() => {
+        statusCountRefreshTimerRef.current = null
+        void workspaceRepository.loadProjectStatusCards(query, null, 1).then((page) => {
+          if (!cancelled && generation === statusQueryGenerationRef.current && page.statusCounts) setDatabaseStatusCounts(page.statusCounts)
+        }).catch((error) => console.error('刷新状态视图计数失败', error))
+      }, 80)
+    }
+    return () => {
+      cancelled = true
+      if (statusCountRefreshTimerRef.current !== null) window.clearTimeout(statusCountRefreshTimerRef.current)
+      statusCountRefreshTimerRef.current = null
+      statusLoadMoreRef.current = null
+      statusCountRefreshRef.current = null
+    }
+  }, [activeProjectId, databaseQueryNow, isStatusViewActive, statusViewWaitingMergeRepeats])
+  useEffect(() => {
+    const generation = tagViewQueryGenerationRef.current + 1
+    tagViewQueryGenerationRef.current = generation
+    setDatabaseTagViewCards([])
+    setDatabaseTagViewCursor(null)
+    tagViewCursorRef.current = null
+    tagViewLoadingRef.current = false
+    if (view !== 'boards' || !activeProjectId || !activeTagViewConfig) return
+    const statuses = (['waiting', 'staged', 'in_progress', 'done', 'abandoned'] as const)
+      .filter((status) => activeTagViewConfig.statuses[status] !== false)
+    const query: ProjectStatusCardQuery = {
+      projectId: activeProjectId,
+      now: databaseQueryNow,
+      mergeWaitingRepeats: false,
+      statuses,
+      cardTypes: ['task', 'directory', 'recurrence_rule']
+    }
+    let cancelled = false
+    const load = (cursor: GlobalCardPageCursor | null): void => {
+      if (tagViewLoadingRef.current) return
+      tagViewLoadingRef.current = true
+      void workspaceRepository.loadProjectStatusCards(query, cursor, 120).then((page) => {
+        if (cancelled || generation !== tagViewQueryGenerationRef.current) return
+        setDatabaseTagViewCards((current) => {
+          const byId = new Map(current.map((card) => [card.id, card]))
+          for (const card of page.cards) byId.set(card.id, card)
+          return [...byId.values()]
+        })
+        setDatabaseTagViewCursor(page.nextCursor)
+        tagViewCursorRef.current = page.nextCursor
+      }).catch((error) => console.error('加载标签视图卡片失败', error)).finally(() => {
+        if (!cancelled && generation === tagViewQueryGenerationRef.current) tagViewLoadingRef.current = false
+      })
+    }
+    load(null)
+    tagViewLoadMoreRef.current = () => {
+      if (tagViewCursorRef.current) load(tagViewCursorRef.current)
+    }
+    return () => {
+      cancelled = true
+      tagViewLoadMoreRef.current = null
+    }
+  }, [activeProjectId, activeTagViewConfig, databaseQueryNow, view, workspaceVersion])
+  useEffect(() => {
+    const applyCardMutation = (event: Event): void => {
+      const card = (event as CustomEvent<BoardCard>).detail
+      if (!card?.id) return
+      // SQLite is authoritative for every card surface. A narrow write can
+      // finish after an unrelated paged/transition update has committed an
+      // older renderer snapshot. Patch the resident project entity from the
+      // same mutation event so project kanbans, status columns and an open
+      // editor all converge without waiting for a reload.
+      setState((current) => {
+        if (!current) return current
+        const sourceBoardIndex = current.boards.findIndex((board) => board.cards.some((existing) => existing.id === card.id))
+        if (sourceBoardIndex < 0) return current
+        const sourceBoard = current.boards[sourceBoardIndex]
+        const cardIndex = sourceBoard.cards.findIndex((existing) => existing.id === card.id)
+        const existing = sourceBoard.cards[cardIndex]
+        if ((existing.recordVersion || 0) > (card.recordVersion || 0)) return current
+        const nextCard = { ...existing, ...card }
+        const boards = [...current.boards]
+        if (nextCard.boardId !== sourceBoard.id) {
+          boards[sourceBoardIndex] = { ...sourceBoard, cards: sourceBoard.cards.filter((candidate) => candidate.id !== card.id) }
+          const targetBoardIndex = boards.findIndex((board) => board.id === nextCard.boardId)
+          if (targetBoardIndex >= 0) {
+            const targetBoard = boards[targetBoardIndex]
+            const targetCards = targetBoard.cards.some((candidate) => candidate.id === card.id)
+              ? targetBoard.cards.map((candidate) => candidate.id === card.id ? nextCard : candidate)
+              : [...targetBoard.cards, nextCard]
+            boards[targetBoardIndex] = { ...targetBoard, cards: targetCards }
+          }
+        } else {
+          const cards = [...sourceBoard.cards]
+          cards[cardIndex] = nextCard
+          // Parent changes affect two hierarchy buckets and must take the full
+          // board reconciliation path instead of the one-entity fast path.
+          if (existing.parentId === nextCard.parentId) markMetadataOnlyCardChange(cards, card.id)
+          boards[sourceBoardIndex] = { ...sourceBoard, cards }
+        }
+        return { ...current, boards, deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1 }
+      })
+      setDatabaseStatusCards((current) => current.map((existing) => existing.id === card.id
+        && (card.recordVersion || 0) >= (existing.recordVersion || 0) ? { ...existing, ...card } : existing))
+      setDatabaseTagViewCards((current) => current.map((existing) => existing.id === card.id
+        && (card.recordVersion || 0) >= (existing.recordVersion || 0) ? { ...existing, ...card } : existing))
+      setEditingCard((current) => current?.id === card.id
+        && (card.recordVersion || 0) >= (current.recordVersion || 0) ? { ...current, ...card } : current)
+      // Parent/dependency changes can alter a child's derived waiting state
+      // without changing that child's own persisted execution status.
+      refreshAffectedExecutionContexts(new Set([card.id]))
+      statusCountRefreshRef.current?.()
+    }
+    window.addEventListener('cardex:card-mutated', applyCardMutation)
+    return () => window.removeEventListener('cardex:card-mutated', applyCardMutation)
+  }, [refreshAffectedExecutionContexts])
+  useEffect(() => {
+    const refreshStatusEntities = (event: Event): void => {
+      const changes = (event as CustomEvent<import('../../shared/types').RemoteEntityChange[]>).detail || []
+      refreshAffectedExecutionContexts(new Set(changes.filter((change) => change.entityType === 'card').map((change) => change.entityId)))
+      if (changes.some((change) => change.entityType === 'card')) statusCountRefreshRef.current?.()
+      const ids = [...new Set(changes.filter((change) => change.entityType === 'card' && change.operation !== 'delete')
+        .map((change) => change.entityId))]
+      const deletedIds = new Set(changes.filter((change) => change.entityType === 'card' && change.operation === 'delete')
+        .map((change) => change.entityId))
+      if (deletedIds.size) {
+        setDatabaseStatusCards((current) => current.filter((card) => !deletedIds.has(card.id)))
+        setDatabaseTagViewCards((current) => current.filter((card) => !deletedIds.has(card.id)))
+      }
+      if (!ids.length) return
+      void workspaceRepository.loadCardEntities(ids).then((cards) => {
+        if (statusQueryScopeRef.current) setDatabaseStatusCards((current) => {
+          const incoming = new Map(cards.map((card) => [card.id, card]))
+          return current.map((card) => {
+            const latest = incoming.get(card.id)
+            return latest && (latest.recordVersion || 0) >= (card.recordVersion || 0) ? latest : card
+          })
+        })
+        setDatabaseTagViewCards((current) => {
+          const incoming = new Map(cards.map((card) => [card.id, card]))
+          return current.map((card) => {
+            const latest = incoming.get(card.id)
+            return latest && (latest.recordVersion || 0) >= (card.recordVersion || 0) ? latest : card
+          })
+        })
+      }).catch(() => undefined)
+    }
+    window.addEventListener('cardex:entities-changed', refreshStatusEntities)
+    return () => window.removeEventListener('cardex:entities-changed', refreshStatusEntities)
+  }, [refreshAffectedExecutionContexts])
   const visibleBoards = useMemo(() => {
+    if (view !== 'boards') return []
     if (!state || !activeProjectId) return regularVisibleBoards
+    if (activeProjectTagViews?.activeViewId === NOTES_VIEW_ID) {
+      return state.boards.filter((board) => board.id !== INBOX_BOARD_ID && board.status === 'active' && board.projectId === activeProjectId)
+        .filter((board) => !isProjectInboxBoardId(board.id) || activeProjectTagViews.projectInboxVisible !== false)
+        .sort((left, right) => left.sort - right.sort).map((board) => ({
+        ...board,
+        cards: board.cards.filter((card) => (card.kind === 'note' || card.cardType === 'directory')
+          && (isCardVisible(card, cardsById)
+            || Boolean(locatedSearchResult?.type === 'card' && (card.id === locatedSearchResult.id || locationReveal?.ancestorIds.includes(card.id)))))
+      }))
+    }
     if (activeProjectTagViews?.activeViewId === STATUS_VIEW_ID) {
       const statusTitles: Record<(typeof STATUS_VIEW_STATUSES)[number], string> = {
         staged: localize('将来某时', 'Someday'), in_progress: localize('进行中', 'In progress'),
-        done: localize('已完成', 'Completed'), abandoned: localize('已放弃', 'Abandoned'), waiting: localize('等待中', 'Waiting')
+        done: localize('已完成', 'Completed'), abandoned: localize('已暂停', 'Paused'), waiting: localize('等待中', 'Waiting')
       }
       const statusColors: Record<(typeof STATUS_VIEW_STATUSES)[number], string> = {
         staged: '#8b82b8', in_progress: '#25ae9f', done: '#69a779', abandoned: '#8a8f8c', waiting: '#d6a348'
       }
-      const projectCards = state.boards
-        .filter((board) => board.id !== INBOX_BOARD_ID && board.status === 'active' && board.projectId === activeProjectId)
-        .flatMap((board) => board.cards)
+      const projectCards = databaseStatusCards
+        // The status SQL already evaluates effective lifecycle and completed
+        // ancestors against the complete database hierarchy. Rechecking it
+        // against the renderer's intentionally partial index can only hide a
+        // valid child when its parent is unloaded or stale.
         .filter((card) => card.status !== 'deleted' && !card.isDirectory)
+      // Single pass grouping instead of one filter per status (was O(statuses × n)).
+      const cardsByStatus = new Map<keyof BoardFilter, BoardCard[]>()
+      for (const card of projectCards) {
+        const feedbackStatus = statusFeedback[card.id]
+        const cachedPlacement = statusPlacementRef.current.get(card.id)
+        // Placement belongs to the bounded SQLite result plus its exact
+        // execution facts. Task-view residency must never change this result.
+        let status: keyof BoardFilter
+        if (feedbackStatus) status = feedbackStatus
+        else if (cachedPlacement?.executionStatus === card.status) status = cachedPlacement.displayStatus
+        else {
+          const exact = exactExecutionContextsById[card.id]
+          const exactState = exact
+            ? { ...state, boards: [...state.boards.filter((board) => board.id !== exact.board.id), exact.board] }
+            : state
+          status = exact && card.status === 'in_progress'
+            ? cardStartBlockersFromExecutionContext(exactState, exact, card.id, blockerNow).length ? 'waiting' : 'in_progress'
+            : cardFilterStatus(exactState, card)
+          statusPlacementRef.current.set(card.id, { executionStatus: card.status, displayStatus: status })
+        }
+        const bucket = cardsByStatus.get(status)
+        if (bucket) bucket.push(card)
+        else cardsByStatus.set(status, [card])
+      }
       const generatedBoards = STATUS_VIEW_STATUSES.map((status, index): Board => {
         const boardId = `${STATUS_VIEW_ID}:${activeProjectId}:${status}`
-        const statusCards = projectCards.filter((card) => cardFilterStatus(state, card) === status)
+        const statusCards = cardsByStatus.get(status) || []
         return {
           id: boardId, projectId: activeProjectId, status: 'active', statusChangedAt: null,
           title: statusTitles[status], titleAutoGenerated: true, color: statusColors[status], sort: index,
@@ -374,7 +1464,12 @@ function App(): React.JSX.Element {
         return left.sort - right.sort
       }).map((board, sort) => ({ ...board, sort }))
     }
-    if (!activeTagViewConfig) return regularVisibleBoards
+    if (!activeTagViewConfig) return regularVisibleBoards.map((board) => ({
+      ...board,
+      // Notes have their own structural surface. Task view only exposes them
+      // through the task's related-notes section.
+      cards: board.cards.filter((card) => card.kind !== 'note' && card.cardType !== 'note')
+    }))
     const categories = activeTagViewConfig.categoryTagIds
       .map((categoryId) => activeTags.find((tag) => tag.id === categoryId))
       .filter((tag): tag is NonNullable<typeof tag> => Boolean(tag))
@@ -403,15 +1498,30 @@ function App(): React.JSX.Element {
       }
     })
     if (dimensions.some((dimension) => dimension.values.length <= 1)) return regularVisibleBoards
-    const projectCards = state.boards.filter((board) => board.id !== INBOX_BOARD_ID && board.status === 'active' && board.projectId === activeProjectId)
-      .flatMap((board) => board.cards)
-      .filter((card) => activeTagViewConfig.statuses[cardFilterStatus(state, card)])
+    // SQLite has already applied lifecycle, ancestry and derived-status
+    // qualifications before paging. Group only this bounded result set by its
+    // tag dimensions; do not rescan resident project kanbans here.
+    const projectCards = databaseTagViewCards
     const combinations = dimensions.reduce<Array<Array<CardTag | null>>>((result, dimension) =>
       result.flatMap((combination) => dimension.values.map((value) => [...combination, value])), [[]])
+    const combinationKey = (combination: Array<CardTag | null>): string => combination.map((value) => value?.id || 'unassigned').join('|')
+    const cardsByCombination = new Map(combinations.map((combination) => [combinationKey(combination), [] as BoardCard[]]))
+    // Assign every card to its matching combination buckets once. The old
+    // implementation scanned every project card once per generated kanban,
+    // which grew as cards × tag combinations × dimensions.
+    for (const card of projectCards) {
+      const options = dimensions.map((dimension) => {
+        const matches = dimension.values.slice(1).flatMap((value) => value
+          && card.tagIds.some((tagId) => descendantIds(value.id).has(tagId)) ? [value] : [])
+        return matches.length ? matches : card.tagIds.some((tagId) => dimension.allValueIds.has(tagId)) ? [] : [null]
+      })
+      if (options.some((values) => values.length === 0)) continue
+      const cardCombinations = options.reduce<Array<Array<CardTag | null>>>((result, values) =>
+        result.flatMap((combination) => values.map((value) => [...combination, value])), [[]])
+      for (const combination of cardCombinations) cardsByCombination.get(combinationKey(combination))?.push(card)
+    }
     const generatedBoards = combinations.map((combination, index): Board => {
-      const cards = projectCards.filter((card) => combination.every((value, dimensionIndex) => value
-        ? card.tagIds.some((tagId) => descendantIds(value.id).has(tagId))
-        : !card.tagIds.some((tagId) => dimensions[dimensionIndex].allValueIds.has(tagId))))
+      const cards = cardsByCombination.get(combinationKey(combination)) || []
       const boardId = dimensions.length === 1
         ? `__tag_view__:${activeProjectId}:${combination[0]?.id || 'unassigned'}`
         : `__tag_view__:${activeProjectId}:combo:${combination.map((value) => encodeURIComponent(value?.id || 'unassigned')).join('|')}`
@@ -437,103 +1547,666 @@ function App(): React.JSX.Element {
       if (rightOrder !== undefined) return 1
       return left.sort - right.sort
     }).map((board, sort) => ({ ...board, sort }))
-  }, [activeProjectId, activeProjectTagViews, activeTagViewConfig, activeTags, regularVisibleBoards, state])
+  }, [activeProjectId, activeProjectTagViews, activeTagViewConfig, activeTags, blockerNow, cardsById, databaseStatusCards, databaseTagViewCards, exactExecutionContextsById, regularVisibleBoards, state, statusFeedback, view])
   const isTagViewActive = Boolean(activeProjectId && activeTagViewConfig && activeTagViewConfig.categoryTagIds.length > 0
     && activeTagViewConfig.categoryTagIds.every((categoryId) => activeTags.some((tag) => tag.parentId === categoryId)))
   const visibleBoardLayoutKey = visibleBoards.map((b) => b.id).join('|')
-  const selectedProject = activeProjectId ? activeProjects.find((p) => p.id === activeProjectId) || null : null
-  const visibleProjectCardCount = new Set(visibleBoards.flatMap((b) => b.cards.map((c) => c.id))).size
-  const selectedProjectFocusStats = useMemo(() => {
-    if (!selectedProject || !state) return { minutes: 0, pomodoros: 0 }
-    const cards = state.boards
-      .filter((board) => board.projectId === selectedProject.id && board.status !== 'deleted')
-      .flatMap((board) => board.cards)
-      .filter((card) => card.status !== 'deleted')
-    const boards = state.boards.filter((board) => board.projectId === selectedProject.id && board.status !== 'deleted')
-    return {
-      minutes: selectedProject.focusMinutes + boards.reduce((total, board) => total + board.focusMinutes, 0)
-        + cards.reduce((total, card) => total + card.focusMinutes, 0),
-      pomodoros: selectedProject.pomodoroCount + boards.reduce((total, board) => total + board.pomodoroCount, 0)
-        + cards.reduce((total, card) => total + (card.pomodoroCount > 0 ? card.pomodoroCount : card.focusMinutes / 50), 0)
+  const boardsWithMoreCardPages = useMemo(() => new Set([
+    ...(state?.deferredBoardIds || []),
+    ...Object.entries(state?.boardPageCursors || {}).flatMap(([boardId, cursor]) => cursor ? [boardId] : []),
+    ...(isStatusViewActive && activeProjectId && databaseStatusCursor
+      ? STATUS_VIEW_STATUSES.map((status) => `${STATUS_VIEW_ID}:${activeProjectId}:${status}`)
+      : []),
+    ...(isTagViewActive && databaseTagViewCursor ? visibleBoards.map((board) => board.id) : [])
+  ]), [activeProjectId, databaseStatusCursor, databaseTagViewCursor, isStatusViewActive, isTagViewActive, state?.boardPageCursors, state?.deferredBoardIds, visibleBoards])
+  const visibleCardCountsByBoardId = useMemo(() => {
+    const counts = { ...(state?.boardCardCounts || {}) }
+    if (isStatusViewActive && activeProjectId) {
+      for (const status of STATUS_VIEW_STATUSES) counts[`${STATUS_VIEW_ID}:${activeProjectId}:${status}`] = databaseStatusCounts[status]
     }
-  }, [selectedProject, state])
+    return counts
+  }, [activeProjectId, databaseStatusCounts, isStatusViewActive, state?.boardCardCounts])
+  const visibleCollapsed = useMemo(() => {
+    if (!locationReveal?.ancestorIds.length) return collapsed
+    const next = new Set(collapsed)
+    locationReveal.ancestorIds.forEach((id) => next.delete(id))
+    return next
+  }, [collapsed, locationReveal])
+  const visibleChildDisplaySelections = useMemo(() => {
+    if (!locationReveal?.ancestorIds.length) return childDisplaySelections
+    const revealDisplay: ChildDisplay = {
+      waiting: true, in_progress: true, done: true, staged: true, abandoned: true, deleted: false
+    }
+    return {
+      ...childDisplaySelections,
+      ...Object.fromEntries(locationReveal.ancestorIds.map((id) => [id, revealDisplay]))
+    }
+  }, [childDisplaySelections, locationReveal])
+
+  const finishLocationReveal = useCallback((returnToSource: boolean): void => {
+    const returnTarget = locationReturnTargetRef.current
+    const locatedProjectId = locationReveal?.projectId || null
+    locationReturnTargetRef.current = null
+    setLocatedSearchResult(null)
+
+    if (returnToSource && returnTarget) {
+      setView(returnTarget.view)
+      setActiveProjectId(returnTarget.activeProjectId)
+      setActiveViewIds(returnTarget.activeViewIds)
+      setSelectedTagId(returnTarget.selectedTagId)
+      setSearchOpen(returnTarget.searchOpen)
+      setState((current) => {
+        if (!current) return current
+        const tagViewSettings = Object.fromEntries(Object.entries(current.tagViewSettings).map(([projectId, settings]) => [
+          projectId,
+          Object.prototype.hasOwnProperty.call(returnTarget.storedActiveViewIds, projectId)
+            ? { ...settings, activeViewId: returnTarget.storedActiveViewIds[projectId] }
+            : settings
+        ]))
+        const changed = Object.fromEntries(Object.entries(tagViewSettings).filter(([projectId, settings]) => current.tagViewSettings[projectId] !== settings))
+        if (Object.keys(changed).length) void workspaceRepository.patchViewSettings(changed).catch((error) => console.error('恢复定位前视图失败', error))
+        return { ...current, lastProjectId: returnTarget.activeProjectId, tagViewSettings }
+      })
+      void workspaceRepository.saveNavigation(returnTarget.activeProjectId, returnTarget.view).catch((error) => console.error('恢复定位前导航失败', error))
+      return
+    }
+
+    if (!locatedProjectId) return
+    setView('boards')
+    setActiveProjectId(locatedProjectId)
+    const locatedViewId = locationReveal?.cardKind === 'note' ? NOTES_VIEW_ID : null
+    setActiveViewIds((current) => ({ ...current, [locatedProjectId]: locatedViewId }))
+    setSearchOpen(false)
+    setState((current) => {
+      if (!current) return current
+      const currentSettings = current.tagViewSettings[locatedProjectId]
+      const tagViewSettings = currentSettings
+        ? { ...current.tagViewSettings, [locatedProjectId]: { ...currentSettings, activeViewId: locatedViewId } }
+        : current.tagViewSettings
+      if (tagViewSettings !== current.tagViewSettings) {
+        void workspaceRepository.patchViewSettings({ [locatedProjectId]: tagViewSettings[locatedProjectId] }).catch((error) => console.error('保存定位后的任务视图失败', error))
+      }
+      return { ...current, lastProjectId: locatedProjectId, tagViewSettings }
+    })
+    void workspaceRepository.saveNavigation(locatedProjectId, 'boards').catch((error) => console.error('保存定位后的导航失败', error))
+  }, [locationReveal?.cardKind, locationReveal?.projectId, setSelectedTagId])
+
+  useEffect(() => {
+    if (!locatedSearchResult) locationReturnTargetRef.current = null
+  }, [locatedSearchResult])
+
+  const finishDataManagementLocation = useCallback((returnToSource: boolean): void => {
+    const returnTarget = dataManagementReturnTargetRef.current
+    dataManagementReturnTargetRef.current = null
+    setDataManagementLocateTarget(null)
+    if (!returnToSource || !returnTarget) return
+    setView(returnTarget.view)
+    setActiveProjectId(returnTarget.activeProjectId)
+    setActiveViewIds(returnTarget.activeViewIds)
+    setSelectedTagId(returnTarget.selectedTagId)
+    setSearchOpen(returnTarget.searchOpen)
+    setState((current) => {
+      if (!current) return current
+      const tagViewSettings = Object.fromEntries(Object.entries(current.tagViewSettings).map(([projectId, settings]) => [
+        projectId,
+        Object.prototype.hasOwnProperty.call(returnTarget.storedActiveViewIds, projectId)
+          ? { ...settings, activeViewId: returnTarget.storedActiveViewIds[projectId] }
+          : settings
+      ]))
+      const changed = Object.fromEntries(Object.entries(tagViewSettings).filter(([projectId, settings]) => current.tagViewSettings[projectId] !== settings))
+      if (Object.keys(changed).length) void workspaceRepository.patchViewSettings(changed).catch((error) => console.error('恢复搜索前位置失败', error))
+      return { ...current, lastProjectId: returnTarget.activeProjectId, tagViewSettings }
+    })
+    void workspaceRepository.saveNavigation(returnTarget.activeProjectId, returnTarget.view).catch((error) => console.error('恢复搜索前导航失败', error))
+  }, [setSelectedTagId])
+
+  useEffect(() => {
+    if (!locationReveal) return
+    const exitOnEscape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      finishLocationReveal(true)
+    }
+    window.addEventListener('keydown', exitOnEscape)
+    return () => window.removeEventListener('keydown', exitOnEscape)
+  }, [finishLocationReveal, locationReveal])
+  useEffect(() => {
+    if (!dataManagementLocateTarget) return
+    const exitOnEscape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      finishDataManagementLocation(true)
+    }
+    window.addEventListener('keydown', exitOnEscape)
+    return () => window.removeEventListener('keydown', exitOnEscape)
+  }, [dataManagementLocateTarget, finishDataManagementLocation])
+  const selectedProject = activeProjectId ? activeProjects.find((p) => p.id === activeProjectId) || null : null
+  const activeProjectBoardIdsKey = useMemo(() => selectedProject ? state?.boards
+    .filter((board) => board.projectId === selectedProject.id && board.status === 'active')
+    .map((board) => board.id).sort().join('|') || '' : '', [selectedProject, state?.boards])
+  useEffect(() => {
+    let cancelled = false
+    setActiveProjectBoardStatistics(null)
+    const boardIds = activeProjectBoardIdsKey ? activeProjectBoardIdsKey.split('|') : []
+    if (!selectedProject || !boardIds.length) {
+      if (selectedProject) setActiveProjectBoardStatistics({})
+      return
+    }
+    const batches = Array.from({ length: Math.ceil(boardIds.length / 500) }, (_, index) => boardIds.slice(index * 500, (index + 1) * 500))
+    void workspaceRepository.flushPendingWrites().then(() => Promise.all(batches.map((ids) => workspaceRepository.loadBoardStatistics(ids))))
+      .then((pages) => {
+        if (!cancelled) setActiveProjectBoardStatistics(Object.assign({}, ...pages))
+      })
+      .catch((error) => console.error('加载项目卡片统计失败', error))
+    return () => { cancelled = true }
+  }, [activeProjectBoardIdsKey, selectedProject, state?.incrementalPersistenceVersion])
+  const visibleProjectCardCount = useMemo(() => {
+    if (view !== 'boards') return 0
+    if (selectedProject) return activeProjectBoardStatistics
+      ? Object.values(activeProjectBoardStatistics).reduce((total, statistics) => total + statistics.cardCount, 0)
+      : (activeProjectBoardIdsKey ? activeProjectBoardIdsKey.split('|').reduce((total, boardId) => total + (state?.boardCardCounts?.[boardId] || 0), 0) : 0)
+    const ids = new Set<string>()
+    for (const board of visibleBoards) for (const card of board.cards) ids.add(card.id)
+    return ids.size
+  }, [activeProjectBoardIdsKey, activeProjectBoardStatistics, selectedProject, state?.boardCardCounts, view, visibleBoards])
+  const selectedProjectFocusStats = useMemo(() => {
+    if (view !== 'boards' || !selectedProject) return { minutes: 0, pomodoros: 0 }
+    const boardIds = activeProjectBoardIdsKey ? activeProjectBoardIdsKey.split('|') : []
+    const boardTotals = boardIds.reduce((totals, boardId) => {
+      const board = state?.boards.find((candidate) => candidate.id === boardId)
+      const statistics = activeProjectBoardStatistics?.[boardId]
+      totals.minutes += (board?.focusMinutes || 0) + (statistics?.cardFocusMinutes || 0)
+      totals.pomodoros += (board?.pomodoroCount || 0) + (statistics?.cardPomodoroCount || 0)
+      return totals
+    }, { minutes: 0, pomodoros: 0 })
+    return {
+      minutes: selectedProject.focusMinutes + boardTotals.minutes,
+      pomodoros: selectedProject.pomodoroCount + boardTotals.pomodoros
+    }
+  }, [activeProjectBoardIdsKey, activeProjectBoardStatistics, selectedProject, state?.boards, view])
   const currentPageFocusKey = view === 'boards'
     ? `boards:${activeProjectId || 'none'}:${activeProjectTagViews?.activeViewId || 'main'}`
-    : view === 'overdue' ? `overdue:${scheduleTab}` : view
-  const currentPageFocusTarget = pageFilterSettings.pageFocusTargets[currentPageFocusKey] || null
+    : view === 'overdue' ? `overdue:${scheduleTabRef.current}` : view
+  if (pageFilterSettings.pageFocusTargets !== pageFocusTargetsSourceRef.current) {
+    pageFocusTargetsRef.current = pageFilterSettings.pageFocusTargets
+    pageFocusTargetsSourceRef.current = pageFilterSettings.pageFocusTargets
+  }
+  const currentPageFocusTarget = pageFocusTargetsRef.current[currentPageFocusKey] || null
+  const applyPageFocusSelection = useCallback((target: { type: 'board' | 'card'; id: string } | null): void => {
+    for (const element of selectedPageElementsRef.current) {
+      element.classList.remove('current-page-focus')
+      element.removeAttribute('aria-current')
+    }
+    if (!target) {
+      selectedPageElementsRef.current = []
+      return
+    }
+    const selector = `[data-page-focus-type="${target.type}"][data-page-focus-id="${CSS.escape(target.id)}"]`
+    const elements = Array.from(document.querySelectorAll<HTMLElement>(selector))
+    for (const element of elements) {
+      element.classList.add('current-page-focus')
+      element.setAttribute('aria-current', 'true')
+    }
+    selectedPageElementsRef.current = elements
+  }, [])
+  const persistPageFocusTarget = useCallback((pageKey: string, target: { type: 'board' | 'card'; id: string } | null): void => {
+    const targets = { ...pageFocusTargetsRef.current }
+    if (target) targets[pageKey] = target
+    else delete targets[pageKey]
+    pageFocusTargetsRef.current = targets
+    // Navigation state is intentionally kept out of the immutable business-state
+    // update pipeline so selection never triggers undo, autosave, or a full render.
+    void workspaceRepository.patchPageFocusTarget(pageKey, target).catch((error) => console.error('保存卡片选择失败', error))
+  }, [])
   const selectCurrentPageFocusTarget = useCallback((type: 'board' | 'card', id: string): void => {
-    updateFilterState((current) => {
-      const previous = current.pageFilterSettings.pageFocusTargets[currentPageFocusKey]
-      if (previous?.type === type && previous.id === id) return current
-      return {
-        ...current,
-        pageFilterSettings: {
-          ...current.pageFilterSettings,
-          pageFocusTargets: {
-            ...current.pageFilterSettings.pageFocusTargets,
-            [currentPageFocusKey]: { type, id }
-          }
-        }
-      }
-    })
-  }, [currentPageFocusKey, updateFilterState])
+    const previous = pageFocusTargetsRef.current[currentPageFocusKey]
+    if (previous?.type === type && previous.id === id) return
+    const target = { type, id }
+    applyPageFocusSelection(target)
+    persistPageFocusTarget(currentPageFocusKey, target)
+    if (isNotesViewActive) setPageFocusRenderVersion((version) => version + 1)
+  }, [applyPageFocusSelection, currentPageFocusKey, isNotesViewActive, persistPageFocusTarget])
+  const clearCurrentPageFocusTarget = useCallback((): void => {
+    if (!pageFocusTargetsRef.current[currentPageFocusKey]) return
+    applyPageFocusSelection(null)
+    persistPageFocusTarget(currentPageFocusKey, null)
+    if (isNotesViewActive) setPageFocusRenderVersion((version) => version + 1)
+  }, [applyPageFocusSelection, currentPageFocusKey, isNotesViewActive, persistPageFocusTarget])
   const handlePageFocusPointerDown = useCallback((event: React.PointerEvent<HTMLElement>): void => {
-    const element = (event.target as Element).closest<HTMLElement>('[data-page-focus-type][data-page-focus-id]')
-    if (!element || !event.currentTarget.contains(element)) return
-    const type = element.dataset.pageFocusType
-    const id = element.dataset.pageFocusId
-    if ((type !== 'board' && type !== 'card') || !id) return
-    selectCurrentPageFocusTarget(type, id)
-  }, [selectCurrentPageFocusTarget])
+    const target = event.target as Element
+    const element = target.closest<HTMLElement>('[data-page-focus-type][data-page-focus-id]')
+    if (element && event.currentTarget.contains(element)) {
+      const type = element.dataset.pageFocusType
+      const id = element.dataset.pageFocusId
+      if ((type === 'board' || type === 'card') && id) {
+        // Card title/content actions run after this capture handler. Preserve
+        // whether the card was already selected before this pointer press so
+        // those areas can use the first press for selection only. Explicit
+        // action buttons remain immediate and ignore this marker.
+        if (type === 'card') element.dataset.pageFocusWasSelected = element.classList.contains('current-page-focus') ? 'true' : 'false'
+        selectCurrentPageFocusTarget(type, id)
+      }
+      return
+    }
+    // Only blank space in the current card canvas clears selection. Project
+    // tabs, navigation, toolbars, filters and explicit controls preserve it.
+    const isInteractive = Boolean(target.closest('button, input, select, textarea, a, [role="button"], [role="menu"]'))
+    if (!isInteractive && ((view === 'boards' && target.closest('.boards-stage'))
+      || (view === 'inbox' && target.closest('.inbox-content-shell')))) clearCurrentPageFocusTarget()
+  }, [clearCurrentPageFocusTarget, selectCurrentPageFocusTarget, view])
 
   useLayoutEffect(() => {
-    const elements = document.querySelectorAll<HTMLElement>('[data-page-focus-type][data-page-focus-id]')
-    elements.forEach((element) => {
-      const selected = Boolean(currentPageFocusTarget
-        && element.dataset.pageFocusType === currentPageFocusTarget.type
-        && element.dataset.pageFocusId === currentPageFocusTarget.id)
-      element.classList.toggle('current-page-focus', selected)
-      if (selected) element.setAttribute('aria-current', 'true')
-      else element.removeAttribute('aria-current')
-    })
-  }, [currentPageFocusKey, currentPageFocusTarget, visibleBoards, view])
-  const shortcuts = state?.shortcuts || DEFAULT_SHORTCUTS
-  useBoardsViewport({ boardsViewportRef, view, activeProjectId, boardColumns: state?.displaySettings.boardColumns, boardWidth: state?.displaySettings.boardWidth, visibleBoardLayoutKey, locatedSearchResult, setLocatedSearchResult, setHasMoreBoardsRight, setHasMoreBoardsBelow })
+    applyPageFocusSelection(pageFocusTargetsRef.current[currentPageFocusKey] || null)
+  }, [applyPageFocusSelection, currentPageFocusKey, visibleBoards, view])
+  const shortcuts = { ...DEFAULT_SHORTCUTS, ...(state?.shortcuts || {}) }
+  useEffect(() => {
+    if (!isNotesViewActive || locatedSearchResult?.type !== 'card') return
+    const card = cardsById.get(locatedSearchResult.id)
+    if (card?.kind === 'note') selectCurrentPageFocusTarget('card', card.id)
+  }, [cardsById, isNotesViewActive, locatedSearchResult, selectCurrentPageFocusTarget])
+  useBoardsViewport({ boardsViewportRef, view, activeProjectId, boardColumns: state?.displaySettings.boardColumns, boardWidth: state?.displaySettings.boardWidth, visibleBoardLayoutKey, locatedSearchResult: isNotesViewActive ? null : locatedSearchResult, setLocatedSearchResult, setHasMoreBoardsRight, setHasMoreBoardsBelow })
 
-  const ops = createBoardAppOperations({ state, setState, activeProjectId, activeProjects, activeTags, activeTagViewConfig, allCards, selectedTagId, dragCardId, dragCardTargetId, dragCardTargetBoardId, themeEditor, editingCard, editingBoard, setEditingCard, setEditingCardAnchor, setEditingBoard, setInlineEditingCardField, setInlineEditingCardId, setInlineEditingBoardId, setCollapsed, setChildDisplaySelections, setSelectedTagId, setProjectManagerOpen, setActiveProjectId, setDragBoardId, setDragBoardTargetId, setFilterBoardId, setDragCardId, setDragCardTargetId, setDragCardTargetBoardId, setNow, setStorageSwitching, setView, setBoardDisplaySelections, setThemeEditor, setSearchOpen, setLocatedSearchResult, clearOperationHistory, markSnapshotIgnoredNext, showNotice, dragBoardIdRef, dragBoardTargetIdRef, saveTimerRef, cardFilterStatus })
-  const { updateBoard, setBoardExecutionMode, setBoardHeight, setBoardHeightMode, updateCard, completeRepeatOccurrence, openNewCard, openCardEditor, closeCardEditor, addBoard, addInboxCard, saveBoard, addProject, selectActiveProject, renameProject, setProjectDeleted, archiveProject, reorderProjects, previewBoardOrder, dropBoard, finishBoardDrag, setBoardStatus, restoreProject, restoreCard, restoreTag, permanentlyDelete, toggleCollapse, setChildDisplaySelection, addTag, renameTag, deleteTag, reorderTags, confirmCardCanStart, cycleCardStatus, moveCard, moveCardInTagView, startCardDrag, previewCardPosition, startFocus, startBoardFocus, startProjectFocus, pauseFocus, stopFocus, selectDatabase, locateCardInProject, openSearchResult, openThemeEditor, updateThemeEditorPalette, cancelThemeEditor, saveThemeEditor, deleteTheme } = ops
+  const registerStatusFeedback = useCallback((cardId: string, previousStatus: keyof BoardFilter): void => {
+    const existingTimer = statusFeedbackTimersRef.current.get(cardId)
+    if (existingTimer !== undefined) window.clearTimeout(existingTimer)
+    setStatusFeedback((current) => ({ ...current, [cardId]: previousStatus }))
+    const timer = window.setTimeout(() => {
+      statusFeedbackTimersRef.current.delete(cardId)
+      setStatusFeedback((current) => {
+        if (!Object.prototype.hasOwnProperty.call(current, cardId)) return current
+        const next = { ...current }
+        delete next[cardId]
+        return next
+      })
+    }, 900)
+    statusFeedbackTimersRef.current.set(cardId, timer)
+  }, [])
+
+  useEffect(() => () => {
+    statusFeedbackTimersRef.current.forEach((timer) => window.clearTimeout(timer))
+    statusFeedbackTimersRef.current.clear()
+  }, [])
+
+  const ops = useBoardAppOperations({ state, setState, purchaseStatus, activeProjectId, activeProjects, activeTags, activeTagViewConfig, allCards, cardsById, boardsById, boardIdByCardId, cardIndexById, childrenByParentId, selectedTagId, dragCardId, dragCardTargetId, dragCardTargetBoardId, themeEditor, editingCard, editingBoard, setEditingCard, setEditingCardAnchor, setEditingBoard, setInlineEditingCardField, setInlineEditingCardId, setInlineEditingBoardId, setCollapsed, setChildDisplaySelections, setSelectedTagId, setProjectManagerOpen, setActiveProjectId, setActiveViewIds, setDragBoardId, setDragBoardTargetId, setFilterBoardId, setDragCardId, setDragCardTargetId, setDragCardTargetBoardId, setNow, setStorageSwitching, setView, setBoardDisplaySelections, setThemeEditor, setSearchOpen, setLocatedSearchResult: setLocatedSearchResultWithReturn, locateDataManagementResult, onCardStatusChanged: registerStatusFeedback, onCardHierarchyChanged: invalidateChildPages, clearOperationHistory, markSnapshotIgnoredNext, showNotice, showImportantNotice, dragBoardIdRef, dragBoardTargetIdRef, cardFilterStatus })
+  const { updateBoard, setBoardExecutionMode, setBoardHeight, setBoardHeightMode, updateCard, setRepeatPaused, completeRepeatOccurrence, openNewCard, convertCardKind, addCardsBatch, openCardEditor, closeCardEditor, addBoard, addInboxCard, saveBoard, addProject, selectActiveProject, renameProject, setProjectDeleted, archiveProject, reorderProjects, reorderBoards, previewBoardOrder, dropBoard, finishBoardDrag, setBoardStatus, restoreProject, permanentlyDelete, toggleCollapse, setChildDisplaySelection, addTag, renameTag, deleteTag, reorderTags, confirmCardCanStart, cycleCardStatus, moveCard, moveNote, moveCardInTagView, startCardDrag, previewCardPosition, startFocus, startBoardFocus, startProjectFocus, pauseFocus, stopFocus, selectDatabase, locateCardInProject, openSearchResult, openThemeEditor, updateThemeEditorPalette, cancelThemeEditor, saveThemeEditor, deleteTheme } = ops
+  useEffect(() => window.api.onReminderOpenCard((cardId) => { void locateCardInProject(cardId) }), [locateCardInProject])
+  useEffect(() => {
+    if (!state) return
+    const visitedAt = Date.now()
+    let destination: VisitHistoryDestination
+    if (view === 'boards' && activeProjectId) {
+      const project = projectsById.get(activeProjectId)
+      if (!project) return
+      const selectedCard = currentPageFocusTarget?.type === 'card'
+        ? cardsById.get(currentPageFocusTarget.id) : undefined
+      // A note always belongs to Notes navigation, even when it was selected
+      // from Task view or another project surface that happens to show notes.
+      const note = selectedCard?.kind === 'note' || selectedCard?.cardType === 'note' ? selectedCard : undefined
+      const projectViewId = note ? NOTES_VIEW_ID : activeProjectTagViews?.activeViewId || null
+      const viewLabel = projectViewId === STATUS_VIEW_ID ? localize('状态视图', 'Status view')
+        : projectViewId === NOTES_VIEW_ID ? localize('笔记', 'Notes')
+          : activeTagViewConfig ? localizeGeneratedName(activeTagViewConfig.title, activeTagViewConfig.titleAutoGenerated)
+            : localize('任务视图', 'Task view')
+      const noteId = note?.id
+      const noteLabel = note
+        ? localizeGeneratedName(note.title || '无标题', note.titleAutoGenerated || !note.title)
+        : localize('笔记', 'Note')
+      const projectLabel = localizeGeneratedName(project.title, project.titleAutoGenerated)
+      destination = {
+        key: `boards:${activeProjectId}:${projectViewId || 'main'}:${noteId || ''}`,
+        label: noteId ? `${projectLabel} > ${viewLabel} > ${noteLabel}` : `${projectLabel} > ${viewLabel}`,
+        visitedAt, view, projectId: activeProjectId, projectViewId, noteId
+      }
+    } else {
+      const labels: Record<Exclude<AppView, 'boards'>, string> = {
+        inbox: localize('收件箱', 'Inbox'), flagged: localize('重要', 'Important'), overdue: localize('计划', 'Plan'),
+        habits: localize('习惯', 'Habits'), tags: localize('Tag', 'Tags'), statistics: localize('统计', 'Statistics'), settings: localize('设置', 'Settings')
+      }
+      if (view === 'boards') return
+      const tabLabel = view === 'overdue' ? scheduleActiveTab === 'calendar' ? localize('日历', 'Calendar')
+        : scheduleActiveTab === 'schedule' ? localize('日程', 'Schedule') : localize('过期', 'Overdue') : undefined
+      const calendarViewLabel = calendarView === 'today' ? localize('今天', 'Today')
+        : calendarView === 'week' ? localize('本周', 'Week') : localize('本月', 'Month')
+      const settingsLabels: Record<SettingsTab, string> = {
+        data: localize('数据', 'Data'), display: localize('显示', 'Display'),
+        shortcuts: localize('快捷键', 'Shortcuts'), card: localize('卡片', 'Cards'), system: localize('系统', 'System')
+      }
+      const settingsDetail = settingsLocation.tab === 'data'
+        ? `${settingsLabels.data} > ${settingsLocation.dataTab === 'deleted' ? localize('已删除', 'Deleted') : localize('已归档', 'Archived')}`
+        : settingsLabels[settingsLocation.tab]
+      const selectedTag = view === 'tags' ? activeTags.find((tag) => tag.id === selectedTagId) : undefined
+      const tagDetail = selectedTag ? localizeGeneratedName(selectedTag.title, selectedTag.titleAutoGenerated) : undefined
+      const label = view === 'overdue' && scheduleActiveTab === 'calendar'
+        ? `${labels.overdue} > ${tabLabel} > ${calendarViewLabel} > ${calendarHistoryDate}`
+        : view === 'settings' ? `${labels.settings} > ${settingsDetail}`
+          : view === 'tags' && tagDetail ? `${labels.tags} > ${tagDetail}`
+          : tabLabel ? `${labels[view]} > ${tabLabel}` : labels[view]
+      destination = {
+        key: `${view}:${view === 'overdue' ? `${scheduleActiveTab}:${scheduleActiveTab === 'calendar' ? `${calendarView}:${calendarHistoryDate}` : ''}` : view === 'tags' ? selectedTagId || '' : view === 'settings' ? `${settingsLocation.tab}:${settingsLocation.dataTab || ''}` : ''}`,
+        label, visitedAt, view,
+        scheduleTab: view === 'overdue' ? scheduleActiveTab : undefined,
+        calendarView: view === 'overdue' && scheduleActiveTab === 'calendar' ? calendarView : undefined,
+        calendarDate: view === 'overdue' && scheduleActiveTab === 'calendar' ? calendarHistoryDate : undefined,
+        selectedTagId: view === 'tags' ? selectedTagId : undefined,
+        settingsLocation: view === 'settings' ? settingsLocation : undefined
+      }
+    }
+    setVisitHistory((current) => {
+      const next = [destination, ...current.filter((entry) => entry.key !== destination.key)].slice(0, 200)
+      void workspaceRepository.saveVisitHistory(next).catch(() => undefined)
+      return next
+    })
+  }, [activeProjectId, activeProjectTagViews?.activeViewId, activeTagViewConfig, activeTags, calendarHistoryDate, calendarView, cardsById, currentPageFocusTarget?.id, currentPageFocusTarget?.type, projectsById, scheduleActiveTab, selectedTagId, settingsLocation, state?.displaySettings.language, view])
+
+  const openVisitHistoryEntry = useCallback((key: string): void => {
+    const destination = visitHistory.find((entry) => entry.key === key)
+    if (!destination) return
+    if (projectFocusEnabled && destination.projectId && !projectFocusIds.has(destination.projectId)) {
+      showImportantNotice(localize('该位置不在当前项目聚焦范围内', 'This location is outside the current project focus'))
+      return
+    }
+    if (destination.view === 'boards' && destination.projectId) {
+      if (destination.noteId) {
+        void workspaceRepository.loadCardContext(destination.noteId).then((context) => {
+          const note = context?.board.cards.find((card) => card.id === destination.noteId)
+          if (!context || !note || note.cardType !== 'note' && note.kind !== 'note') {
+            showImportantNotice(localize('这篇笔记已不可访问', 'This note is no longer available'))
+            return
+          }
+          const currentProjectId = context.board.projectId
+          if (!projectsById.has(currentProjectId)) {
+            showImportantNotice(localize('这篇笔记所在的项目已不可访问', 'The project containing this note is no longer available'))
+            return
+          }
+          const { cards: contextCards, ...boardMetadata } = context.board
+          const boardShell: BoardShell = {
+            ...boardMetadata,
+            cardCount: contextCards.length,
+            rootCardCount: contextCards.filter((card) => !card.parentId).length
+          }
+          mergeGlobalCardPage({ cards: contextCards, boards: [boardShell], total: contextCards.length, nextCursor: null }, true, true)
+          setView('boards')
+          // History navigation is absolute. The project-tab handler toggles an
+          // already active project off, which can leave a same-project note
+          // navigation without an owning project and fall back to Task view.
+          setActiveProjectId(currentProjectId)
+          setActiveViewIds((current) => ({ ...current, [currentProjectId]: NOTES_VIEW_ID }))
+          const pageKey = `boards:${currentProjectId}:${NOTES_VIEW_ID}`
+          persistPageFocusTarget(pageKey, { type: 'card', id: note.id })
+          window.requestAnimationFrame(() => setPageFocusRenderVersion((version) => version + 1))
+        }).catch(() => showImportantNotice(localize('无法打开这篇笔记，请稍后重试', 'Could not open this note. Please try again.')))
+        return
+      }
+      if (!projectsById.has(destination.projectId)) {
+        showImportantNotice(localize('这个项目已不可访问', 'This project is no longer available'))
+        return
+      }
+      setView('boards')
+      setActiveProjectId(destination.projectId)
+      setActiveViewIds((current) => ({ ...current, [destination.projectId as string]: destination.projectViewId ?? null }))
+    } else {
+      setView(destination.view)
+      if (destination.scheduleTab) {
+        setScheduleTab(destination.scheduleTab)
+        if (destination.calendarView) updatePageFilterSettings({ calendarView: destination.calendarView })
+        if (destination.calendarDate) {
+          setCalendarHistoryDate(destination.calendarDate)
+          setCalendarCursorRequest((current) => ({ date: destination.calendarDate as string, requestId: (current?.requestId || 0) + 1 }))
+        }
+      }
+      if (destination.view === 'tags' && destination.selectedTagId !== undefined) setSelectedTagId(destination.selectedTagId)
+      if (destination.view === 'settings' && destination.settingsLocation) setSettingsLocation(destination.settingsLocation)
+    }
+  }, [mergeGlobalCardPage, persistPageFocusTarget, projectFocusEnabled, projectFocusIds, projectsById, setScheduleTab, setSelectedTagId, showImportantNotice, updatePageFilterSettings, visitHistory])
+  useEffect(() => {
+    let requestGeneration = 0
+    const navigate = (event: Event): void => {
+      const target = (event as CustomEvent<ReferenceNavigationTarget>).detail
+      if (!target) return
+      const generation = ++requestGeneration
+      void workspaceRepository.resolveReferenceTarget(target.targetType, target.targetId).then((location) => {
+        if (generation !== requestGeneration) return
+        if (!location) {
+          showImportantNotice(localize('引用目标已不存在', 'The referenced item no longer exists'))
+          return
+        }
+        if (location.blockId && location.noteId) requestBlockReveal(location.noteId, location.blockId)
+        openSearchResult({
+          id: location.cardId, type: 'card', title: location.title, content: location.content,
+          lifecycle: location.lifecycle, projectId: location.projectId, boardId: location.boardId,
+          cardStatus: null, cardKind: location.cardKind, updatedAt: null, navigable: location.navigable
+        })
+      }).catch(() => showImportantNotice(localize('暂时无法打开引用目标', 'The referenced item cannot be opened right now')))
+    }
+    window.addEventListener('cardex:navigate-reference', navigate)
+    return () => { requestGeneration += 1; window.removeEventListener('cardex:navigate-reference', navigate) }
+  }, [openSearchResult, showImportantNotice])
+  const addCalendarCardAt = useCallback((startAt: string, dueAt: string): void => {
+    if (calendarProjectIds.size === 1) ensureProjectBoardShells([...calendarProjectIds][0])
+    setPendingCalendarRange({ startAt, dueAt })
+  }, [calendarProjectIds, ensureProjectBoardShells])
+  const confirmCalendarCard = useCallback((requestedBoardId: string, title: string, content: string): void => {
+    const range = pendingCalendarRange
+    if (!range) return
+    const targetBoardId = stateRef.current?.boards.some((board) => board.id === requestedBoardId) ? requestedBoardId : INBOX_BOARD_ID
+    const cardId = openNewCard(
+      targetBoardId,
+      null,
+      null,
+      'task',
+      range.startAt,
+      { title, titleAutoGenerated: false, content, dueAt: range.dueAt },
+      (card) => window.dispatchEvent(new CustomEvent('cardex:calendar-card-created', { detail: card }))
+    )
+    if (!cardId) return
+    setPendingCalendarRange(null)
+    // ScheduleView owns the narrow post-write lookup for this card. Do not
+    // invalidate the complete visible calendar range here.
+  }, [openNewCard, pendingCalendarRange])
+  const toggleCardCollapse = useCallback((cardId: string): void => {
+    const current = stateRef.current
+    const board = current?.boards.find((candidate) => candidate.cards.some((card) => card.id === cardId))
+    const card = board?.cards.find((candidate) => candidate.id === cardId)
+    const loadedChildCount = board?.cards.reduce((count, candidate) => count + (candidate.parentId === cardId ? 1 : 0), 0) || 0
+    if (card && (card.directChildCount || 0) > 0 && loadedChildCount === 0) {
+      loadCardChildren(cardId, () => setCollapsed((value) => {
+        if (!value.has(cardId)) return value
+        const next = new Set(value); next.delete(cardId); return next
+      }))
+      return
+    }
+    toggleCollapse(cardId)
+  }, [loadCardChildren, toggleCollapse])
+  const addCardFromVirtualBoard = useCallback((board: Board): void => {
+    if (!activeProjectId) return
+    const inboxId = projectInboxBoardId(activeProjectId)
+    let patch: Partial<BoardCard> = {}
+    if (board.id.startsWith(`${STATUS_VIEW_ID}:${activeProjectId}:`)) {
+      const status = board.id.slice(`${STATUS_VIEW_ID}:${activeProjectId}:`.length) as (typeof STATUS_VIEW_STATUSES)[number]
+      if (status === 'waiting') {
+        showImportantNotice(localize('等待状态由开始时间或依赖关系自动产生，不能直接创建。', 'Waiting is derived from start times or dependencies and cannot be created directly.'))
+        return
+      }
+      patch = {
+        status,
+        executionStatus: status === 'abandoned' ? 'paused' : status,
+        statusChangedAt: new Date().toISOString()
+      }
+    } else if (board.id.startsWith(`__tag_view__:${activeProjectId}:`)) {
+      const encodedSelection = board.id.slice(`__tag_view__:${activeProjectId}:`.length)
+      const tagIds = (encodedSelection.startsWith('combo:') ? encodedSelection.slice('combo:'.length).split('|') : [encodedSelection])
+        .map((value) => decodeURIComponent(value))
+        .filter((value) => value !== 'unassigned')
+      patch = { tagIds }
+    } else return
+    const updatedAt = new Date().toISOString()
+    openNewCard(inboxId, null, null, 'task', null, { ...patch, statusChangedAt: patch.status ? updatedAt : undefined }, (card) => {
+      if (!board.id.startsWith(`${STATUS_VIEW_ID}:${activeProjectId}:`)) return
+      setDatabaseStatusCards((current) => [card, ...current.filter((candidate) => candidate.id !== card.id)])
+      const displayStatus = board.id.slice(`${STATUS_VIEW_ID}:${activeProjectId}:`.length) as keyof BoardFilter
+      statusPlacementRef.current.set(card.id, { executionStatus: card.status, displayStatus })
+    })
+  }, [activeProjectId, openNewCard, showImportantNotice])
+
+  const completeInlineBoardEdit = useCallback(() => setInlineEditingBoardId(null), [])
+  const completeInlineCardEdit = useCallback(() => setInlineEditingCardId(null), [])
+  const toggleManagedBoard = useCallback((boardId: string) => setFilterBoardId((current) => current === boardId ? null : boardId), [])
+  const beginBoardDrag = useCallback((boardId: string) => {
+    setDragBoardId(boardId)
+    if (boardId) setDragBoardTargetId(null)
+  }, [])
+  const addCardToBoard = useCallback((boardId: string, parentId?: string | null) => {
+    openNewCard(boardId, parentId, null, isNotesViewActive ? 'note' : 'task')
+  }, [isNotesViewActive, openNewCard])
+  const addDirectoryToBoard = useCallback((boardId: string, parentId?: string | null) => {
+    return openNewCard(boardId, parentId, null, 'task', null, {
+      title: '未命名', titleAutoGenerated: true, cardType: 'directory', isDirectory: true
+    })
+  }, [openNewCard])
+  const batchAddCardsToBoard = useCallback((boardId: string) => {
+    const board = boardsById.get(boardId)
+    if (board) setBatchAddTarget({ boardId, parentId: null, name: localizeGeneratedName(board.title, board.titleAutoGenerated), kind: isNotesViewActive ? 'note' : 'task' })
+  }, [boardsById, isNotesViewActive, state?.boards])
+  const renameBoardInline = useCallback((boardId: string, title: string) => {
+    void updateBoard(boardId, (board) => ({ ...board, title, titleAutoGenerated: false }))
+  }, [updateBoard])
+  const moveBoardToProject = useCallback((boardId: string, projectId: string) => {
+    void updateBoard(boardId, (board) => ({ ...board, projectId }))
+  }, [updateBoard])
+
+  const handleAddBoard = useCallback((): void => {
+    if (activeProjects.length > 0) {
+      addBoard()
+      return
+    }
+    const projectId = addProject('未命名项目', true)
+    if (!projectId) return
+    setPendingBoardProjectId(projectId)
+    setRequestedProjectRenameId(projectId)
+  }, [activeProjects.length, addBoard, addProject])
+
+  const handleProjectRenameComplete = (projectId: string, confirmed: boolean): void => {
+    if (projectId !== pendingBoardProjectId) return
+    if (confirmed) setCompletedProjectRenameId(projectId)
+    else setPendingBoardProjectId(null)
+  }
+
+  useEffect(() => {
+    if (!completedProjectRenameId || completedProjectRenameId !== pendingBoardProjectId) return
+    if (!state?.projects.some((project) => project.id === completedProjectRenameId && !project.deletedAt && !project.archivedAt)) return
+    setCompletedProjectRenameId(null)
+    setPendingBoardProjectId(null)
+    addBoard()
+  }, [completedProjectRenameId, pendingBoardProjectId, state?.projects])
+
+  const submitBatchCards = useCallback((items: BatchCardInput[]): boolean => {
+    if (!batchAddTarget) return false
+    return addCardsBatch(batchAddTarget.boardId, batchAddTarget.parentId, items, batchAddTarget.kind) > 0
+  }, [addCardsBatch, batchAddTarget])
   const rememberCreatedCardFocus = useCallback((cardId: string): void => {
     selectCurrentPageFocusTarget('card', cardId)
   }, [selectCurrentPageFocusTarget])
   const addSiblingToFocusedCard = useCallback((): void => {
-    if (currentPageFocusTarget?.type !== 'card') return
-    const card = allCards.find((candidate) => candidate.id === currentPageFocusTarget.id)
+    const focusTarget = pageFocusTargetsRef.current[currentPageFocusKey]
+    if (focusTarget?.type !== 'card') return
+    const card = cardsById.get(focusTarget.id)
     if (!card || card.status === 'deleted') return
     if (card.repeatInstance) {
       showShortcutNotice(localize('重复子卡片由重复规则自动生成，不允许手动添加同级卡片。', 'Recurring child cards are generated automatically and do not allow manually added siblings.'))
       return
     }
-    rememberCreatedCardFocus(openNewCard(card.boardId, card.parentId, card.id))
-  }, [allCards, currentPageFocusTarget, openNewCard, rememberCreatedCardFocus, showShortcutNotice])
+    rememberCreatedCardFocus(openNewCard(card.boardId, card.parentId, card.id, card.kind))
+  }, [cardsById, currentPageFocusKey, openNewCard, rememberCreatedCardFocus, showShortcutNotice])
   const addChildToFocusedCard = useCallback((): void => {
-    if (currentPageFocusTarget?.type !== 'card') return
-    const card = allCards.find((candidate) => candidate.id === currentPageFocusTarget.id)
+    const focusTarget = pageFocusTargetsRef.current[currentPageFocusKey]
+    if (focusTarget?.type !== 'card') return
+    const card = cardsById.get(focusTarget.id)
     if (!card || card.status === 'deleted') return
     if (card.repeatEnabled || card.repeatInstance) {
       showShortcutNotice(localize('子卡片通过重复规则自动生成，不允许手动添加。', 'Child cards are generated automatically by the recurrence and cannot be added manually.'))
       return
     }
-    rememberCreatedCardFocus(openNewCard(card.boardId, card.id))
-  }, [allCards, currentPageFocusTarget, openNewCard, rememberCreatedCardFocus, showShortcutNotice])
+    rememberCreatedCardFocus(openNewCard(card.boardId, card.id, null, card.kind))
+  }, [cardsById, currentPageFocusKey, openNewCard, rememberCreatedCardFocus, showShortcutNotice])
+  const editFocusedCardContent = useCallback((): void => {
+    const focusTarget = pageFocusTargetsRef.current[currentPageFocusKey]
+    if (focusTarget?.type !== 'card') return
+    const card = cardsById.get(focusTarget.id)
+    if (!card || card.status === 'deleted') return
+    if (card.kind === 'note' && !isNotesViewActive) {
+      setEditingCard({ ...card })
+      setEditingCardAnchor(null)
+      return
+    }
+    setInlineEditingCardField('content')
+    setInlineEditingCardId(card.id)
+  }, [cardsById, currentPageFocusKey, isNotesViewActive])
+  const deleteFocusedCard = useCallback((): boolean => {
+    const focusTarget = pageFocusTargetsRef.current[currentPageFocusKey]
+    if (focusTarget?.type !== 'card') return false
+    const card = cardsById.get(focusTarget.id)
+    if (!card || card.status === 'deleted') return false
+    void (async () => {
+      let childCount = Math.max(0, card.directChildCount || 0)
+      try {
+        childCount = (await workspaceRepository.loadCardHierarchySummary(card.id)).descendantCount
+      } catch (error) {
+        console.error('读取删除卡片影响失败', error)
+      }
+      const title = localizeGeneratedName(card.title || '无标题', card.titleAutoGenerated || !card.title)
+      const confirmed = await showAppConfirm({
+        title: localize('确认删除卡片', 'Confirm card deletion'),
+        message: childCount > 0
+          ? formatLocalized('“{title}”将移到已删除，其 {count} 张子卡片会随之隐藏；恢复父卡片后，子卡片仍保持删除前的状态。', '“{title}” will be moved to Deleted, and its {count} child card(s) will be hidden. Restoring the parent preserves their previous states.', { title, count: childCount })
+          : formatLocalized('“{title}”将移到已删除，可在设置中恢复。', '“{title}” will be moved to Deleted and can be restored in Settings.', { title }),
+        confirmLabel: localize('删除', 'Delete'),
+        danger: true
+      })
+      if (!confirmed) return
+      if (await updateCard(card.id, { status: 'deleted' })) clearCurrentPageFocusTarget()
+    })()
+    return true
+  }, [cardsById, clearCurrentPageFocusTarget, currentPageFocusKey, updateCard])
+  const assignmentDestinationValue = useMemo(() => ({
+    memory: state?.assignmentDestinations || { projects: {} },
+    remember: (scopeProjectId: string | null, projectId: string, boardId: string): void => {
+      const previous = state?.assignmentDestinations || { projects: {} }
+      const assignmentDestinations = scopeProjectId === null
+        ? { ...previous, systemInbox: { projectId, boardId } }
+        : { ...previous, projects: { ...previous.projects, [scopeProjectId]: boardId } }
+      setState((current) => current ? { ...current, assignmentDestinations } : current)
+      void workspaceRepository.patchAppSetting('assignment_destinations', scopeProjectId === null
+        ? { systemInbox: { projectId, boardId } }
+        : { projects: { [scopeProjectId]: boardId } })
+        .catch((error) => console.error('保存分配位置失败', error))
+    }
+  }), [state?.assignmentDestinations])
+  useEffect(() => {
+    visiblePageCardElementsRef.current = null
+    const pageRoot = document.querySelector<HTMLElement>('main.page-workspace')
+    if (!pageRoot) return
+    const ObserverConstructor = window['Mutation' + 'Observer']
+    const observer = new ObserverConstructor(() => { visiblePageCardElementsRef.current = null })
+    observer.observe(pageRoot, { childList: true, subtree: true })
+    return () => observer.disconnect()
+  }, [currentPageFocusKey])
+  const visiblePageCardElements = useCallback((pageRoot: HTMLElement): HTMLElement[] => {
+    const cached = visiblePageCardElementsRef.current
+    if (cached?.every((element) => element.isConnected)) return cached
+    const elements = Array.from(pageRoot.querySelectorAll<HTMLElement>('[data-page-focus-type="card"][data-page-focus-id]'))
+      .filter((element) => element.getClientRects().length > 0)
+    visiblePageCardElementsRef.current = elements
+    return elements
+  }, [])
   const moveCardSelection = useCallback((direction: 'up' | 'down' | 'left' | 'right'): boolean => {
-    if (currentPageFocusTarget?.type !== 'card') return false
+    const focusTarget = pageFocusTargetsRef.current[currentPageFocusKey]
+    if (focusTarget?.type !== 'card') return false
     const pageRoot = document.querySelector<HTMLElement>('main.page-workspace')
     if (!pageRoot) return false
-    const visibleCardElements = Array.from(pageRoot.querySelectorAll<HTMLElement>('[data-page-focus-type="card"][data-page-focus-id]'))
-      .filter((element) => element.getClientRects().length > 0)
+    const visibleCardElements = visiblePageCardElements(pageRoot)
     const currentElement = visibleCardElements.find((element) => element.classList.contains('current-page-focus')
-      && element.dataset.pageFocusId === currentPageFocusTarget.id)
-      || visibleCardElements.find((element) => element.dataset.pageFocusId === currentPageFocusTarget.id)
+      && element.dataset.pageFocusId === focusTarget.id)
+      || visibleCardElements.find((element) => element.dataset.pageFocusId === focusTarget.id)
     if (!currentElement) return false
 
     if (direction === 'up' || direction === 'down') {
@@ -550,7 +2223,7 @@ function App(): React.JSX.Element {
       return true
     }
 
-    const card = allCards.find((candidate) => candidate.id === currentPageFocusTarget.id)
+    const card = cardsById.get(focusTarget.id)
     if (!card) return false
     if (direction === 'left') {
       if (card.parentId) {
@@ -567,7 +2240,7 @@ function App(): React.JSX.Element {
       return true
     }
 
-    const childIds = new Set(allCards.filter((candidate) => candidate.parentId === card.id && candidate.status !== 'deleted').map((candidate) => candidate.id))
+    const childIds = new Set((childrenByParentId.get(card.id) || []).filter((candidate) => candidate.status !== 'deleted').map((candidate) => candidate.id))
     if (childIds.size === 0) {
       showShortcutNotice(localize('已经到最后一级。', 'Already at the last level.'))
       return true
@@ -581,31 +2254,111 @@ function App(): React.JSX.Element {
     selectCurrentPageFocusTarget('card', visibleChild.dataset.pageFocusId)
     visibleChild.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     return true
-  }, [allCards, currentPageFocusTarget, selectCurrentPageFocusTarget, showShortcutNotice])
+  }, [cardsById, childrenByParentId, currentPageFocusKey, selectCurrentPageFocusTarget, showShortcutNotice, visiblePageCardElements])
   useKeyboardShortcuts({
     shortcuts, view, activeProjects, activeProjectId, setSearchOpen, setView, setScheduleTab,
     setActiveProjectId, setState, undo: undoLastOperation, redo: redoLastOperation,
     onNewSiblingCard: addSiblingToFocusedCard, onNewChildCard: addChildToFocusedCard,
+    onEditCardContent: editFocusedCardContent,
+    onDeleteSelectedCard: deleteFocusedCard,
     onMoveCardSelection: moveCardSelection
   })
 
-  if (!state) return <div className="loading-screen">{localize("正在打开 Vistask…", "Opening Vistask…")}</div>
+  useEffect(() => {
+    const root = document.documentElement
+    const themeId = state?.themeSettings.activeThemeId
+    const savedTheme = state?.themeSettings.themes.find((theme) => theme.id === themeId)
+    const palette = themeId === APPLE_GLASS_THEME_ID
+      ? APPLE_GLASS_THEME_PALETTE
+      : themeId === 'custom' ? state?.themeSettings.customDraft
+        : savedTheme || DEFAULT_THEME_PALETTE
+    root.classList.toggle('theme-apple-glass-root', themeId === APPLE_GLASS_THEME_ID)
+    if (palette) {
+      const controls = createControlPalette(palette.color)
+      root.style.setProperty('--theme-color', palette.color)
+      // Keep the long-standing primary contract pointed at the corrected
+      // interactive accent so legacy hover/active rules cannot cross palettes.
+      root.style.setProperty('--primary', controls.accent)
+      root.style.setProperty('--primary-hover', controls.hover)
+      root.style.setProperty('--primary-soft', controls.soft)
+      root.style.setProperty('--control-primary', controls.accent)
+      root.style.setProperty('--control-primary-hover', controls.hover)
+      root.style.setProperty('--control-soft', controls.soft)
+      root.style.setProperty('--control-soft-hover', controls.softHover)
+      root.style.setProperty('--control-quiet', controls.quiet)
+      root.style.setProperty('--control-border', controls.border)
+      root.style.setProperty('--control-focus-ring', `color-mix(in srgb, ${controls.accent} 17%, transparent)`)
+      root.style.setProperty('--surface-radius', `${palette.cornerRadius}px`)
+    }
+    return () => {
+      root.classList.remove('theme-apple-glass-root')
+      root.style.removeProperty('--theme-color')
+      root.style.removeProperty('--primary')
+      root.style.removeProperty('--primary-hover')
+      root.style.removeProperty('--primary-soft')
+      root.style.removeProperty('--control-primary')
+      root.style.removeProperty('--control-primary-hover')
+      root.style.removeProperty('--control-soft')
+      root.style.removeProperty('--control-soft-hover')
+      root.style.removeProperty('--control-quiet')
+      root.style.removeProperty('--control-border')
+      root.style.removeProperty('--control-focus-ring')
+      root.style.removeProperty('--surface-radius')
+    }
+  }, [state?.themeSettings.activeThemeId, state?.themeSettings.customDraft, state?.themeSettings.themes])
+  // Must stay above the `if (!state) return` early exit below: defining this Hook
+  // after a conditional return changes the hook order between renders and crashes React.
+  const statusFeedbackValue = useMemo(() => ({
+    cardIds: new Set(Object.keys(statusFeedback)),
+    previousStatuses: new Map(Object.entries(statusFeedback))
+  }), [statusFeedback])
+
+  if (!state) return (
+    <div className="loading-screen" style={{ flexDirection: 'column', gap: 16, color: '#253c38', background: '#f3f3f2' }}>
+      <div style={{ fontSize: 18, fontWeight: 600 }}>{localize("正在打开 Vistask…", "Opening Vistask…")}</div>
+      <button
+        type="button"
+        style={{ padding: '6px 14px', border: '1px solid #168f83', background: '#168f83', color: '#fff', borderRadius: 6, cursor: 'pointer' }}
+        onClick={() => { window.location.href = window.location.href }}
+      >
+        {localize("重新加载", "Reload")}
+      </button>
+      <div style={{ fontSize: 11, color: '#858783' }}>
+        {localize('诊断版本号：', 'Diagnostic generation: ')}{loadGenerationRef.current}
+      </div>
+    </div>
+  )
   activateLanguage(state.displaySettings.language)
+  const appleGlassTheme = state.themeSettings.activeThemeId === APPLE_GLASS_THEME_ID
   const activeSavedTheme = state.themeSettings.themes.find((t) => t.id === state.themeSettings.activeThemeId)
-  const surfacePalette = state.themeSettings.activeThemeId === 'custom' ? state.themeSettings.customDraft : activeSavedTheme || DEFAULT_THEME_PALETTE
+  const surfacePalette = appleGlassTheme ? APPLE_GLASS_THEME_PALETTE
+    : state.themeSettings.activeThemeId === 'custom' ? state.themeSettings.customDraft : activeSavedTheme || DEFAULT_THEME_PALETTE
   const surfaceBrightness: AppLayoutSurfaceBrightness = { project: surfacePalette.projectBrightness, board: surfacePalette.boardBrightness, card: surfacePalette.cardBrightness }
   const surfaceThemeColor = surfacePalette.color
   const focusTargetType = state.focus?.targetType || 'card'
-  const focusCard = focusTargetType === 'card' ? allCards.find((c) => c.id === state.focus?.cardId) || null : null
+  // The workspace index is deliberately scoped to the current project for
+  // performance. A running focus session is global, so resolving its target
+  // through `allCards` made the banner disappear as soon as another project
+  // became active. Resident project pages remain bounded; looking up this one
+  // target across them keeps the global timer independent of page scope.
+  const focusCard = focusTargetType === 'card'
+    ? state.boards.find((board) => board.cards.some((card) => card.id === state.focus?.cardId))
+      ?.cards.find((card) => card.id === state.focus?.cardId) || null
+    : null
   const focusBoard = focusTargetType === 'board' ? state.boards.find((board) => board.id === state.focus?.cardId) || null : null
   const focusProject = state.focus?.targetType === 'project' ? state.projects.find((project) => project.id === state.focus?.cardId) || null : null
   const focusTargetTitle = focusProject
     ? localizeGeneratedName(focusProject.title, focusProject.titleAutoGenerated)
     : focusBoard ? localizeGeneratedName(focusBoard.title || '未命名看板', focusBoard.titleAutoGenerated)
       : focusCard ? localizeGeneratedName(focusCard.title || '无标题', focusCard.titleAutoGenerated || !focusCard.title) : null
-  const focusRemaining = state.focus ? (state.focus.running ? state.focus.endsAt - now : state.focus.remainingMs) : 0
-  const fixedBoardWidthPixels = state.displaySettings.boardWidth === 'auto' ? null : ({ narrow: 220, medium: 276, wide: 340 } as const)[state.displaySettings.boardWidth]
+  const fixedBoardWidthPixels = state.displaySettings.boardWidth === 'auto' ? null : ({ narrow: 220, medium: 276, wide: 340, 'extra-wide': 420 } as const)[state.displaySettings.boardWidth]
   const fixedBoardColumns = state.displaySettings.boardColumns === 'auto' ? null : state.displaySettings.boardColumns
+  const boardLayoutTestingEnabled = import.meta.env.DEV
+  const activeBoardLayoutTuning = boardLayoutTestingEnabled
+    ? boardLayoutTunerOpen
+      ? boardLayoutTuning
+      : state.displaySettings.customBoardLayoutEnabled ? state.displaySettings.customBoardLayout : null
+    : null
 
   const handleEditorChange = async (nextCard: BoardCard): Promise<void> => {
     if (nextCard.availableAt && nextCard.dueAt && new Date(nextCard.dueAt).getTime() < new Date(nextCard.availableAt).getTime()) {
@@ -621,27 +2374,87 @@ function App(): React.JSX.Element {
         else void updateCard(cardId, { availableAt: forcedAt })
       }
     }
-    if (await updateCard(nextCard.id, nextCard)) setEditingCard(nextCard)
+    const sourceCard = editingCard
+    if (!sourceCard) return
+    const patch = Object.fromEntries((Object.keys(nextCard) as Array<keyof BoardCard>)
+      .filter((key) => {
+        const before = sourceCard[key]
+        const after = nextCard[key]
+        if (Array.isArray(before) || Array.isArray(after)) {
+          return JSON.stringify(before ?? null) !== JSON.stringify(after ?? null)
+        }
+        return before !== after
+      })
+      .map((key) => [key, nextCard[key]])) as Partial<BoardCard>
+    if (!Object.keys(patch).length) return
+    if (await updateCard(nextCard.id, patch, sourceCard)) {
+      if (sourceCard.repeatEnabled && !nextCard.repeatEnabled) {
+        setState((current) => current ? { ...current, boards: current.boards.map((board) => ({
+          ...board,
+          cards: board.cards.map((child) => child.parentId === sourceCard.id
+            && (child.repeatInstance || child.generatedByRuleId === sourceCard.id) ? {
+              ...child, repeatInstance: false, generatedByRuleId: null, triggerAt: null,
+              repeatCycleInterval: null, repeatCycleUnit: null
+            } : child)
+        })) } : current)
+      }
+      setEditingCard(nextCard)
+    }
   }
   const handleEditorEditField = (field: 'title' | 'content'): void => {
+    if (editingCard?.kind === 'note' && !isNotesViewActive) {
+      setEditingCardAnchor(null)
+      return
+    }
     const cardId = editingCard!.id
     closeCardEditor(); setInlineEditingCardField(field); setInlineEditingCardId(cardId)
   }
   const handleBoardFilterChange = (boardId: string, filter: BoardFilter): void => {
-    updateFilterState((current) => ({
+    const board = state.boards.find((candidate) => candidate.id === boardId)
+    if (!board) return
+    const nextBoard = { ...board, filter }
+    setState((current) => current ? {
       ...current,
-      boards: current.boards.map((board) => board.id === boardId ? { ...board, filter } : board)
-    }))
+      boards: current.boards.map((candidate) => candidate.id === boardId ? nextBoard : candidate),
+      deferredBoardIds: [...new Set([...(current.deferredBoardIds || []), boardId])],
+      boardPageCursors: Object.fromEntries(Object.entries(current.boardPageCursors || {}).filter(([id]) => id !== boardId)),
+      incrementalPersistenceVersion: (current.incrementalPersistenceVersion || 0) + 1
+    } : current)
+    boardPageQueryKeysRef.current.delete(boardId)
+    void workspaceRepository.patchBoard(boardId, { filter }).catch((error) => console.error('保存看板筛选失败', error))
   }
   const handleTagViewChange = (projectId: string, settings: ProjectTagViewSettings): void => {
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current)
-      saveTimerRef.current = null
+    const currentSettings = state.tagViewSettings[projectId]
+    const onlySelectionChanged = Boolean(currentSettings
+      && currentSettings.views === settings.views
+      && currentSettings.projectInboxVisible === settings.projectInboxVisible
+      && currentSettings.taskViewPinned === settings.taskViewPinned
+      && currentSettings.statusViewPinned === settings.statusViewPinned
+      && currentSettings.notesViewPinned === settings.notesViewPinned
+      && currentSettings.notesShowArchived === settings.notesShowArchived
+      && currentSettings.notesHideEmptyContainers === settings.notesHideEmptyContainers
+      && currentSettings.statusViewBoardOrder === settings.statusViewBoardOrder
+      && currentSettings.statusViewBoardHeights === settings.statusViewBoardHeights
+      && currentSettings.statusViewWaitingMergeRepeats === settings.statusViewWaitingMergeRepeats)
+    if (onlySelectionChanged) {
+      setActiveViewIds((current) => current[projectId] === settings.activeViewId
+        ? current
+        : { ...current, [projectId]: settings.activeViewId })
+      void workspaceRepository.patchViewSettings({
+        [projectId]: { ...currentSettings, activeViewId: settings.activeViewId }
+      }).catch((e) => console.error('保存项目视图配置失败', e))
+      return
     }
     setState((c) => {
       if (!c) return c
       const next = { ...c, tagViewSettings: { ...c.tagViewSettings, [projectId]: settings } }
-      void window.api.saveBoards(next).catch((e) => console.error('保存项目视图配置失败', e))
+      void workspaceRepository.patchViewSettings({ [projectId]: settings }).catch((e) => console.error('保存项目视图配置失败', e))
+      return next
+    })
+    setActiveViewIds((current) => {
+      if (!Object.prototype.hasOwnProperty.call(current, projectId)) return current
+      const next = { ...current }
+      delete next[projectId]
       return next
     })
   }
@@ -695,8 +2508,8 @@ function App(): React.JSX.Element {
           }
         }
       }
-      void window.api.saveBoards(next).catch((error) => console.error('保存标签视图看板顺序失败', error))
-      return next
+      void workspaceRepository.patchViewSettings({ [activeProjectId]: next.tagViewSettings[activeProjectId] }).catch((error) => console.error('保存标签视图看板顺序失败', error))
+      return { ...next, incrementalPersistenceVersion: (current.incrementalPersistenceVersion || 0) + 1 }
     })
   }
   const handleTagViewBoardDragEnter = (targetId: string): void => {
@@ -733,8 +2546,8 @@ function App(): React.JSX.Element {
           [activeProjectId]: { ...settings, statusViewBoardOrder }
         }
       }
-      void window.api.saveBoards(next).catch((error) => console.error('保存状态视图看板顺序失败', error))
-      return next
+      void workspaceRepository.patchViewSettings({ [activeProjectId]: next.tagViewSettings[activeProjectId] }).catch((error) => console.error('保存状态视图看板顺序失败', error))
+      return { ...next, incrementalPersistenceVersion: (current.incrementalPersistenceVersion || 0) + 1 }
     })
   }
   const handleStatusViewBoardDragEnter = (targetId: string): void => {
@@ -755,11 +2568,15 @@ function App(): React.JSX.Element {
     const rawTargetStatus = targetBoardId.slice(prefix.length)
     if (!STATUS_VIEW_STATUSES.some((status) => status === rawTargetStatus)) return
     const targetStatus = rawTargetStatus as (typeof STATUS_VIEW_STATUSES)[number]
-    const card = state.boards.flatMap((board) => board.cards).find((candidate) => candidate.id === cardId)
+    const card = cardsById.get(cardId)
     if (!card || card.status === 'deleted' || cardFilterStatus(state, card, now) === targetStatus) return
 
     if (targetStatus === 'waiting') {
-      const blockers = cardStartBlockers(state, cardId, now)
+      const exact = await workspaceRepository.loadCardExecutionContext(cardId)
+      const exactState = exact
+        ? { ...state, boards: [...state.boards.filter((board) => board.id !== exact.board.id), exact.board] }
+        : state
+      const blockers = exact ? cardStartBlockersFromExecutionContext(exactState, exact, cardId, now) : []
       if (!blockers.length) {
         await showAppAlert({
           title: localize('无法直接设为等待中', 'Cannot set Waiting directly'),
@@ -794,9 +2611,9 @@ function App(): React.JSX.Element {
     setNow(Date.now())
   }
   const handleProjectDelete = async (project: Project): Promise<void> => {
-    const impact = projectDeletionImpact(state, project.id)
+    const impact = await workspaceRepository.loadPermanentDeletionImpact('project', project.id)
     const confirmed = await showAppConfirm({
-      title: localize('删除项目？', 'Delete project?'),
+      title: localize('确认删除项目', 'Confirm project deletion'),
       message: formatLocalized('“{name}”将移到已删除，项目下的数据会保留，可随时恢复。\n\n{boards}\n{cards}', '“{name}” will be moved to Deleted. Its data will be kept and can be restored.\n\n{boards}\n{cards}', {
         name: localizeGeneratedName(project.title, project.titleAutoGenerated), boards: boardListDescription(impact), cards: cardCountDescription(impact)
       }),
@@ -807,7 +2624,10 @@ function App(): React.JSX.Element {
     if (confirmed) setProjectDeleted(project.id, true)
   }
   return (
+    <CardStatusFeedbackProvider value={statusFeedbackValue}>
     <LanguageProvider language={state.displaySettings.language}>
+      <AssignmentDestinationProvider value={assignmentDestinationValue}>
+      <ShortcutSettingsProvider value={shortcuts}>
       <ScheduleSettingsProvider value={state.scheduleSettings}>
       <AppLayout
         view={view}
@@ -815,7 +2635,11 @@ function App(): React.JSX.Element {
         surfaceThemeColor={surfaceThemeColor}
         surfaceBrightness={surfaceBrightness}
         surfacePalette={surfacePalette}
+        appleGlassTheme={appleGlassTheme}
+        defaultTheme={state.themeSettings.activeThemeId === 'default'}
+        boardLayoutTuning={activeBoardLayoutTuning}
         activeProjects={activeProjects}
+        focusProjects={allActiveProjects}
         activeProjectId={activeProjectId}
         requestedProjectRenameId={requestedProjectRenameId}
         selectedProject={selectedProject}
@@ -824,18 +2648,31 @@ function App(): React.JSX.Element {
         projectPomodoroCount={selectedProjectFocusStats.pomodoros}
         visibleBoards={visibleBoards}
         activeTags={activeTags}
-        tagViewSettings={activeProjectId ? state.tagViewSettings[activeProjectId] : undefined}
+        tagViewSettings={activeProjectTagViews}
         focus={state.focus}
         focusTargetTitle={focusTargetTitle}
-        focusRemainingMs={focusRemaining}
         inAppFocusBannerEnabled={state.displaySettings.inAppFocusBannerEnabled}
+        shortcuts={shortcuts}
+        searchShortcut={shortcuts.search}
+        visitHistoryShortcut={shortcuts.visitHistory}
         onViewChange={setView}
+        visitHistory={visitHistory}
+        onVisitHistoryEntry={openVisitHistoryEntry}
+        projectFocusEnabled={projectFocusEnabled}
+        projectFocusIds={projectFocusIds}
+        onProjectFocusChange={applyProjectFocus}
         onSelectActiveProject={selectActiveProject}
-        onAddProject={() => addProject('未命名项目', true)}
+        onAddProject={() => {
+          const projectId = addProject('未命名项目', true)
+          if (projectId && projectFocusEnabled) updatePageFilterSettings({ projectFocusIds: [...new Set([...projectFocusIds, projectId])].sort() })
+          return projectId
+        }}
         onRenameProject={renameProject}
+        onProjectRenameComplete={handleProjectRenameComplete}
         onReorderProjects={reorderProjects}
         onRenameRequestHandled={() => setRequestedProjectRenameId(null)}
         onTagViewChange={handleTagViewChange}
+        onViewPinValidationFailure={() => showImportantNotice(localize('至少需要保留一个常驻视图', 'Keep at least one pinned view'))}
         onRenameRequest={setRequestedProjectRenameId}
         onArchiveProject={archiveProject}
         onDeleteProject={(projectId) => {
@@ -848,42 +2685,113 @@ function App(): React.JSX.Element {
             : state.focus.targetType === 'board' ? () => startBoardFocus(state.focus!.cardId)
               : focusCard ? () => startFocus(focusCard.id) : () => { /* noop */ }) : () => { /* noop */ }}
         onStopFocus={stopFocus}
+        onLocateFocusCard={focusCard ? () => locateCardInProject(focusCard.id) : undefined}
         onOpenSearch={() => setSearchOpen(true)}
         onFocusTargetPointerDown={handlePageFocusPointerDown}
       >
-        {view === 'boards' && (
-          <BoardsView
-            visibleBoards={visibleBoards} activeProjects={activeProjects} activeTags={activeTags} state={state} startBlockersById={startBlockersById}
-            collapsed={collapsed} dragCardId={dragCardId} dragCardTargetId={dragCardTargetId} dragCardTargetBoardId={dragCardTargetBoardId}
+        <Suspense fallback={<div className="loading-screen" role="status">{localize('正在加载页面…', 'Loading page…')}</div>}>
+        {view === 'boards' && (isNotesViewActive
+          ? <NotesView boards={visibleBoards}
+            projects={activeProjects}
+            hasMoreCardsByBoardId={boardsWithMoreCardPages}
+            onLoadMoreCards={loadMoreCardsForBoard}
+            onLoadMoreChildren={loadCardChildren}
+            selectedNoteId={currentPageFocusTarget?.type === 'card' ? currentPageFocusTarget.id : null}
+            onSelectNote={(noteId) => noteId ? selectCurrentPageFocusTarget('card', noteId) : clearCurrentPageFocusTarget()}
+            autoEditBoardId={inlineEditingBoardId}
+            autoEditCardId={inlineEditingCardId}
+            onAddBoard={handleAddBoard}
+            hideEmptyContainers={activeProjectTagViews?.notesHideEmptyContainers === true}
+            onToggleHideEmptyContainers={() => {
+              if (!activeProjectId || !activeProjectTagViews) return
+              handleTagViewChange(activeProjectId, {
+                ...activeProjectTagViews,
+                notesHideEmptyContainers: activeProjectTagViews.notesHideEmptyContainers !== true
+              })
+            }}
+            onRenameBoard={(boardId, title) => void updateBoard(boardId, (board) => ({ ...board, title, titleAutoGenerated: false }))}
+            onAutoEditBoardComplete={() => setInlineEditingBoardId(null)}
+            onAutoEditCardComplete={() => setInlineEditingCardId(null)}
+            openBoardMenuId={filterBoardId}
+            onToggleBoardMenu={(boardId) => setFilterBoardId((current) => current === boardId ? null : boardId)}
+            onBatchAddNotes={(boardId) => {
+              const board = state.boards.find((candidate) => candidate.id === boardId)
+              if (board) setBatchAddTarget({ boardId, parentId: null, name: localizeGeneratedName(board.title, board.titleAutoGenerated), kind: 'note' })
+            }}
+            onRequestRenameBoard={(boardId) => { setFilterBoardId(null); setInlineEditingBoardId(boardId) }}
+            onSetBoardStatus={setBoardStatus}
+            onSetBoardExecutionMode={setBoardExecutionMode}
+            onSetBoardProject={(boardId, projectId) => void updateBoard(boardId, (board) => ({ ...board, projectId }))}
+            onAddNote={(boardId, parentId) => {
+              const noteId = openNewCard(boardId, parentId || null, null, 'note')
+              if (noteId) selectCurrentPageFocusTarget('card', noteId)
+              return noteId
+            }}
+            onAddDirectory={(boardId, parentId) => {
+              const directoryId = addDirectoryToBoard(boardId, parentId || null)
+              if (directoryId) selectCurrentPageFocusTarget('card', directoryId)
+              return directoryId
+            }}
+            onUpdateNote={updateCard}
+            onConvertSelection={(text, sourceBoardId) => {
+              setSelectionTaskTarget({ text, sourceBoardId })
+              const rememberedProjectId = state.noteTaskDestination?.projectId
+              if (rememberedProjectId && activeProjectIds.has(rememberedProjectId)) ensureProjectBoardShells(rememberedProjectId)
+            }}
+            onCreateBoundTask={(title, content, sourceBoardId, parentId, noteId, blockId) => {
+              let createdCard: BoardCard | null = null
+              openNewCard(sourceBoardId, parentId, null, 'task', null, {
+                title, titleAutoGenerated: false, content, sourceNoteId: noteId, sourceNoteBlockId: blockId
+              }, (card) => { createdCard = card })
+              return createdCard
+            }}
+            onMoveBoundTask={(taskId, boardId, parentId) => { void moveCard(taskId, boardId, null, parentId) }}
+            onOpenVersionHistory={setVersionHistoryNoteId}
+            onManageNote={openCardEditor}
+            onMoveNote={(noteId, targetBoardId, beforeId, parentId) => moveNote(noteId, targetBoardId, beforeId, parentId)}
+            onReorderBoard={reorderBoards}
+          />
+          : <BoardsView
+            visibleBoards={visibleBoards} activeProjects={activeProjects} activeTags={activeTags} state={state}
+            workspaceCardsById={cardsById} workspaceBoardsById={boardsById} workspaceProjectsById={projectsById} startBlockersById={startBlockersById}
+            ensureBoardId={locationReveal?.boardId || null}
+            ensureCardId={locatedSearchResult?.type === 'card' ? locatedSearchResult.id : null}
+            collapsed={visibleCollapsed} dragCardId={dragCardId} dragCardTargetId={dragCardTargetId} dragCardTargetBoardId={dragCardTargetBoardId}
             dragBoardId={dragBoardId} dragBoardTargetId={dragBoardTargetId} inlineEditingBoardId={inlineEditingBoardId}
             inlineEditingCardId={inlineEditingCardId} inlineEditingCardField={inlineEditingCardField}
-            childDisplaySelections={childDisplaySelections}
-            filterBoardId={filterBoardId} isTagViewActive={isTagViewActive} isStatusViewActive={isStatusViewActive} hasMoreBoardsRight={hasMoreBoardsRight}
+            childDisplaySelections={visibleChildDisplaySelections}
+            filterBoardId={filterBoardId} isTagViewActive={isTagViewActive} isStatusViewActive={isStatusViewActive} isNotesViewActive={isNotesViewActive} hasMoreBoardsRight={hasMoreBoardsRight}
             hasMoreBoardsBelow={hasMoreBoardsBelow} fixedBoardWidthPixels={fixedBoardWidthPixels}
-            fixedBoardColumns={fixedBoardColumns} boardsViewportRef={boardsViewportRef}
+            fixedBoardColumns={fixedBoardColumns} tunedBoardWidthPixels={activeBoardLayoutTuning?.boardWidth ?? null}
+            tunedBoardGapPixels={activeBoardLayoutTuning?.boardGap ?? null} boardsViewportRef={boardsViewportRef}
             dragBoardIdRef={dragBoardIdRef} dragBoardTargetIdRef={dragBoardTargetIdRef}
-            onAutoEditTitleComplete={() => setInlineEditingBoardId(null)} onAutoEditCardComplete={() => setInlineEditingCardId(null)}
+            onAutoEditTitleComplete={completeInlineBoardEdit} onAutoEditCardComplete={completeInlineCardEdit}
             onBoardFilterChange={handleBoardFilterChange} onSetChildDisplay={setChildDisplaySelection}
-            tagViewMergeRepeats={Boolean(activeTagViewConfig?.mergeRepeats)}
             statusViewWaitingMergeRepeats={activeProjectTagViews?.statusViewWaitingMergeRepeats !== false}
             onStatusViewWaitingMergeRepeatsChange={handleStatusViewWaitingMergeRepeatsChange}
-            onManageBoard={(boardId) => setFilterBoardId((c) => c === boardId ? null : boardId)}
-            onBoardDragStart={(boardId) => { setDragBoardId(boardId); if (boardId) setDragBoardTargetId(null) }}
-            onAddCard={openNewCard} onEditCard={openCardEditor} onUpdateCard={updateCard} onCycleStatus={cycleCardStatus}
-            onLocateCard={isTagViewActive || isStatusViewActive ? locateCardInProject : undefined}
-            onRenameBoard={(boardId, title) => void updateBoard(boardId, (board) => ({ ...board, title, titleAutoGenerated: false }))}
+            onManageBoard={toggleManagedBoard}
+            onBoardDragStart={beginBoardDrag}
+            onAddCard={addCardToBoard} onAddDirectory={addDirectoryToBoard}
+            onBatchAddCards={batchAddCardsToBoard} onAddVirtualCard={isStatusViewActive || isTagViewActive ? addCardFromVirtualBoard : undefined}
+            onEditCard={openCardEditor} onUpdateCard={updateCard} onCycleStatus={cycleCardStatus}
+            onRenameBoard={renameBoardInline}
             onSetBoardStatus={setBoardStatus} onSetBoardExecutionMode={setBoardExecutionMode}
-            onSetBoardProject={(boardId, projectId) => void updateBoard(boardId, (board) => ({ ...board, projectId }))}
+            onSetBoardProject={moveBoardToProject}
             onSetBoardHeight={isTagViewActive ? handleTagViewBoardHeight : isStatusViewActive ? handleStatusViewBoardHeight : setBoardHeight}
             onBoardDragEnter={isTagViewActive ? handleTagViewBoardDragEnter : isStatusViewActive ? handleStatusViewBoardDragEnter : previewBoardOrder}
             onBoardDrop={isTagViewActive ? handleTagViewBoardDrop : isStatusViewActive ? handleStatusViewBoardDrop : dropBoard}
-            onBoardDragEnd={finishBoardDrag} onToggleCollapse={toggleCollapse} onStartCardDrag={startCardDrag}
+            onBoardDragEnd={finishBoardDrag} onToggleCollapse={toggleCardCollapse} onStartCardDrag={startCardDrag}
+            onLoadMoreChildren={loadCardChildren}
             onPreviewCardPosition={previewCardPosition}
             onDropCard={isStatusViewActive ? handleStatusViewCardDrop : moveCard}
             onTagViewDropCard={moveCardInTagView}
-            onStartFocus={startFocus} onStartBoardFocus={startBoardFocus} onAddBoard={addBoard}
-          />
-        )}
+            onStartFocus={startFocus} onStartBoardFocus={startBoardFocus} onAddBoard={handleAddBoard}
+            hasMoreCardsByBoardId={boardsWithMoreCardPages} onLoadMoreCards={loadMoreCardsForBoard}
+            statusPageResetKey={isStatusViewActive
+              ? databaseStatusCursor ? `${databaseStatusCursor.time}:${databaseStatusCursor.id}` : 'complete'
+              : undefined}
+            cardCountsByBoardId={visibleCardCountsByBoardId}
+          />)}
         {view === 'inbox' && (
           <InboxView
             state={state} displayedInboxBoard={displayedInboxBoard} inboxVisibleCount={inboxVisibleCount}
@@ -896,30 +2804,34 @@ function App(): React.JSX.Element {
             onAutoEditCardComplete={() => setInlineEditingCardId(null)}
             onSetChildDisplay={setChildDisplaySelection} onAssignCard={(card, targetBoardId) => moveCard(card.id, targetBoardId)}
             onAddCard={openNewCard} onEditCard={openCardEditor} onUpdateCard={updateCard} onCycleStatus={cycleCardStatus}
-            onToggleCollapse={toggleCollapse} onStartCardDrag={startCardDrag} onPreviewCardPosition={previewCardPosition}
+            onToggleCollapse={toggleCardCollapse} onStartCardDrag={startCardDrag} onPreviewCardPosition={previewCardPosition}
             onDropCard={moveCard} onStartFocus={startFocus} addInboxCard={addInboxCard}
+            hasMoreCards={boardsWithMoreCardPages.has(INBOX_BOARD_ID)} onLoadMoreCards={loadNextBoardCardPage}
           />
         )}
         {view === 'flagged' && (
           <ImportantView
-            state={state} displayedFlaggedCards={visibleFlaggedCards} importantBoard={importantBoard}
-            allCards={allCards} startBlockersById={startBlockersById} activeProjects={activeProjects} activeTags={activeTags}
+            state={state} now={now} activeProjects={activeProjects} activeTags={activeTags}
             collapsed={collapsed} dragCardId={dragCardId} dragCardTargetId={dragCardTargetId} dragCardTargetBoardId={dragCardTargetBoardId}
             inlineEditingCardId={inlineEditingCardId} inlineEditingCardField={inlineEditingCardField}
             childDisplaySelections={childDisplaySelections} importantProjectIds={importantProjectIds}
             importantFilter={state.importantSettings} onImportantFilterChange={(importantSettings) => updateFilterState((current) => ({ ...current, importantSettings }))}
-            onImportantProjectIdsChange={(ids) => updatePageFilterSettings({ importantProjectIds: [...ids].sort() })} onAutoEditCardComplete={() => setInlineEditingCardId(null)}
+            onImportantProjectIdsChange={(ids) => updateScopedProjectFilter('important', 'importantProjectIds', ids)} onAutoEditCardComplete={() => setInlineEditingCardId(null)}
             mergeRepeats={mergeRepeats.important} onMergeRepeatsChange={(important) => updatePageFilterSettings({ mergeRepeats: { ...mergeRepeats, important } })}
             onSetChildDisplay={setChildDisplaySelection} onAddCard={openNewCard} onEditCard={openCardEditor}
-            onUpdateCard={updateCard} onLocateCard={locateCardInProject} onCycleStatus={cycleCardStatus} onToggleCollapse={toggleCollapse}
+            onUpdateCard={updateCard} onCycleStatus={cycleCardStatus} onToggleCollapse={toggleCardCollapse}
             onStartCardDrag={startCardDrag} onPreviewCardPosition={previewCardPosition} onDropCard={moveCard} onStartFocus={startFocus}
           />
         )}
         {view === 'overdue' && (
           <ScheduleView
-            state={state} scheduleTab={scheduleTab} calendarView={calendarView} overdueBoard={overdueBoard} scheduledCards={scheduledCards}
-            boardsById={boardsById} filteredOverdueCards={visibleOverdueCards} allCards={allCards} now={now}
-            startBlockersById={startBlockersById} activeProjects={activeProjects} activeTags={activeTags} collapsed={collapsed}
+            state={state} initialScheduleTab={initialScheduleTab} calendarView={calendarView}
+            cardDataVersion={workspaceVersion}
+            calendarQueryVersion={calendarDataVersion}
+            scheduleIndexReady
+            scheduleAnchorDate={scheduleAnchorDate} onScheduleAnchorDateChange={setScheduleAnchorDate}
+            calendarCursorRequest={calendarCursorRequest} onCalendarCursorChange={setCalendarHistoryDate}
+            now={now} activeProjects={activeProjects} activeTags={activeTags} collapsed={collapsed}
             dragCardId={dragCardId} dragCardTargetId={dragCardTargetId} dragCardTargetBoardId={dragCardTargetBoardId}
             inlineEditingCardId={inlineEditingCardId} inlineEditingCardField={inlineEditingCardField}
             childDisplaySelections={childDisplaySelections} overdueFilter={overdueFilter}
@@ -927,69 +2839,132 @@ function App(): React.JSX.Element {
             overdueProjectIds={overdueProjectIds} calendarProjectIds={calendarProjectIds} scheduleProjectIds={scheduleProjectIds}
             calendarFlaggedOnly={calendarFlaggedOnly} scheduleFlaggedOnly={scheduleFlaggedOnly}
             overdueFlaggedOnly={overdueFlaggedOnly} mergeRepeats={mergeRepeats}
-            onScheduleTabChange={setScheduleTab} onOverdueFilterChange={(overdueFilter) => updatePageFilterSettings({ overdueFilter })}
+            onScheduleTabChange={persistScheduleTab} onActiveTabChange={handleScheduleActiveTabChange}
+            onOverdueFilterChange={(overdueFilter) => updatePageFilterSettings({ overdueFilter })}
             onCalendarFilterChange={(calendarFilter) => updatePageFilterSettings({ calendarFilter })}
             onScheduleFilterChange={(scheduleFilter) => updatePageFilterSettings({ scheduleFilter })}
             onCalendarViewChange={(calendarView) => updatePageFilterSettings({ calendarView })}
-            onOverdueProjectIdsChange={(ids) => updatePageFilterSettings({ overdueProjectIds: [...ids].sort() })}
-            onCalendarProjectIdsChange={(ids) => updatePageFilterSettings({ calendarProjectIds: [...ids].sort() })}
-            onScheduleProjectIdsChange={(ids) => updatePageFilterSettings({ scheduleProjectIds: [...ids].sort() })}
+            onOverdueProjectIdsChange={(ids) => updateScopedProjectFilter('overdue', 'overdueProjectIds', ids)}
+            onCalendarProjectIdsChange={(ids) => updateScopedProjectFilter('calendar', 'calendarProjectIds', ids)}
+            onScheduleProjectIdsChange={(ids) => updateScopedProjectFilter('schedule', 'scheduleProjectIds', ids)}
             onCalendarFlaggedOnlyChange={(calendarFlaggedOnly) => updatePageFilterSettings({ calendarFlaggedOnly })}
             onScheduleFlaggedOnlyChange={(scheduleFlaggedOnly) => updatePageFilterSettings({ scheduleFlaggedOnly })}
             onOverdueFlaggedOnlyChange={(overdueFlaggedOnly) => updatePageFilterSettings({ overdueFlaggedOnly })}
             onMergeRepeatsChange={(tab, value) => updatePageFilterSettings({ mergeRepeats: { ...mergeRepeats, [tab]: value } })}
             onAutoEditCardComplete={() => setInlineEditingCardId(null)} onSetChildDisplay={setChildDisplaySelection}
-            onAddCard={openNewCard} onEditCard={openCardEditor} onUpdateCard={updateCard} onCycleStatus={cycleCardStatus}
-            onLocateCard={locateCardInProject}
-            onShowNotice={showNotice}
+            onAddCard={openNewCard} onAddCalendarCard={addCalendarCardAt} onEditCard={openCardEditor} onUpdateCard={updateCard} onCycleStatus={cycleCardStatus}
             onCompleteRepeatOccurrence={completeRepeatOccurrence}
-            onToggleCollapse={toggleCollapse} onStartCardDrag={startCardDrag} onPreviewCardPosition={previewCardPosition}
+            onToggleCollapse={toggleCardCollapse} onStartCardDrag={startCardDrag} onPreviewCardPosition={previewCardPosition}
             onDropCard={moveCard} onStartFocus={startFocus}
           />
         )}
         {view === 'tags' && (
           <TagsView
-            activeTags={activeTags} selectedTagId={selectedTagId} tagBoard={tagBoard} taggedCards={visibleTaggedCards}
-            allCards={allCards} startBlockersById={startBlockersById} state={state} collapsed={collapsed}
+            activeTags={activeTags} selectedTagId={selectedTagId} now={now}
+            state={state} collapsed={collapsed}
             dragCardId={dragCardId} dragCardTargetId={dragCardTargetId} dragCardTargetBoardId={dragCardTargetBoardId}
             inlineEditingCardId={inlineEditingCardId} inlineEditingCardField={inlineEditingCardField}
             childDisplaySelections={childDisplaySelections} activeProjects={activeProjects} tagProjectIds={tagProjectIds}
-            tagCardStatus={tagCardStatus} onSelectTag={setSelectedTagId} onAddTag={addTag} onRenameTag={renameTag}
-            onDeleteTag={deleteTag} onReorderTags={reorderTags} onTagProjectIdsChange={(ids) => updatePageFilterSettings({ tagProjectIds: [...ids].sort() })}
-            onTagCardStatusChange={(tagCardStatus) => updatePageFilterSettings({ tagCardStatus })} onAutoEditCardComplete={() => setInlineEditingCardId(null)}
-            mergeRepeats={mergeRepeats.tags} onMergeRepeatsChange={(tags) => updatePageFilterSettings({ mergeRepeats: { ...mergeRepeats, tags } })}
+            tagFilter={tagFilter} onSelectTag={setSelectedTagId} onAddTag={addTag} onRenameTag={renameTag}
+            onDeleteTag={deleteTag} onReorderTags={reorderTags} onTagProjectIdsChange={(ids) => updateScopedProjectFilter('tags', 'tagProjectIds', ids)}
+            onTagFilterChange={(tagFilter) => updatePageFilterSettings({ tagFilter })} onAutoEditCardComplete={() => setInlineEditingCardId(null)}
             onSetChildDisplay={setChildDisplaySelection} onAddCard={openNewCard} onEditCard={openCardEditor}
-            onUpdateCard={updateCard} onLocateCard={locateCardInProject} onCycleStatus={cycleCardStatus} onToggleCollapse={toggleCollapse}
+            onUpdateCard={updateCard} onCycleStatus={cycleCardStatus} onToggleCollapse={toggleCardCollapse}
             onStartCardDrag={startCardDrag} onPreviewCardPosition={previewCardPosition} onDropCard={moveCard} onStartFocus={startFocus}
           />
         )}
         {view === 'statistics' && <StatisticsView statistics={statistics} projects={activeProjects}
           selectedProjectIds={statisticsProjectIds}
-          onProjectIdsChange={(ids) => updatePageFilterSettings({ statisticsProjectIds: [...ids].sort() })} />}
+          onProjectIdsChange={(ids) => updateScopedProjectFilter('statistics', 'statisticsProjectIds', ids)} />}
+        {view === 'habits' && <Suspense fallback={null}><HabitsPage projects={activeProjects} selectedProjectIds={habitProjectIds}
+          onProjectIdsChange={(ids) => updateScopedProjectFilter('habits', 'habitProjectIds', ids)} /></Suspense>}
         {view === 'settings' && (
           <SettingsView
-            state={state} activeProjectIds={activeProjectIds} allCards={allCards} switching={storageSwitching}
+            state={state} workspaceSummary={workspaceSummary} switching={storageSwitching}
+            dataManagementLocateTarget={dataManagementLocateTarget}
+            requestedLocation={settingsLocationHydratedRef.current
+              ? settingsLocation
+              : pageFilterSettings.settingsLocation || DEFAULT_PAGE_FILTER_SETTINGS.settingsLocation}
+            onLocationChange={handleSettingsLocationChange}
+            purchaseStatus={purchaseStatus}
             setState={setState} setBoardHeightMode={setBoardHeightMode}
-            onCreate={(name) => selectDatabase('create', name)} onChoose={(name) => selectDatabase('choose', name)} onUseDefault={(id) => selectDatabase('default', id)}
+            onCreate={(name, parentDirectory) => selectDatabase('create', name, parentDirectory)} onChoose={() => selectDatabase('choose')} onUseDefault={(id) => selectDatabase('default', id)}
+            onDeleteWorkspace={(id) => selectDatabase('delete', id)}
+            onOpenBoardLayoutTuner={() => {
+              setBoardLayoutTuning({ ...state.displaySettings.customBoardLayout })
+              setBoardLayoutTunerOpen(true)
+              setView('boards')
+            }}
             onCreateTheme={() => openThemeEditor(null)} onEditTheme={openThemeEditor} onDeleteTheme={deleteTheme}
-            onRestoreProject={restoreProject} onRestoreBoard={(boardId) => setBoardStatus(boardId, 'active')}
-            onRestoreCard={restoreCard} onRestoreTag={restoreTag} onPermanentlyDelete={permanentlyDelete}
+            onPermanentlyDelete={permanentlyDelete}
             onShowNotice={showNotice}
           />
         )}
+        </Suspense>
       </AppLayout>
-      {searchOpen && <SearchDialog state={state} filterSettings={pageFilterSettings.search}
-        onFilterSettingsChange={(search) => updatePageFilterSettings({ search })}
-        onClose={() => setSearchOpen(false)} onOpenResult={openSearchResult} />}
+      {locationReveal && <div className="project-location-banner" role="status">
+        <span>{formatLocalized('正在定位“{card}”', 'Locating “{card}”', { card: locationReveal.cardTitle })}</span>
+        <button type="button" onClick={() => finishLocationReveal(true)}>{localize('返回原位置', 'Return to previous location')}</button>
+        <button type="button" className="secondary" onClick={() => finishLocationReveal(false)}>{localize('留在当前位置', 'Stay here')}</button>
+      </div>}
+      {dataManagementLocateTarget && <div className="project-location-banner" role="status">
+        <span>{dataManagementLocateTarget.inherited
+          ? formatLocalized('“{source}”的状态继承自“{owner}”，已定位到上级数据', '“{source}” inherits its status from “{owner}”; located the owning item', { source: dataManagementLocateTarget.sourceTitle, owner: dataManagementLocateTarget.title })
+          : formatLocalized('正在数据管理中定位“{title}”', 'Locating “{title}” in Data Management', { title: dataManagementLocateTarget.title })}</span>
+        <button type="button" onClick={() => finishDataManagementLocation(true)}>{localize('返回原位置', 'Return to previous location')}</button>
+        <button type="button" className="secondary" onClick={() => finishDataManagementLocation(false)}>{localize('留在当前位置', 'Stay here')}</button>
+      </div>}
+      {searchOpen && <Suspense fallback={null}><SearchDialog state={state} filterSettings={pageFilterSettings.search}
+        projectScopeIds={projectFocusQueryIds}
+        initialQuery={searchSessionRef.current.query} initialResultScrollTop={searchSessionRef.current.resultScrollTop}
+        onSessionChange={updateSearchSession}
+        onFilterSettingsChange={updateSearchFilters}
+        onClose={closeSearch} onOpenResult={openSearchResult} /></Suspense>}
+      {editingCard && editingCard.kind === 'note' && !isNotesViewActive && !editingCardAnchor && (
+        <NoteCardEditModal card={editingCard} onClose={closeCardEditor} onChange={(patch) => {
+          void updateCard(editingCard.id, patch, editingCard)
+        }} />
+      )}
       {editingCard && editingCardAnchor && (
         <CardEditorPopover
           card={editingCard}
-          waiting={editingCard.status === 'in_progress' && cardStartBlockers(state, editingCard.id, now).length > 0}
+          waiting={editingCardWaiting}
           anchor={editingCardAnchor}
-          hasChildren={allCards.some((c) => c.parentId === editingCard.id)}
+          hasChildren={editingCardExecutionContext
+            ? editingCardExecutionContext.hierarchy.directChildCount > 0
+            : (editingCard.directChildCount || childrenByParentId.get(editingCard.id)?.length || 0) > 0}
           onChange={handleEditorChange}
           onEditField={handleEditorEditField}
-          hideRepeat={view === 'overdue' && scheduleTab === 'calendar' && calendarView !== 'today'}
+          onBatchAddChildren={!editingCard.repeatEnabled && !editingCard.repeatInstance ? () => {
+            setBatchAddTarget({ boardId: editingCard.boardId, parentId: editingCard.id, name: localizeGeneratedName(editingCard.title, editingCard.titleAutoGenerated), kind: editingCard.kind })
+            closeCardEditor()
+          } : undefined}
+          projects={activeProjects}
+          boards={state.boards.filter((board) => board.id !== INBOX_BOARD_ID && board.status === 'active' && activeProjectIds.has(board.projectId))}
+          onMove={(targetBoardId) => { moveCard(editingCard.id, targetBoardId); closeCardEditor() }}
+          onToggleRepeatPaused={() => {
+            const paused = !editingCard.repeatPaused
+            const changedAt = new Date()
+            let repeatStart = editingCard.repeatStart
+            if (!paused) {
+              const anchor = new Date(editingCard.repeatStart || editingCard.createdAt)
+              repeatStart = Number.isFinite(anchor.getTime())
+                ? dateTimeInputValue(nextRepeatOccurrence(editingCard, anchor, changedAt))
+                : defaultRepeatStartValue(editingCard.repeatUnit, state.scheduleSettings.repeatDefaultStartTime, state.scheduleSettings.repeatHourlyStartMinute, changedAt)
+            }
+            setRepeatPaused(editingCard.id, paused, changedAt)
+            setEditingCard({
+              ...editingCard,
+              repeatPaused: paused,
+              repeatPausedAt: paused ? changedAt.toISOString() : null,
+              repeatStart,
+              updatedAt: changedAt.toISOString()
+            })
+          }}
+          onSetCardType={(type) => { void convertCardKind(editingCard.id, type) }}
+          onDelete={() => { void updateCard(editingCard.id, { status: 'deleted' }, editingCard) }}
+          onShowInfo={() => setInfoCardId(editingCard.id)}
+          hideRepeat={view === 'overdue' && scheduleTabRef.current === 'calendar' && calendarView !== 'today'}
           onLocate={(view !== 'boards' || Boolean(activeProjectTagViews?.activeViewId)) && state.boards.some((board) => board.id !== INBOX_BOARD_ID && board.status === 'active'
             && board.cards.some((card) => card.id === editingCard.id && card.status !== 'deleted')
             && state.projects.some((project) => project.id === board.projectId && !project.deletedAt && !project.archivedAt))
@@ -997,6 +2972,59 @@ function App(): React.JSX.Element {
           onClose={closeCardEditor}
         />
       )}
+      {cardInfo && <CardInfoModal {...cardInfo} tags={state.tags} onClose={() => setInfoCardId(null)} />}
+      {versionHistoryNoteId && <NoteVersionPanel noteId={versionHistoryNoteId} onClose={() => setVersionHistoryNoteId(null)}
+        onRestored={(markdown) => {
+          setEditingCard((current) => current?.id === versionHistoryNoteId ? { ...current, content: markdown } : current)
+          setState((current) => current ? { ...current, boards: current.boards.map((board) => ({
+            ...board,
+            cards: board.cards.map((card) => card.id === versionHistoryNoteId ? { ...card, content: markdown } : card)
+          })) } : current)
+          window.dispatchEvent(new CustomEvent('cardex:note-editor-mode-changed', { detail: { noteId: versionHistoryNoteId } }))
+        }} />}
+      {batchAddTarget && <BatchAddCardsModal
+        targetName={batchAddTarget.name}
+        childMode={Boolean(batchAddTarget.parentId)}
+        onClose={() => setBatchAddTarget(null)}
+        onAdd={submitBatchCards}
+      />}
+      {pendingCalendarRange && <CalendarAddCardModal startAt={pendingCalendarRange.startAt} dueAt={pendingCalendarRange.dueAt}
+        projects={activeProjects} boards={state.boards}
+        initialProjectId={calendarProjectIds.size === 1 ? [...calendarProjectIds][0] : ''}
+        initialBoardId={calendarProjectIds.size === 1 ? projectInboxBoardId([...calendarProjectIds][0]) : INBOX_BOARD_ID}
+        onProjectChange={ensureProjectBoardShells}
+        onClose={() => setPendingCalendarRange(null)} onCreate={confirmCalendarCard} />}
+      {selectionTaskTarget && selectionTaskProjectId && <SelectionToTasksModal
+        text={selectionTaskTarget.text}
+        initialProjectId={selectionTaskProjectId}
+        initialBoardId={selectionTaskInitialBoardId}
+        projects={activeProjects}
+        boards={state.boards.filter((board) => board.id !== INBOX_BOARD_ID)}
+        onProjectChange={ensureProjectBoardShells}
+        onBoardChange={loadNextBoardCardPage}
+        onClose={() => setSelectionTaskTarget(null)}
+        onAdd={(boardId, parentId, items) => {
+          let created = false
+          if (selectionTaskTarget.binding && items[0]) {
+            const taskId = openNewCard(boardId, parentId, null, 'task', null, {
+              title: items[0].title, titleAutoGenerated: false, content: items[0].content
+            })
+            created = Boolean(taskId)
+            if (taskId) window.dispatchEvent(new CustomEvent('cardex:note-task-binding-created', {
+              detail: { ...selectionTaskTarget.binding, taskId, title: items[0].title, status: 'staged' }
+            }))
+          } else created = addCardsBatch(boardId, parentId, items, 'task') > 0
+          if (!created) return false
+          const projectId = state.boards.find((board) => board.id === boardId)?.projectId
+          if (projectId) {
+            const noteTaskDestination = { projectId, boardId }
+            setState((current) => current ? { ...current, noteTaskDestination } : current)
+            void workspaceRepository.patchAppSetting('note_task_destination', noteTaskDestination)
+              .catch((error) => console.error('保存笔记任务目标失败', error))
+          }
+          return true
+        }}
+      />}
       {editingBoard && <BoardEditorModal value={editingBoard} onChange={setEditingBoard} onClose={() => setEditingBoard(null)} onSave={saveBoard} />}
       {themeEditor && (
         <ThemeEditorModal
@@ -1008,6 +3036,13 @@ function App(): React.JSX.Element {
           onSave={saveThemeEditor}
         />
       )}
+      {boardLayoutTestingEnabled && boardLayoutTunerOpen && <BoardLayoutTuner value={boardLayoutTuning} onChange={setBoardLayoutTuning}
+        onReset={() => setBoardLayoutTuning({ ...DEFAULT_BOARD_LAYOUT_TUNING })}
+        onCancel={() => setBoardLayoutTunerOpen(false)}
+        onSave={() => {
+          setState((current) => current ? { ...current, displaySettings: { ...current.displaySettings, customBoardLayout: { ...boardLayoutTuning } } } : current)
+          setBoardLayoutTunerOpen(false)
+        }} />}
       {projectManagerOpen && (
         <ProjectManagerModal
           projects={state.projects}
@@ -1020,12 +3055,14 @@ function App(): React.JSX.Element {
         />
       )}
       {requestedProjectRenameId && <ProjectRenameModal requestedProjectId={requestedProjectRenameId} />}
-      {OPERATION_NOTICE_OVERLAY_ENABLED && <HistoryNotice notice={historyNotice} />}
-      <HistoryNotice notice={shortcutNotice} />
+      <HistoryNotice notice={importantNotice || shortcutNotice || historyNotice} important={Boolean(importantNotice)} />
       <HoverTooltipPortal hoverTooltip={hoverTooltip} />
       <AppDialogPopoverHost />
       </ScheduleSettingsProvider>
+      </ShortcutSettingsProvider>
+      </AssignmentDestinationProvider>
     </LanguageProvider>
+    </CardStatusFeedbackProvider>
   )
 }
 

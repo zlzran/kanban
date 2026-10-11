@@ -25,7 +25,9 @@ export function createQuickInboxWindow(appIconPath: string): void {
     maximizable: false,
     fullscreenable: false,
     titleBarStyle: 'hiddenInset',
-    backgroundColor: '#eef8f6',
+    // Match the quick-capture panel during the first paint; the renderer then
+    // applies the active theme across the title-bar drag region as well.
+    backgroundColor: '#fbfbfa',
     icon: existsSync(appIconPath) ? appIconPath : undefined,
     webPreferences: {
       // electron-vite bundles this module into out/main/index.js.

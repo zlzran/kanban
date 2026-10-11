@@ -1,16 +1,18 @@
 import { localize, localizeGeneratedName } from '../../contexts/LanguageContext'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { TagManager } from '../tags/TagManager'
-import { CardList, BoardDisplayAction, TagProjectFilter, type BoardParentDisplay } from '../boards/BoardComponents'
-import type { Tag } from '../../../../shared/types'
-import MergeRepeatsButton from '../filters/MergeRepeatsButton'
+import { CardList, TagProjectFilter } from '../boards/BoardComponents'
+import BoardStatusFilterAction from '../boards/BoardStatusFilterAction'
+import type { BoardShell, GlobalCardPageCursor, Tag, TagCardQuery } from '../../../../shared/types'
+import { OverflowIcon } from '../../components/icons/AppIcons'
+import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
+import { dateTimeInputValue } from '../../../../shared/utils'
+import { usePagedCardExecutionFacts } from '../../hooks/usePagedCardExecutionFacts'
 
 export interface TagsViewProps {
   activeTags: Tag[]
   selectedTagId: string | null
-  tagBoard: Board
-  taggedCards: BoardCard[]
-  allCards: BoardCard[]
-  startBlockersById: Record<string, string[]>
+  now: number
   state: BoardState
   collapsed: Set<string>
   dragCardId: string | null
@@ -21,7 +23,7 @@ export interface TagsViewProps {
   childDisplaySelections: Record<string, ChildDisplay>
   activeProjects: Project[]
   tagProjectIds: Set<string>
-  tagCardStatus: BoardParentDisplay
+  tagFilter: BoardFilter
   onSelectTag: (tagId: string | null) => void
   // 同时支持 App 的 (parentId, title) 签名与 TagManager 的 (parentId, title) 调用；
   // 与 Settings/Tag 页面中只以单参数暴露的写法不同，本组件使用 App 的标准 ops.addTag。
@@ -30,9 +32,7 @@ export interface TagsViewProps {
   onDeleteTag: (tagId: string) => void
   onReorderTags: (draggedId: string, targetId: string) => void
   onTagProjectIdsChange: (value: Set<string>) => void
-  onTagCardStatusChange: (value: BoardParentDisplay) => void
-  mergeRepeats: boolean
-  onMergeRepeatsChange: (value: boolean) => void
+  onTagFilterChange: (value: BoardFilter) => void
   onAutoEditCardComplete: () => void
   onSetChildDisplay: (cardId: string, value: ChildDisplay) => void
   // 双签名：同时接受 (boardId, parentId?) 与 (boardId, card?)，实现可二者择一；
@@ -41,8 +41,7 @@ export interface TagsViewProps {
     | ((boardId: string, parentId?: string | null) => void)
     | ((boardId: string, card?: Partial<BoardCard>) => void)
   onEditCard: (card: BoardCard, anchor: DOMRect) => void
-  onUpdateCard: (cardId: string, patch: Partial<BoardCard>) => void
-  onLocateCard: (cardId: string) => void
+  onUpdateCard: (cardId: string, patch: Partial<BoardCard>, sourceCard?: BoardCard) => void
   onCycleStatus: (card: BoardCard) => void
   onToggleCollapse: (cardId: string) => void
   // 接受 App 风格的 start/preview/drop 签名（以 id 为主），组件内部适配至 CardList。
@@ -60,14 +59,150 @@ export interface TagsViewProps {
 
 export function TagsView(props: TagsViewProps): React.JSX.Element {
   const {
-    activeTags, selectedTagId, tagBoard, taggedCards, allCards,
-    startBlockersById, state, collapsed, dragCardId, dragCardTargetId, dragCardTargetBoardId,
+    activeTags, selectedTagId, now,
+    state, collapsed, dragCardId, dragCardTargetId, dragCardTargetBoardId,
     inlineEditingCardId, inlineEditingCardField, childDisplaySelections,
-    activeProjects, tagProjectIds, tagCardStatus, onSelectTag, onRenameTag, onDeleteTag,
-    onReorderTags, onTagProjectIdsChange, onTagCardStatusChange, mergeRepeats, onMergeRepeatsChange, onAutoEditCardComplete,
-    onSetChildDisplay, onUpdateCard, onLocateCard, onCycleStatus, onToggleCollapse, onStartFocus
+    activeProjects, tagProjectIds, tagFilter, onSelectTag, onRenameTag, onDeleteTag,
+    onReorderTags, onTagProjectIdsChange, onTagFilterChange, onAutoEditCardComplete,
+    onSetChildDisplay, onUpdateCard, onCycleStatus, onToggleCollapse, onStartFocus
   } = props
-
+  const [queryCards, setQueryCards] = useState<BoardCard[]>([])
+  const [queryBoards, setQueryBoards] = useState<BoardShell[]>([])
+  const [totalCount, setTotalCount] = useState<number | null>(0)
+  const [cursor, setCursor] = useState<GlobalCardPageCursor | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [queryVersion, setQueryVersion] = useState(0)
+  const [entityVersion, setEntityVersion] = useState(0)
+  const selectedTagIds = useMemo(() => {
+    const ids = new Set<string>()
+    if (!selectedTagId) return ids
+    const childrenByParent = new Map<string, string[]>()
+    for (const tag of activeTags) {
+      if (!tag.parentId) continue
+      const children = childrenByParent.get(tag.parentId) || []
+      children.push(tag.id)
+      childrenByParent.set(tag.parentId, children)
+    }
+    const visit = (tagId: string): void => {
+      if (ids.has(tagId)) return
+      ids.add(tagId)
+      for (const childId of childrenByParent.get(tagId) || []) visit(childId)
+    }
+    visit(selectedTagId)
+    return ids
+  }, [activeTags, selectedTagId])
+  const queryNow = dateTimeInputValue(new Date(Math.floor(now / 60_000) * 60_000))
+  const query = useMemo<TagCardQuery>(() => ({
+    tagIds: [...selectedTagIds].sort(),
+    projectIds: [...tagProjectIds].sort(),
+    statuses: (['waiting', 'staged', 'in_progress', 'done', 'abandoned'] as const).filter((status) => tagFilter[status]),
+    now: queryNow
+  }), [queryNow, selectedTagIds, tagFilter, tagProjectIds])
+  const queryRef = useRef(query)
+  queryRef.current = query
+  const generationRef = useRef(0)
+  const loadingRef = useRef(false)
+  const loadPage = useCallback((pageCursor: GlobalCardPageCursor | null, replace: boolean): void => {
+    if (!replace && loadingRef.current) return
+    const generation = replace ? generationRef.current + 1 : generationRef.current
+    if (replace) generationRef.current = generation
+    if (replace) setTotalCount(null)
+    loadingRef.current = true
+    setLoading(true)
+    void workspaceRepository.loadTagCards(queryRef.current, pageCursor, 60).then((page) => {
+      if (generation !== generationRef.current) return
+      setQueryCards((current) => {
+        const byId = new Map((replace ? [] : current).map((card) => [card.id, card]))
+        page.cards.forEach((card) => byId.set(card.id, card))
+        return [...byId.values()]
+      })
+      setQueryBoards((current) => {
+        const byId = new Map((replace ? [] : current).map((board) => [board.id, board]))
+        page.boards.forEach((board) => byId.set(board.id, board))
+        return [...byId.values()]
+      })
+      setCursor(page.nextCursor)
+      if (replace) {
+        void workspaceRepository.loadTagCardCount(queryRef.current).then((total) => {
+          if (generation === generationRef.current) setTotalCount(total)
+        }).catch((error) => console.error('加载标签卡片总数失败', error))
+      }
+    }).catch((error) => console.error('加载标签卡片失败', error)).finally(() => {
+      if (generation !== generationRef.current) return
+      loadingRef.current = false
+      setLoading(false)
+    })
+  }, [])
+  useEffect(() => {
+    const refresh = (event: Event): void => {
+      if (event.type === 'cardex:card-tags-changed') {
+        setQueryVersion((version) => version + 1)
+        return
+      }
+      const changes = (event as CustomEvent<import('../../../../shared/types').RemoteEntityChange[]>).detail || []
+      const queryFields = new Set(['*', 'tagIds', 'status', 'executionStatus', 'lifecycleStatus', 'boardId', 'parentId'])
+      if (changes.some((change) => change.entityType === 'tag' || change.entityType === 'board' || change.entityType === 'project'
+        || change.entityType === 'card' && (change.operation === 'delete'
+          || !change.fields?.length || change.fields.some((field) => queryFields.has(field))))) {
+        setQueryVersion((version) => version + 1)
+      }
+    }
+    window.addEventListener('cardex:card-tags-changed', refresh)
+    window.addEventListener('cardex:entities-changed', refresh)
+    return () => {
+      window.removeEventListener('cardex:card-tags-changed', refresh)
+      window.removeEventListener('cardex:entities-changed', refresh)
+    }
+  }, [])
+  useEffect(() => {
+    const applyMutation = (event: Event): void => {
+      const card = (event as CustomEvent<BoardCard>).detail
+      if (!card?.id) return
+      setQueryCards((current) => {
+        const index = current.findIndex((candidate) => candidate.id === card.id)
+        if (index < 0 || (current[index].recordVersion || 0) > (card.recordVersion || 0)) return current
+        const next = [...current]
+        next[index] = card
+        return next
+      })
+      setEntityVersion((version) => version + 1)
+    }
+    const refreshEntity = (): void => setEntityVersion((version) => version + 1)
+    window.addEventListener('cardex:card-mutated', applyMutation)
+    window.addEventListener('cardex:entities-changed', refreshEntity)
+    return () => {
+      window.removeEventListener('cardex:card-mutated', applyMutation)
+      window.removeEventListener('cardex:entities-changed', refreshEntity)
+    }
+  }, [])
+  useEffect(() => {
+    if (!query.tagIds.length) {
+      generationRef.current += 1
+      setQueryCards([])
+      setQueryBoards([])
+      setTotalCount(0)
+      setCursor(null)
+      setLoading(false)
+      return
+    }
+    let cancelled = false
+    void workspaceRepository.flushPendingWrites().then(() => {
+      if (!cancelled) loadPage(null, true)
+    }).catch((error) => console.error('准备标签卡片查询失败', error))
+    return () => { cancelled = true }
+  }, [loadPage, query, queryVersion])
+  const taggedCards = useMemo(() => queryCards, [entityVersion, queryCards])
+  const pageExecutionFacts = usePagedCardExecutionFacts(taggedCards, state, now)
+  const queryContextBoards = useMemo<Board[]>(() => queryBoards.map((board) => ({
+    ...board,
+    cards: taggedCards.filter((card) => card.boardId === board.id)
+  })), [queryBoards, taggedCards])
+  const tagBoard = useMemo<Board>(() => ({
+    id: '__vistask_tags__', projectId: '', status: 'active', statusChangedAt: null,
+    title: 'Tag', titleAutoGenerated: true, color: '#25ae9f', sort: 0, height: null,
+    executionMode: 'parallel', focusMinutes: 0, pomodoroCount: 0,
+    filter: { ...tagFilter, deleted: false }, cards: taggedCards
+  }), [tagFilter, taggedCards])
   // TagManager 会以 (parentId, title) 形式触发添加；App ops.addTag 签名完全匹配，
   // 此处用函数引用，保持行为不变。
   const onAddTag = props.onAddTag
@@ -112,24 +247,26 @@ export function TagsView(props: TagsViewProps): React.JSX.Element {
       <div className="tag-cards-title"><h2>{(() => {
         const selected = activeTags.find((tag) => tag.id === selectedTagId)
         return selected ? localizeGeneratedName(selected.title, selected.titleAutoGenerated) : localize('选择 Tag', 'Select a tag')
-      })()}</h2><strong>{taggedCards.length}</strong></div>
+      })()}</h2><strong>{totalCount ?? '…'}</strong></div>
       <div className="tag-cards-header-actions">
         <TagProjectFilter projects={activeProjects} selectedIds={tagProjectIds} onChange={onTagProjectIdsChange} />
-        <MergeRepeatsButton value={mergeRepeats} onChange={onMergeRepeatsChange} />
-        <BoardDisplayAction value={tagCardStatus} managementOpen={false} onOpen={() => undefined} onChange={onTagCardStatusChange} />
+        <BoardStatusFilterAction value={tagFilter} managementOpen={false} onOpen={() => undefined} onChange={onTagFilterChange} />
       </div>
     </section>
     <section className="tags-page page-content-region page-content-padded">
       <TagManager tags={activeTags} selectedTagId={selectedTagId} onSelect={onSelectTag} onAdd={onAddTag} onRename={onRenameTag} onDelete={onDeleteTag} onReorder={onReorderTags} />
       <section className="tag-cards-panel themed-board-surface bottom-docked-surface">
-        {selectedTagId ? <CardList board={tagBoard} tags={activeTags} aggregate flat showTypeBadges mergeRepeats={mergeRepeats} contextCards={allCards} startBlockers={startBlockersById}
+        {selectedTagId ? <CardList board={tagBoard} tags={activeTags} aggregate flat showTypeBadges contextCards={taggedCards} contextBoards={queryContextBoards} contextProjects={state.projects} startBlockers={pageExecutionFacts}
           collapsed={collapsed} focus={state.focus} dragCardId={dragCardId}
           dragCardTargetId={dragCardTargetId} dragCardTargetBoardId={dragCardTargetBoardId}
           autoEditCardId={inlineEditingCardId} autoEditCardField={inlineEditingCardField} onAutoEditComplete={onAutoEditCardComplete}
           childDisplaySelections={childDisplaySelections} onSetChildDisplay={onSetChildDisplay}
           onAddCard={onAddCard} onEditCard={onEditCard}
-          onUpdateCard={onUpdateCard} onLocateCard={onLocateCard} onCycleStatus={onCycleStatus} onToggleCollapse={onToggleCollapse}
-          onDragStart={onDragStart} onCardDragEnter={onCardDragEnter} onDropCard={onDropCard} onStartFocus={onStartFocus} />
+          onUpdateCard={onUpdateCard} onCycleStatus={onCycleStatus} onToggleCollapse={onToggleCollapse}
+          onDragStart={onDragStart} onCardDragEnter={onCardDragEnter} onDropCard={onDropCard} onStartFocus={onStartFocus}
+          hasMoreCards={Boolean(cursor) && !loading} onLoadMoreCards={() => { if (cursor) loadPage(cursor, false) }}
+          footer={loading ? <span className="cards-load-more project-level loading" role="status"
+            aria-label={localize('正在加载标签卡片', 'Loading tagged cards')}><OverflowIcon direction="down" /></span> : null} />
           : <div className="tag-empty-state">{localize("请先在左侧新增并选择 Tag", "Add and select a tag on the left first")}</div>}
       </section>
     </section>

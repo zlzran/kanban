@@ -13,6 +13,7 @@ export default function TagProjectFilter({ projects, selectedIds, onChange }: {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const buttonRef = useRef<HTMLButtonElement | null>(null)
   const popoverRef = useRef<HTMLDivElement | null>(null)
+  const twoColumns = navigator.platform.toLowerCase().includes('mac') && projects.length > 8
 
   useEffect(() => {
     if (!open) return
@@ -20,7 +21,14 @@ export default function TagProjectFilter({ projects, selectedIds, onChange }: {
       const target = event.target as Node
       if (!containerRef.current?.contains(target) && !popoverRef.current?.contains(target)) setOpen(false)
     }
-    const closeOnViewportChange = (): void => setOpen(false)
+    const closeOnViewportChange = (event: Event): void => {
+      // The popover owns its vertical scrollbar when there are many projects.
+      // A captured scroll event from that scrollbar must not be mistaken for
+      // the page moving underneath the fixed-position popover.
+      const target = event.target
+      if (target instanceof Node && popoverRef.current?.contains(target)) return
+      setOpen(false)
+    }
     document.addEventListener('pointerdown', close, true)
     document.addEventListener('scroll', closeOnViewportChange, true)
     window.addEventListener('resize', closeOnViewportChange)
@@ -35,8 +43,8 @@ export default function TagProjectFilter({ projects, selectedIds, onChange }: {
     if (open) { setOpen(false); return }
     const rect = buttonRef.current?.getBoundingClientRect()
     if (!rect) return
-    const width = 190
-    const estimatedHeight = Math.min(280, 42 + projects.length * 30)
+    const width = twoColumns ? Math.min(360, window.innerWidth - 16) : 190
+    const estimatedHeight = Math.min(280, 42 + Math.ceil(projects.length / (twoColumns ? 2 : 1)) * 30)
     setPosition({
       left: Math.min(window.innerWidth - width - 8, Math.max(8, rect.right - width)),
       top: rect.bottom + 6 + estimatedHeight <= window.innerHeight - 8 ? rect.bottom + 6 : Math.max(8, rect.top - estimatedHeight - 6)
@@ -58,7 +66,7 @@ export default function TagProjectFilter({ projects, selectedIds, onChange }: {
       aria-pressed={active}>
       <ProjectOutlined className="project-filter-icon" aria-hidden="true" />
     </button>
-    {open && createPortal(<div ref={popoverRef} className="tag-project-filter-popover app-floating-menu" style={position}
+    {open && createPortal(<div ref={popoverRef} className={`tag-project-filter-popover app-floating-menu${twoColumns ? ' two-columns' : ''}`} style={position}
       onPointerDown={(event) => event.stopPropagation()}>
       <strong>{localize("项目", "Project")}</strong>
       {projects.length ? projects.map((project) => <label key={project.id}>

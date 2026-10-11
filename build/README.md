@@ -34,5 +34,38 @@ For the distribution installer, pass the generated `.pkg` to the same command.
 The remaining interactive sandbox checks are listed in
 `build/MAS-TEST-CHECKLIST.md`.
 
+## Mac App Store in-app purchase
+
+Create one **Non-Consumable** in-app purchase in App Store Connect with the
+exact product ID `com.seanran.vistask.pro`. This is the lifetime Pro unlock.
+The first in-app purchase must be submitted together with an app version.
+
+The free edition allows two workspaces, three non-deleted projects in each
+workspace, and 100 non-deleted user-created cards in each project. Generated
+recurring instances and Inbox cards do not consume a project card allowance.
+Existing imported data is never deleted when it exceeds an allowance.
+Workspace allowances use a separate registry of workspace IDs. Moving a
+workspace folder outside the application directory does not release its slot,
+and moving the same folder back does not consume a second slot. Existing
+workspaces discovered during an upgrade are added to the registry without
+deleting or hiding them. On macOS the registry is encrypted with the system
+safe-storage service. A slot is released only through the confirmed “Delete
+workspace” action in Settings; deleting a workspace permanently removes its
+projects, boards, cards, and attachments, and at least one workspace must
+always remain.
+
+The MAS build includes a universal (Apple silicon + Intel) StoreKit 2 native
+module. It verifies `Transaction.currentEntitlements` at launch, after a
+purchase or restore, and when the application returns to the foreground. A
+verified entitlement unlocks Pro. If Apple stops returning a previously
+verified entitlement, Vistask keeps the last state for a 24-hour grace period
+and then returns to the free limits. An explicit “Restore purchases” check does
+not use this grace period. A refund or revocation never deletes existing data;
+it only prevents creating items beyond the free limits.
+
+`npm run build` creates `build/native/storekit-entitlement.node` automatically.
+The artifact checker verifies that this module is present, signed, and contains
+both `arm64` and `x86_64` architectures.
+
 Do not put certificate passwords, `.p12` files, or provisioning profiles in
 `package.json` or source control.

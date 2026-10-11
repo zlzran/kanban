@@ -34,6 +34,21 @@ const problems = []
 const verify = run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', artifact])
 if (verify.status !== 0) problems.push(`签名校验失败：${(verify.stderr || verify.stdout).trim()}`)
 
+const entitlementBridge = `${artifact}/Contents/Resources/native/storekit-entitlement.node`
+if (!existsSync(entitlementBridge)) {
+  problems.push('应用中缺少 StoreKit 2 权益校验模块')
+} else {
+  const bridgeVerify = run('codesign', ['--verify', '--strict', '--verbose=2', entitlementBridge])
+  if (bridgeVerify.status !== 0) {
+    problems.push(`StoreKit 2 权益校验模块签名失败：${(bridgeVerify.stderr || bridgeVerify.stdout).trim()}`)
+  }
+  const architectures = run('lipo', ['-archs', entitlementBridge])
+  const architectureOutput = architectures.stdout.trim()
+  if (architectures.status !== 0 || !architectureOutput.includes('arm64') || !architectureOutput.includes('x86_64')) {
+    problems.push(`StoreKit 2 权益校验模块不是通用架构：${architectureOutput || '无法读取'}`)
+  }
+}
+
 const bundleId = run('plutil', ['-extract', 'CFBundleIdentifier', 'raw', `${artifact}/Contents/Info.plist`])
 if (bundleId.status !== 0 || bundleId.stdout.trim() !== 'com.seanran.vistask') {
   problems.push(`App ID 不匹配：${bundleId.stdout.trim() || '无法读取'}`)

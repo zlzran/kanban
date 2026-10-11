@@ -12,12 +12,45 @@ export function ClockIcon(): React.JSX.Element {
   return <svg className="bi bi-clock" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.6" /><path d="M8 4.25V8l2.45 1.45" /></svg>
 }
 
+export function VersionHistoryIcon(): React.JSX.Element {
+  return <svg className="bi bi-version-history" viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M3.15 3.55A6.1 6.1 0 1 1 1.9 8" /><path d="M1.8 3.1v3.15h3.15M8 4.45V8l2.35 1.4" />
+  </svg>
+}
+
 export function OverdueIcon(): React.JSX.Element {
   return <svg className="overdue-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.2v5.2l3.3 2M12 3.5V2M5.9 5.9 4.8 4.8" /></svg>
 }
 
 export function SearchIcon(): React.JSX.Element {
   return <svg className="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.5" /><path d="m15.7 15.7 4.1 4.1" /></svg>
+}
+
+export function FootprintIcon(): React.JSX.Element {
+  return <svg className="visit-history-icon" viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M11 8.1c-2.55.2-4.65 2.35-4.95 5.3-.35 3.45 1.38 7.4 4.72 7.65 3.2.25 5.58-3.18 5.92-6.55.3-2.9-2.8-6.63-5.69-6.4Z" />
+    <circle cx="6.35" cy="7.3" r="1.05" /><circle cx="7.2" cy="4.65" r="1.15" /><circle cx="9.35" cy="2.95" r="1.2" /><circle cx="11.95" cy="2.75" r="1.15" /><circle cx="14.25" cy="4.1" r="1.02" />
+  </svg>
+}
+
+export function ProjectFocusIcon(): React.JSX.Element {
+  return <svg className="project-focus-icon" viewBox="0 0 24 24" aria-hidden="true">
+    <circle cx="12" cy="12" r="7.5" /><circle cx="12" cy="12" r="2.4" />
+    <path d="M12 2.2v3M12 18.8v3M2.2 12h3M18.8 12h3" />
+  </svg>
+}
+
+export function CloudSyncIcon({ state = 'idle' }: { state?: 'idle' | 'syncing' | 'success' | 'failed' }): React.JSX.Element {
+  return <svg className={`cloud-sync-icon ${state}`} viewBox="0 0 24 24" aria-hidden="true">
+    <path className="cloud-shape" d="M7.1 18.2h10.15a4.05 4.05 0 0 0 .58-8.06A6.2 6.2 0 0 0 6.1 8.75a4.75 4.75 0 0 0 1 9.45Z" />
+    {state === 'success'
+      ? <path className="cloud-sync-mark" d="m9.1 13.25 1.9 1.9 4.15-4.25" />
+      : state === 'failed'
+        ? <path className="cloud-sync-mark" d="m10 11 4 4m0-4-4 4" />
+        : state === 'syncing'
+          ? <><path className="cloud-sync-spinner" d="M9.2 11.25A3.7 3.7 0 0 1 15 10.8" /><path className="cloud-sync-spinner" d="m14.9 9.2.25 1.85-1.85.2" /></>
+          : null}
+  </svg>
 }
 
 export function MoreIcon(): React.JSX.Element {
@@ -34,6 +67,14 @@ export function CardTextIcon(): React.JSX.Element {
 
 export function AssignIcon(): React.JSX.Element {
   return <svg className="assign-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h8.5v4H20M16.5 7l3.5 3.5-3.5 3.5M4 10.5v7h12v-3" /></svg>
+}
+
+export function RepeatIcon(): React.JSX.Element {
+  return <span className="status-letter-icon repeat-letter-icon" aria-hidden="true" />
+}
+
+export function WaitingIcon(): React.JSX.Element {
+  return <span className="status-letter-icon waiting-letter-icon" aria-hidden="true" />
 }
 
 export function CardActionIcon({ name }: { name: 'focus' | 'delete' }): React.JSX.Element {

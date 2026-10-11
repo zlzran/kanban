@@ -5,6 +5,9 @@ node_modules/
 out/
 release/
 dist/
+build/native/
+build/ios/
+build/mobile-tools/
 
 # TypeScript and tool caches
 *.tsbuildinfo
@@ -20,6 +23,8 @@ dist/
 # Apple signing materials (never commit private signing assets)
 *.p12
 *.cer
+*.p8
+*.pem
 *.provisionprofile
 *.mobileprovision
 
@@ -40,10 +45,23 @@ pnpm-debug.log*
 *.sqlite3
 *.sqlite3-shm
 *.sqlite3-wal
+*.vistask
+*.vistask-shm
+*.vistask-wal
+*.circlebackup
 
 # Test output
 coverage/
 .nyc_output/
+.contract-test-dist/
+.kernel-compat-dist/
+
+# Swift/Xcode generated state
+**/.build/
+**/.swiftpm/
+**/xcuserdata/
+*.xcuserstate
+*.dSYM/
 
 # OS files
 .DS_Store
@@ -60,3 +78,6 @@ Thumbs.db
 *.temp
 *.bak
 *~
+
+# Unrelated local utility kept outside the product source
+/uninstall-steam-dota2.sh

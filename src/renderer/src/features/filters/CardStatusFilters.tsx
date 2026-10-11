@@ -1,5 +1,6 @@
 import { localize } from '../../contexts/LanguageContext'
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { EyeIcon, FlagIcon } from '../../components/icons/AppIcons'
 import { TagProjectFilter } from '../boards/BoardComponents'
 import BoardStatusFilterAction from '../boards/BoardStatusFilterAction'
@@ -42,22 +43,46 @@ export function InboxHeader({ count, settings, onChange }: {
 }): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const buttonRef = useRef<HTMLButtonElement | null>(null)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const [position, setPosition] = useState({ left: 8, top: 8 })
 
   useEffect(() => {
     if (!open) return
     const close = (event: PointerEvent): void => {
-      if (!containerRef.current?.contains(event.target as Node)) setOpen(false)
+      const target = event.target as Node
+      if (!containerRef.current?.contains(target) && !popoverRef.current?.contains(target)) setOpen(false)
     }
+    const closeOnViewportChange = (): void => setOpen(false)
     document.addEventListener('pointerdown', close, true)
-    return () => document.removeEventListener('pointerdown', close, true)
+    document.addEventListener('scroll', closeOnViewportChange, true)
+    window.addEventListener('resize', closeOnViewportChange)
+    return () => {
+      document.removeEventListener('pointerdown', close, true)
+      document.removeEventListener('scroll', closeOnViewportChange, true)
+      window.removeEventListener('resize', closeOnViewportChange)
+    }
   }, [open])
+
+  const toggleOpen = (): void => {
+    if (open) { setOpen(false); return }
+    const rect = buttonRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const width = 166
+    const height = 208
+    setPosition({
+      left: Math.min(window.innerWidth - width - 8, Math.max(8, rect.right - width)),
+      top: rect.bottom + 6 + height <= window.innerHeight - 8 ? rect.bottom + 6 : Math.max(8, rect.top - height - 6)
+    })
+    setOpen(true)
+  }
 
   const options: Array<{ key: keyof BoardState['inboxSettings']; label: string }> = [
     { key: 'waiting', label: localize('等待中', 'Waiting') },
     { key: 'in_progress', label: localize('进行中', 'In progress') },
     { key: 'done', label: localize('已完成', 'Completed') },
     { key: 'staged', label: localize('将来某时', 'Someday') },
-    { key: 'abandoned', label: localize('已放弃', 'Abandoned') }
+    { key: 'abandoned', label: localize('已暂停', 'Paused') }
   ]
   return <>
     <header className="topbar inbox-topbar page-top-region">
@@ -66,16 +91,16 @@ export function InboxHeader({ count, settings, onChange }: {
     <section className="overdue-display-bar inbox-display-bar page-filter-region">
       <div className="page-display-leading" />
       <div className="inbox-manager overdue-display-action" ref={containerRef}>
-        <button className={open ? 'overdue-display-button active' : 'overdue-display-button'} onClick={() => setOpen((value) => !value)}
+        <button ref={buttonRef} className={open ? 'overdue-display-button active' : 'overdue-display-button'} onClick={toggleOpen}
           data-tooltip={localize("卡片状态", "Card status")} aria-label={localize("收件箱卡片状态", "Inbox card status")}><EyeIcon /></button>
-        {open && <div className="inbox-manager-popover app-floating-menu" onPointerDown={(event) => event.stopPropagation()}>
+        {open && createPortal(<div ref={popoverRef} className="inbox-manager-popover app-floating-menu app-floating-menu-portal" style={{ ...position, right: 'auto' }} onPointerDown={(event) => event.stopPropagation()}>
           <strong>{localize("卡片状态", "Card status")}</strong>
           {options.map((option) => <label key={option.key}>
             <input type="checkbox" checked={settings[option.key]}
               onChange={(event) => onChange({ ...settings, [option.key]: event.target.checked })} />
             {option.label}
           </label>)}
-        </div>}
+        </div>, document.body)}
       </div>
     </section>
   </>

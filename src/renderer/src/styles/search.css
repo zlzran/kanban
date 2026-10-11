@@ -1,8 +1,9 @@
 .search-backdrop { z-index: 300; align-items: start; padding-top: 70px; background: rgba(31,35,35,.22); }
 .search-modal { width: min(940px, calc(100vw - 80px)); max-height: min(720px, calc(100vh - 110px)); display: flex; flex-direction: column; overflow: visible; border: 1px solid #dedfdf; border-radius: 14px; color: #444846; background: #fafaf9; box-shadow: 0 22px 60px rgba(27,35,33,.2); }
-.search-input-row { height: 54px; flex: 0 0 auto; display: flex; align-items: center; gap: 10px; padding: 0 16px; border-bottom: 1px solid #e6e7e5; }
+.search-input-row { height: 54px; flex: 0 0 auto; display: flex; align-items: center; gap: 10px; padding: 0 16px; border: 0; }
 .search-input-row .search-icon { width: 19px; height: 19px; color: #7b8582; }
-.search-input-row input { min-width: 0; flex: 1; padding: 0; border: 0; outline: none; color: #303432; background: transparent; font-size: calc(15px + var(--font-offset)); }
+.search-input-row input { min-width: 0; flex: 1; padding: 0; border: 0 !important; border-radius: 0; outline: none; color: #303432; background: transparent; box-shadow: none !important; font-size: calc(15px + var(--font-offset)); }
+.search-input-row input:focus, .search-input-row input:focus-visible { border: 0 !important; outline: none; background: transparent; box-shadow: none !important; }
 .search-input-row input::placeholder { color: #a6aaa8; font-size: calc(11px + var(--font-offset)); }
 .search-input-row button { width: 25px; height: 25px; padding: 0; border: 0; border-radius: 6px; color: #9a9d9b; background: transparent; font-size: 17px; }
 .search-input-row button:hover { color: #5f6361; background: #eceeec; }
@@ -22,11 +23,14 @@
 .search-filter-popover label:hover { background: #edf3f1; }
 .search-filter-popover input { width: 13px; height: 13px; margin: 0; accent-color: var(--primary); }
 .search-filter-popover > small { padding: 5px 6px 2px; border-top: 1px solid #eceeec; color: #a1a4a2; font-size: calc(8.5px + var(--font-offset)); }
-.search-filter-popover.project-options { width: 230px; max-height: 260px; overflow-y: auto; }
+.search-filter-popover.project-options { width: min(300px, calc(100vw - 48px)); max-height: 260px; overflow-y: auto; }
+.search-filter-popover.project-options.two-columns { width: min(560px, calc(100vw - 48px)); grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.search-filter-popover.project-options.two-columns > :is(button:first-child, p) { grid-column: 1 / -1; }
 .search-filter-popover.project-options > button { min-height: 30px; display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; align-items: center; gap: 7px; padding: 5px 7px; overflow: hidden; border: 0; border-radius: 6px; color: #555a57; background: transparent; font-size: calc(10.5px + var(--font-offset)); text-align: left; }
 .search-filter-popover.project-options > button:first-child { display: block; }
-.search-filter-popover.project-options > button:hover, .search-filter-popover.project-options > button.active { color: #226f67; background: #e5f2ef; }
-.search-filter-popover.project-options > button > span { width: 7px; height: 7px; border-radius: 50%; }
+.search-filter-popover.project-options > button:hover, .search-filter-popover.project-options > button.active { color: var(--control-primary-hover); background: var(--control-soft-hover); }
+.search-filter-popover.project-options .project-option-color { width: 7px; height: 7px; border-radius: 50%; }
+.search-filter-popover.project-options .project-option-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-filter-popover.project-options > button > small { color: #9a9e9b; font-size: calc(8.5px + var(--font-offset)); }
 .search-filter-popover.project-options > p { margin: 7px; color: #999d9a; font-size: calc(9.5px + var(--font-offset)); }
 .search-results { min-height: 190px; flex: 1; overflow-y: auto; scrollbar-width: thin; }
@@ -70,3 +74,7 @@
 .search-modal > footer button:hover { background: #dfe3e0; }
 
 .search-filter-button > span { font-size: var(--font-control); }
+.search-result-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.search-note-source { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; color: var(--control-primary); background: transparent; }
+.search-note-source:hover { color: var(--control-primary-hover); background: var(--control-soft-hover); }
+.search-note-source.missing { color: var(--warning, #c68a12); }

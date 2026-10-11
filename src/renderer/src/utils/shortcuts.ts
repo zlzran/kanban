@@ -1,16 +1,16 @@
 import type React from 'react'
 
-export function formatShortcut(accelerator: string): string {
+export function formatShortcut(accelerator: string | null | undefined): string {
   const mac = navigator.platform.toLowerCase().includes('mac')
-  return accelerator.split('+').map((part) => ({
+  return (accelerator || '').split('+').filter(Boolean).map((part) => ({
     CommandOrControl: mac ? '⌘' : 'Ctrl', Command: '⌘', Control: mac ? '⌃' : 'Ctrl',
     Shift: '⇧', Alt: mac ? '⌥' : 'Alt'
   }[part] || part)).join(' ')
 }
 
-export function canonicalShortcut(accelerator: string): string {
+export function canonicalShortcut(accelerator: string | null | undefined): string {
   const replacement = navigator.platform.toLowerCase().includes('mac') ? 'Command' : 'Control'
-  return accelerator.split('+').map((part) => part === 'CommandOrControl' ? replacement : part).join('+')
+  return (accelerator || '').split('+').map((part) => part === 'CommandOrControl' ? replacement : part).join('+')
 }
 
 export function acceleratorFromEvent(event: React.KeyboardEvent): string | null {
@@ -29,7 +29,8 @@ export function acceleratorFromEvent(event: React.KeyboardEvent): string | null 
   return [...modifiers, key].join('+')
 }
 
-export function shortcutMatches(event: KeyboardEvent, accelerator: string, expectedKey?: string): boolean {
+export function shortcutMatches(event: KeyboardEvent, accelerator: string | null | undefined, expectedKey?: string): boolean {
+  if (!accelerator) return false
   const parts = accelerator.split('+').filter(Boolean)
   const configuredKey = expectedKey || parts.at(-1) || ''
   const isMac = navigator.platform.toLowerCase().includes('mac')

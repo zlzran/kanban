@@ -1,13 +1,16 @@
 import { localize } from '../contexts/LanguageContext'
 import type { Project } from '../../../shared/types'
 import { TagProjectFilter } from '../features/boards/BoardComponents'
+import { formatFocusDecimal } from '../../../shared/utils'
 export interface StatisticPeriod {
   completedCards: number
   pomodoros: number
   hours: number
+  habitCompletionRate: number | null
 }
 
 interface StatisticsData {
+  habitCount: number
   current: {
     started: number
     important: number
@@ -20,6 +23,7 @@ interface StatisticsData {
   today: StatisticPeriod
   week: StatisticPeriod
   month: StatisticPeriod
+  year: StatisticPeriod
 }
 
 export function StatisticsPage({ statistics, projects, selectedProjectIds, onProjectIdsChange }: {
@@ -28,11 +32,11 @@ export function StatisticsPage({ statistics, projects, selectedProjectIds, onPro
   selectedProjectIds: Set<string>
   onProjectIdsChange: (value: Set<string>) => void
 }): React.JSX.Element {
-  const formatDecimal = (value: number): string => value.toFixed(1)
   const periodCards: Array<{ title: string; value: StatisticPeriod }> = [
     { title: localize('当天', 'Today'), value: statistics.today },
     { title: localize('最近一周', 'Last 7 days'), value: statistics.week },
-    { title: localize('最近一月', 'Last 30 days'), value: statistics.month }
+    { title: localize('最近一月', 'Last 30 days'), value: statistics.month },
+    { title: localize('最近一年', 'Last year'), value: statistics.year }
   ]
   return <>
     <header className="topbar page-top-region"><div className="topbar-title"><h1>{localize("统计", "Statistics")}</h1></div></header>
@@ -54,16 +58,17 @@ export function StatisticsPage({ statistics, projects, selectedProjectIds, onPro
             <div className="statistics-metric themed-card-surface overdue"><strong>{statistics.current.overdue}</strong><span>{localize("过期卡片数", "Overdue cards")}</span></div>
             <div className="statistics-metric themed-card-surface important-overdue"><strong>{statistics.current.importantOverdue}</strong><span>{localize("重要过期卡片数", "Important overdue cards")}</span></div>
             <div className="statistics-metric themed-card-surface"><strong>{statistics.current.totalCompletedCards}</strong><span>{localize("总完成卡片数", "Total completed cards")}</span></div>
-            <div className="statistics-metric themed-card-surface tomato"><strong>{formatDecimal(statistics.current.totalPomodoros)}</strong><span>{localize("总番茄时钟个数", "Total focus sessions")}</span></div>
-            <div className="statistics-metric themed-card-surface hours"><strong>{formatDecimal(statistics.current.totalHours)}</strong><span>{localize("总完成番茄小时数", "Total focus hours")}</span></div>
+            <div className="statistics-metric themed-card-surface tomato"><strong>{formatFocusDecimal(statistics.current.totalPomodoros)}</strong><span>{localize("总番茄时钟个数", "Total focus sessions")}</span></div>
+            <div className="statistics-metric themed-card-surface hours"><strong>{formatFocusDecimal(statistics.current.totalHours)}</strong><span>{localize("总完成番茄小时数", "Total focus hours")}</span></div>
           </div>
         </article>
         {periodCards.map(({ title, value }) => <article className="statistics-card themed-card-surface" key={title}>
           <header><span>{title}</span></header>
-          <div className="statistics-metrics">
+          <div className={`statistics-metrics${statistics.habitCount > 0 ? ' four-columns' : ''}`}>
             <div className="statistics-metric themed-card-surface"><strong>{value.completedCards}</strong><span>{localize("完成卡片数", "Completed cards")}</span></div>
-            <div className="statistics-metric themed-card-surface tomato"><strong>{formatDecimal(value.pomodoros)}</strong><span>{localize("完成番茄时钟个数", "Completed focus sessions")}</span></div>
-            <div className="statistics-metric themed-card-surface hours"><strong>{formatDecimal(value.hours)}</strong><span>{localize("完成的番茄时钟小时数", "Focus hours completed")}</span></div>
+            <div className="statistics-metric themed-card-surface tomato"><strong>{formatFocusDecimal(value.pomodoros)}</strong><span>{localize("完成番茄时钟个数", "Completed focus sessions")}</span></div>
+            <div className="statistics-metric themed-card-surface hours"><strong>{formatFocusDecimal(value.hours)}</strong><span>{localize("完成的番茄时钟小时数", "Focus hours completed")}</span></div>
+            {statistics.habitCount > 0 && <div className="statistics-metric themed-card-surface habits"><strong>{value.habitCompletionRate === null ? '—' : `${Math.round(value.habitCompletionRate * 100)}%`}</strong><span>{localize("习惯完成率", "Habit completion rate")}</span></div>}
           </div>
         </article>)}
       </section>

@@ -6,9 +6,10 @@ import { useEffect } from 'react'
 import type { BoardState, ShortcutSettings } from '../../../shared/types'
 import { indexedShortcutMatches, shortcutMatches } from '../utils/shortcuts'
 import type { Project } from '../../../shared/types'
-import { STATUS_VIEW_ID } from '../../../shared/constants'
+import { NOTES_VIEW_ID, STATUS_VIEW_ID } from '../../../shared/constants'
+import { workspaceRepository } from '../platform/electronWorkspaceRepository'
 
-type AppView = 'boards' | 'inbox' | 'flagged' | 'overdue' | 'tags' | 'statistics' | 'settings'
+type AppView = 'boards' | 'inbox' | 'flagged' | 'overdue' | 'habits' | 'tags' | 'statistics' | 'settings'
 type ScheduleTab = 'calendar' | 'schedule' | 'overdue'
 
 export interface UseKeyboardShortcutsParams {
@@ -25,13 +26,16 @@ export interface UseKeyboardShortcutsParams {
   redo: () => void
   onNewSiblingCard: () => void
   onNewChildCard: () => void
+  onEditCardContent: () => void
+  onDeleteSelectedCard: () => boolean
   onMoveCardSelection: (direction: 'up' | 'down' | 'left' | 'right') => boolean
 }
 
 export function useKeyboardShortcuts(params: UseKeyboardShortcutsParams): void {
   const {
     shortcuts, view, activeProjects, activeProjectId, setSearchOpen, setView, setScheduleTab,
-    setActiveProjectId, setState, undo, redo, onNewSiblingCard, onNewChildCard, onMoveCardSelection
+    setActiveProjectId, setState, undo, redo, onNewSiblingCard, onNewChildCard, onEditCardContent,
+    onDeleteSelectedCard, onMoveCardSelection
   } = params
 
   useEffect(() => {
@@ -66,9 +70,24 @@ export function useKeyboardShortcuts(params: UseKeyboardShortcutsParams): void {
         onNewChildCard()
         return
       }
+      if (!editingText && shortcutMatches(event, shortcuts.editCardContent)) {
+        event.preventDefault()
+        onEditCardContent()
+        return
+      }
       if (!editingText && shortcutMatches(event, shortcuts.boards)) {
         event.preventDefault()
         setView('boards')
+        return
+      }
+      if (!editingText && shortcutMatches(event, shortcuts.inboxView)) {
+        event.preventDefault()
+        setView('inbox')
+        return
+      }
+      if (!editingText && shortcutMatches(event, shortcuts.important)) {
+        event.preventDefault()
+        setView('flagged')
         return
       }
       if (!editingText && shortcutMatches(event, shortcuts.tags)) {
@@ -88,6 +107,10 @@ export function useKeyboardShortcuts(params: UseKeyboardShortcutsParams): void {
       }
       if (editingText) return
       if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+        if (event.key === 'Backspace' && onDeleteSelectedCard()) {
+          event.preventDefault()
+          return
+        }
         const direction = ({ ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' } as const)[event.key as 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight']
         if (direction && onMoveCardSelection(direction)) {
           event.preventDefault()
@@ -109,12 +132,17 @@ export function useKeyboardShortcuts(params: UseKeyboardShortcutsParams): void {
         event.preventDefault()
         setState((current) => {
           if (!current) return current
-          const projectViews = current.tagViewSettings[activeProjectId] || { activeViewId: null, views: [], statusViewBoardOrder: [], statusViewBoardHeights: {}, statusViewWaitingMergeRepeats: true }
-          const orderedViewIds: Array<string | null> = [null, STATUS_VIEW_ID, ...projectViews.views.filter((item) => item.pinned).map((item) => item.id)]
+          const projectViews = current.tagViewSettings[activeProjectId] || { activeViewId: null, projectInboxVisible: true, taskViewPinned: true, statusViewPinned: true, notesViewPinned: true, notesShowArchived: false, notesHideEmptyContainers: false, views: [], statusViewBoardOrder: [], statusViewBoardHeights: {}, statusViewWaitingMergeRepeats: true }
+          const orderedViewIds: Array<string | null> = [
+            ...(projectViews.taskViewPinned ? [null] : []),
+            ...(projectViews.statusViewPinned ? [STATUS_VIEW_ID] : []),
+            ...(projectViews.notesViewPinned ? [NOTES_VIEW_ID] : []),
+            ...projectViews.views.filter((item) => item.pinned).map((item) => item.id)
+          ]
           const activeViewId = orderedViewIds[viewIndex - 1]
           if (activeViewId === undefined) return current
           const next = { ...current, tagViewSettings: { ...current.tagViewSettings, [activeProjectId]: { ...projectViews, activeViewId } } }
-          void window.api.saveBoards(next).catch((error) => console.error('保存快捷键切换视图失败', error))
+          void workspaceRepository.patchViewSettings({ [activeProjectId]: next.tagViewSettings[activeProjectId] }).catch((error) => console.error('保存快捷键切换视图失败', error))
           return next
         })
         return
@@ -128,11 +156,11 @@ export function useKeyboardShortcuts(params: UseKeyboardShortcutsParams): void {
       setState((current) => {
         if (!current) return current
         const next = { ...current, lastProjectId: project.id }
-        void window.api.saveBoards(next).catch((error) => console.error('保存快捷键切换项目失败', error))
+        void workspaceRepository.saveNavigation(project.id, current.lastView).catch((error) => console.error('保存快捷键切换项目失败', error))
         return next
       })
     }
     window.addEventListener('keydown', handleAppShortcut)
     return () => window.removeEventListener('keydown', handleAppShortcut)
-  }, [activeProjectId, activeProjects, onMoveCardSelection, onNewChildCard, onNewSiblingCard, redo, setActiveProjectId, setScheduleTab, setSearchOpen, setState, setView, shortcuts, undo, view])
+  }, [activeProjectId, activeProjects, onDeleteSelectedCard, onEditCardContent, onMoveCardSelection, onNewChildCard, onNewSiblingCard, redo, setActiveProjectId, setScheduleTab, setSearchOpen, setState, setView, shortcuts, undo, view])
 }

@@ -1,13 +1,16 @@
 // Central IPC registration — every ipcMain.handle that this app exposes
 // registers here. Dependencies come in as explicit capability parameters so
 // this file stays unit-testable and import-safe from the lifecycle orchestrator.
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } from 'electron'
 import { is } from '@electron-toolkit/utils'
 import { mainWindow, setAppLanguage, setFocusDisplaySettings, statusBarTray } from '../system/appState'
 import { mainLocalize } from '../system/localize'
 import type { DockFocusState, StatusBarFocus } from '../system/appState'
 import * as storage from '../storage'
+import { getPurchaseStatus, purchasePro, restorePurchases } from '../system/purchaseManager'
+import { finishMainWindowClose } from '../windows/mainWindow'
+import type { KernelWriteRuntime } from '../kernel/kernelWriteRuntime'
 
 export interface IpcCapabilities {
   setDockMenu: (state: DockFocusState) => void
@@ -16,11 +19,38 @@ export interface IpcCapabilities {
   unregisterShortcutForCapture: () => void
   restoreShortcutAfterCapture: () => boolean
   appIconPath: string
+  refreshReminders: () => void
+  refreshSyncTransport: () => Promise<void>
+  suspendSyncTransport: () => void
+  loadSyncConnection: () => Promise<import('../../shared/types').SyncConnectionInfo>
+  configureS3Sync: (settings: unknown) => Promise<import('../../shared/types').SyncConnectionInfo>
+  listRemoteSyncWorkspaces: () => Promise<import('../../shared/types').RemoteSyncWorkspace[]>
+  importRemoteSyncWorkspace: (workspaceId: unknown) => Promise<string>
+  deleteRemoteSyncWorkspace: (workspaceId: unknown) => Promise<boolean>
+  loadWorkspaceSyncSettings: () => Promise<import('../../shared/types').WorkspaceSyncSetting[]>
+  setWorkspaceSyncEnabled: (workspaceId: unknown, enabled: unknown) => Promise<boolean>
+  requestSyncNow: () => Promise<boolean>
+  loadSyncRuntimeState: () => import('../../shared/types').SyncRuntimeState
+  disconnectSyncConnection: () => Promise<import('../../shared/types').SyncConnectionInfo>
+  kernelWriter?: Pick<KernelWriteRuntime, 'loadProjectBoardShells' | 'loadBoardCardPage' | 'createProject' | 'patchProject' | 'saveProjectLifecycle' | 'permanentlyDeleteProject' | 'createKanban' | 'patchKanban' | 'restoreKanban' | 'permanentlyDeleteKanban' | 'createTag' | 'patchTag' | 'canCreateTaskCards' | 'createTaskCards' | 'canPatchTaskCard' | 'patchTaskCard' | 'listDueRecurrenceRules' | 'expandRecurrenceRule' | 'loadTaskStatistics' | 'loadFocusStatistics' | 'loadCalendarCards' | 'loadScheduleCards' | 'loadOverdueCards' | 'loadImportantCards' | 'loadTagCards' | 'countTagCards' | 'loadProjectStatusCards' | 'searchWorkspace' | 'loadChildCards' | 'loadHierarchySummary' | 'loadHierarchyStatistics' | 'loadKanbanStatistics' | 'hasActiveProjectNotes' | 'loadWorkspaceSummary' | 'loadDeletionImpact' | 'loadDataManagementPage' | 'loadCardEntities' | 'loadCardContext' | 'loadCardExecutionContext' | 'loadCardExecutionContexts' | 'loadSyncConflicts' | 'loadSyncStatus' | 'resolveSyncConflict' | 'searchReferenceTargets' | 'loadBacklinks' | 'loadCardReferences' | 'resolveReference' | 'setCardReference' | 'patchAppState' | 'canRecordFocusCredit' | 'recordFocusCredit' | 'canSaveFocusState' | 'saveFocusState' | 'canReorderTaskCards' | 'reorderTaskCards' | 'canRestoreTaskCard' | 'restoreTaskCard' | 'canPermanentlyDeleteTaskCard' | 'permanentlyDeleteTaskCard' | 'loadHabitPage' | 'createHabit' | 'updateHabit' | 'setHabitLifecycle' | 'setHabitCheckin' | 'loadNoteBlockDocument' | 'saveNoteBlockDocument'>
 }
 
 // eslint-disable-next-line max-lines-per-function
 export function registerIpcHandlers(capabilities: IpcCapabilities): void {
   const { setDockMenu, syncFocus, registerShortcut, unregisterShortcutForCapture, restoreShortcutAfterCapture, appIconPath } = capabilities
+  let pendingCreateLocation: { path: string; bookmark?: string } | null = null
+  const notifyEntityChanges = (changes: import('../../shared/types').RemoteEntityChange[]): void => {
+    if (!changes.length || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
+    mainWindow.webContents.send('workspace:entities-changed', changes)
+  }
+  const rebindSyncInBackground = (): void => {
+    void capabilities.refreshSyncTransport().catch((error) => console.error('Could not rebind workspace sync', error))
+  }
+  ipcMain.handle('app:close-flush-complete', (event) => {
+    const window = BrowserWindow.fromWebContents(event.sender)
+    if (window) finishMainWindowClose(window)
+    return true
+  })
 
   ipcMain.handle('app:get-system-info', () => ({
     appVersion: app.getVersion(),
@@ -49,14 +79,16 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     return true
   })
 
-  ipcMain.handle('focus:set-status-bar', (_event, focus: unknown, language: unknown, settings: unknown) => {
+  ipcMain.handle('focus:set-status-bar', async (_event, focus: unknown, language: unknown, settings: unknown) => {
     setAppLanguage(language === 'en' ? 'en' : 'zh-CN')
     const display = settings as { dockTimerEnabled?: unknown; statusBarTimerEnabled?: unknown } | null
     setFocusDisplaySettings({
       dockTimerEnabled: display?.dockTimerEnabled !== false,
       statusBarTimerEnabled: display?.statusBarTimerEnabled !== false
     })
-    storage.saveFocusState(focus)
+    if (capabilities.kernelWriter?.canSaveFocusState(focus)) {
+      try { await capabilities.kernelWriter.saveFocusState(focus) } catch { storage.saveFocusState(focus) }
+    } else storage.saveFocusState(focus)
     syncFocus(focus)
     return process.platform === 'darwin' && Boolean(statusBarTray && !statusBarTray.isDestroyed())
   })
@@ -79,6 +111,7 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     if (typeof title !== 'string' || typeof content !== 'string') throw new TypeError(mainLocalize('快速收件内容格式无效', 'Invalid Quick Inbox content'))
     const card = storage.addQuickInboxCard(title, content)
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('inbox:quick-added', card)
+    notifyEntityChanges([{ entityType: 'card', entityId: card.id, operation: 'upsert', boardId: card.boardId, fields: ['*'] }])
     BrowserWindow.fromWebContents(event.sender)?.close()
     return card
   })
@@ -88,47 +121,544 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     return true
   })
 
-  ipcMain.handle('boards:load', () => storage.loadBoardState())
+  ipcMain.handle('boards:load', () => {
+    const startedAt = performance.now()
+    const state = storage.loadInitialBoardState()
+    if (is.dev) console.info(`[startup] initial workspace batch loaded in ${(performance.now() - startedAt).toFixed(1)}ms (${state.boards.length} kanbans)`)
+    return state
+  })
+  ipcMain.handle('boards:save-visit-history', (_event, history: unknown) => storage.saveVisitHistory(history))
 
-  ipcMain.handle('boards:save', (_event, state: unknown) => {
-    const saved = storage.saveBoardState(state)
-    const candidate = state as { focus?: { running?: unknown } | null; shortcuts?: { inbox?: unknown }; displaySettings?: { dockTimerEnabled?: unknown; statusBarTimerEnabled?: unknown } } | null
-    const accelerator = candidate?.shortcuts?.inbox
-    if (typeof accelerator === 'string' && accelerator) void registerShortcut(accelerator)
-    const nextFocusState: DockFocusState = candidate?.focus
-      ? candidate.focus.running === true ? 'running' : 'paused'
-      : 'none'
-    setDockMenu(nextFocusState)
-    setFocusDisplaySettings({
-      dockTimerEnabled: candidate?.displaySettings?.dockTimerEnabled !== false,
-      statusBarTimerEnabled: candidate?.displaySettings?.statusBarTimerEnabled !== false
-    })
-    syncFocus(candidate?.focus)
-    return saved
+  ipcMain.handle('boards:load-project-board-shells', async (_event, projectId: unknown) => {if(capabilities.kernelWriter&&typeof projectId==='string')try{return await capabilities.kernelWriter.loadProjectBoardShells(projectId)}catch(error){console.error('[kernel] kanban shells fallback',error)}return storage.loadProjectBoardShells(projectId)})
+
+  ipcMain.handle('boards:load-card-page', async (_event, boardId: unknown, cursor: unknown, limit: unknown, query: unknown) => {if(capabilities.kernelWriter&&typeof boardId==='string')try{return await capabilities.kernelWriter.loadBoardCardPage(boardId,cursor as import('../../shared/types').BoardCardPageCursor|null,Number(limit)||30,query as import('../../shared/types').BoardCardPageQuery)}catch(error){console.error('[kernel] card page fallback',error)}return storage.loadBoardCardPage(boardId,cursor,limit,query)})
+  ipcMain.handle('cards:load-children', async (_event, parentId: unknown, cursor: unknown, limit: unknown, query: unknown) => {
+    if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadChildCards(String(parentId??''),cursor as import('../../shared/types').BoardCardPageCursor|null,Number(limit),query as import('../../shared/types').BoardCardPageQuery|null)}catch(error){console.error('[kernel] child cards fallback',error)}
+    return storage.loadCardChildren(parentId,cursor,limit,query)
+  })
+  ipcMain.handle('notes:load-task-groups', (_event, boardId: unknown, now: unknown) => storage.loadNoteTaskGroups(boardId, now))
+  ipcMain.handle('notes:load-task-group-cards', (_event, noteId: unknown, boardId: unknown, cursor: unknown, limit: unknown, query: unknown) =>
+    storage.loadNoteTaskGroupCards(noteId, boardId, cursor, limit, query))
+
+  ipcMain.handle('workspace:search', async (_event, query: unknown, filters: unknown, cursor: unknown, limit: unknown) => {
+    if (capabilities.kernelWriter) try { return await capabilities.kernelWriter.searchWorkspace(String(query ?? ''), filters as import('../../shared/types').SearchFilterSettings, cursor as import('../../shared/types').SearchPageCursor | null, Number(limit)) } catch (error) { console.error('[kernel] search fallback', error) }
+    return storage.searchWorkspace(query, filters, cursor, limit)
+  })
+  ipcMain.handle('cards:load-context', async (_event, cardId: unknown) => {if(capabilities.kernelWriter&&typeof cardId==='string')try{return await capabilities.kernelWriter.loadCardContext(cardId)}catch(error){console.error('[kernel] card context fallback',error)}return storage.loadCardContext(cardId)})
+  ipcMain.handle('cards:load-execution-context', async (_event, cardId: unknown) => {if(capabilities.kernelWriter&&typeof cardId==='string')try{return await capabilities.kernelWriter.loadCardExecutionContext(cardId)}catch(error){console.error('[kernel] execution context fallback',error)}return storage.loadCardExecutionContext(cardId)})
+  ipcMain.handle('cards:load-execution-contexts', async (_event, cardIds: unknown) => {if(capabilities.kernelWriter&&Array.isArray(cardIds))try{return await capabilities.kernelWriter.loadCardExecutionContexts(cardIds.filter((id):id is string=>typeof id==='string'))}catch(error){console.error('[kernel] execution contexts fallback',error)}return storage.loadCardExecutionContexts(cardIds)})
+  ipcMain.handle('cards:load-entities', async (_event, cardIds: unknown) => {if(capabilities.kernelWriter&&Array.isArray(cardIds))try{return await capabilities.kernelWriter.loadCardEntities(cardIds.filter((id):id is string=>typeof id==='string'))}catch(error){console.error('[kernel] card entities fallback',error)}return storage.loadCardEntities(cardIds)})
+  ipcMain.handle('cards:load-hierarchy-summary', async (_event, cardId: unknown) => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadHierarchySummary(String(cardId??''))}catch(error){console.error('[kernel] hierarchy summary fallback',error)}return storage.loadCardHierarchySummary(cardId)})
+  ipcMain.handle('cards:load-hierarchy-statistics', async (_event, cardIds: unknown, now: unknown) => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadHierarchyStatistics(cardIds as string[],String(now??''))}catch(error){console.error('[kernel] hierarchy statistics fallback',error)}return storage.loadCardHierarchyStatistics(cardIds,now)})
+  ipcMain.handle('boards:load-statistics', async (_event, boardIds: unknown) => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadKanbanStatistics(boardIds as string[])}catch(error){console.error('[kernel] kanban statistics fallback',error)}return storage.loadBoardStatistics(boardIds)})
+  ipcMain.handle('projects:has-active-notes', async (_event, projectId: unknown) => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.hasActiveProjectNotes(String(projectId??''))}catch(error){console.error('[kernel] project notes fallback',error)}return storage.hasActiveProjectNotes(projectId)})
+  ipcMain.handle('workspace:load-summary', async () => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadWorkspaceSummary()}catch(error){console.error('[kernel] workspace summary fallback',error)}return storage.loadWorkspaceSummary()})
+  ipcMain.handle('sync:load-status', async () => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadSyncStatus()}catch(error){console.error('[kernel] sync status fallback',error)}return storage.loadSyncStatus()})
+  ipcMain.handle('sync:get-connection', () => capabilities.loadSyncConnection())
+  ipcMain.handle('sync:configure-s3', (_event, settings: unknown) => capabilities.configureS3Sync(settings))
+  ipcMain.handle('sync:list-remote-workspaces', () => capabilities.listRemoteSyncWorkspaces())
+  ipcMain.handle('sync:import-remote-workspace', (_event, workspaceId: unknown) => capabilities.importRemoteSyncWorkspace(workspaceId))
+  ipcMain.handle('sync:delete-remote-workspace', (_event, workspaceId: unknown) => capabilities.deleteRemoteSyncWorkspace(workspaceId))
+  ipcMain.handle('sync:load-workspace-settings', () => capabilities.loadWorkspaceSyncSettings())
+  ipcMain.handle('sync:set-workspace-enabled', (_event, workspaceId: unknown, enabled: unknown) => capabilities.setWorkspaceSyncEnabled(workspaceId, enabled))
+  ipcMain.handle('sync:run-now', () => capabilities.requestSyncNow())
+  ipcMain.handle('sync:get-runtime-state', () => capabilities.loadSyncRuntimeState())
+  ipcMain.handle('sync:disconnect', () => capabilities.disconnectSyncConnection())
+  ipcMain.handle('sync:load-conflicts', async (_event, limit: unknown) => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadSyncConflicts(Number(limit)||50)}catch(error){console.error('[kernel] sync conflicts fallback',error)}return storage.loadSyncConflicts(limit)})
+  ipcMain.handle('sync:resolve-conflict', async (_event, id: unknown, resolution: unknown) => {
+    let change: import('../../application/sync/types').SyncEntityChange|null
+    if(capabilities.kernelWriter&&typeof id==='string'&&(resolution==='keep_local'||resolution==='use_remote'))try{change=await capabilities.kernelWriter.resolveSyncConflict(id,resolution)}catch(error){console.error('[kernel] resolve conflict fallback',error);change=storage.resolveSyncConflict(id,resolution)}else change=storage.resolveSyncConflict(id,resolution)
+    if (change && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('workspace:entities-changed', [change])
+    return Boolean(change) || resolution === 'keep_local'
+  })
+  ipcMain.handle('data-management:load-page', async (_event, lifecycle: unknown, limit: unknown, locate: unknown) => {
+    if (capabilities.kernelWriter && (lifecycle === 'archived' || lifecycle === 'deleted')) try { return await capabilities.kernelWriter.loadDataManagementPage(lifecycle, Number(limit), locate as {type:'project'|'board'|'card'|'habit'|'tag';id:string}|null) } catch(error) { console.error('[kernel] data management fallback',error) }
+    return storage.loadDataManagementPage(lifecycle, limit, locate)
+  })
+  ipcMain.handle('data-management:deletion-impact', async (_event, type: unknown, id: unknown) => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadDeletionImpact(type as 'project'|'board'|'card'|'habit'|'tag',String(id??''))}catch(error){console.error('[kernel] deletion impact fallback',error)}return storage.loadPermanentDeletionImpact(type,id)})
+  ipcMain.handle('statistics:load-focus', async (_event, projectIds: unknown, todayStart: unknown, weekStart: unknown, monthStart: unknown, yearStart: unknown) => {
+    if (capabilities.kernelWriter && Array.isArray(projectIds) && projectIds.every((id) => typeof id === 'string')
+      && [todayStart, weekStart, monthStart, yearStart].every((value) => typeof value === 'string')) {
+      try {
+        return await capabilities.kernelWriter.loadFocusStatistics(
+          projectIds, todayStart as string, weekStart as string, monthStart as string, yearStart as string
+        )
+      } catch (error) {
+        console.error('[kernel] focus statistics fallback', error)
+      }
+    }
+    return storage.loadFocusStatistics(projectIds, todayStart, weekStart, monthStart, yearStart)
+  })
+  ipcMain.handle('statistics:load-tasks', async (_event, projectIds: unknown, now: unknown, todayStart: unknown, weekStart: unknown, monthStart: unknown, yearStart: unknown) => {
+    if (capabilities.kernelWriter && Array.isArray(projectIds) && projectIds.every((id) => typeof id === 'string')
+      && [now, todayStart, weekStart, monthStart, yearStart].every((value) => typeof value === 'string')) {
+      try {
+        return await capabilities.kernelWriter.loadTaskStatistics(
+          projectIds, now as string, todayStart as string, weekStart as string, monthStart as string, yearStart as string
+        )
+      } catch (error) {
+        console.error('[kernel] task statistics fallback', error)
+      }
+    }
+    return storage.loadTaskStatistics(projectIds, now, todayStart, weekStart, monthStart, yearStart)
+  })
+  ipcMain.handle('statistics:load-habits', (_event, projectIds: unknown, todayStart: unknown, weekStart: unknown, monthStart: unknown, yearStart: unknown) =>
+    storage.loadHabitStatistics(projectIds, todayStart, weekStart, monthStart, yearStart))
+  ipcMain.handle('reminders:load-card', (_event, cardId: unknown) => storage.loadCardReminderSettings(cardId))
+  ipcMain.handle('reminders:save-card', (_event, cardId: unknown, specs: unknown) => {
+    const result = storage.saveCardReminderSettings(cardId, specs)
+    capabilities.refreshReminders()
+    return result
+  })
+  ipcMain.handle('habits:load-page', async (_event, start: unknown, end: unknown, projectIds: unknown) => {
+    const scopedIds = Array.isArray(projectIds) && projectIds.every((id) => typeof id === 'string') ? projectIds : []
+    if (!scopedIds.length && capabilities.kernelWriter && typeof start === 'string' && typeof end === 'string') {
+      try { return await capabilities.kernelWriter.loadHabitPage(start, end) } catch (error) { console.error('[kernel] habit page fallback', error) }
+    }
+    return storage.loadHabitPage(start, end, scopedIds)
+  })
+  ipcMain.handle('habits:create', async (_event, input: unknown) => {
+    if (capabilities.kernelWriter) try { return await capabilities.kernelWriter.createHabit(input as import('../../shared/types').HabitInput) } catch (error) { console.error('[kernel] create habit fallback', error) }
+    return storage.createHabit(input)
+  })
+  ipcMain.handle('habits:update', async (_event, id: unknown, input: unknown) => {
+    if (capabilities.kernelWriter && typeof id === 'string') try { return await capabilities.kernelWriter.updateHabit(id, input as import('../../shared/types').HabitInput) } catch (error) { console.error('[kernel] update habit fallback', error) }
+    return storage.updateHabit(id, input)
+  })
+  ipcMain.handle('habits:archive', async (_event, id: unknown) => {
+    if (capabilities.kernelWriter && typeof id === 'string') try { return await capabilities.kernelWriter.setHabitLifecycle(id, true) } catch (error) { console.error('[kernel] archive habit fallback', error) }
+    return storage.archiveHabit(id)
+  })
+  ipcMain.handle('habits:delete', async (_event, id: unknown) => {
+    if (capabilities.kernelWriter && typeof id === 'string') try { return await capabilities.kernelWriter.setHabitLifecycle(id, false) } catch (error) { console.error('[kernel] delete habit fallback', error) }
+    return storage.deleteHabit(id)
+  })
+  ipcMain.handle('habits:set-checkin', async (_event, habitId: unknown, date: unknown, value: unknown, note: unknown) => {
+    if (capabilities.kernelWriter && typeof habitId === 'string' && typeof date === 'string' && typeof value === 'number' && typeof note === 'string') {
+      try { return await capabilities.kernelWriter.setHabitCheckin(habitId, date, value, note) } catch (error) { console.error('[kernel] habit check-in fallback', error) }
+    }
+    return storage.setHabitCheckin(habitId, date, value, note)
+  })
+  ipcMain.handle('global-cards:load-overdue', async (_event, query: unknown, cursor: unknown, limit: unknown) => {
+    if (capabilities.kernelWriter) try { return await capabilities.kernelWriter.loadOverdueCards(query as import('../../shared/types').OverdueCardQuery, cursor as import('../../shared/types').GlobalCardPageCursor | null, Number(limit)) } catch (error) { console.error('[kernel] overdue query fallback', error) }
+    return storage.loadOverdueCards(query, cursor, limit)
+  })
+  ipcMain.handle('global-cards:load-important', async (_event, query: unknown, cursor: unknown, limit: unknown) => {
+    if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadImportantCards(query as import('../../shared/types').ImportantCardQuery,cursor as import('../../shared/types').GlobalCardPageCursor|null,Number(limit))}catch(error){console.error('[kernel] important query fallback',error)}
+    return storage.loadImportantCards(query,cursor,limit)
+  })
+  ipcMain.handle('global-cards:load-schedule', async (_event, query: unknown, cursor: unknown, limit: unknown) => {
+    if (capabilities.kernelWriter) try { return await capabilities.kernelWriter.loadScheduleCards(query as import('../../shared/types').ScheduleCardQuery, cursor as import('../../shared/types').GlobalCardPageCursor | null, Number(limit)) } catch (error) { console.error('[kernel] schedule query fallback', error) }
+    return storage.loadScheduleCards(query, cursor, limit)
+  })
+  ipcMain.handle('global-cards:load-tag', async (_event, query: unknown, cursor: unknown, limit: unknown) => {
+    if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadTagCards(query as import('../../shared/types').TagCardQuery,cursor as import('../../shared/types').GlobalCardPageCursor|null,Number(limit))}catch(error){console.error('[kernel] tag query fallback',error)}
+    return storage.loadTagCards(query,cursor,limit)
+  })
+  ipcMain.handle('global-cards:count-tag', async (_event, query: unknown) => {
+    if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.countTagCards(query as import('../../shared/types').TagCardQuery)}catch(error){console.error('[kernel] tag count fallback',error)}
+    return storage.loadTagCardCount(query)
+  })
+  ipcMain.handle('global-cards:load-project-status', async (_event, query: unknown, cursor: unknown, limit: unknown) => {
+    if (capabilities.kernelWriter) try { return await capabilities.kernelWriter.loadProjectStatusCards(query as import('../../shared/types').ProjectStatusCardQuery, cursor as import('../../shared/types').GlobalCardPageCursor | null, Number(limit)) } catch (error) { console.error('[kernel] project status query fallback', error) }
+    return storage.loadProjectStatusCards(query, cursor, limit)
+  })
+  ipcMain.handle('global-cards:load-calendar', async (_event, query: unknown, cursor: unknown, limit: unknown) => {
+    if (capabilities.kernelWriter) {
+      try {
+        return await capabilities.kernelWriter.loadCalendarCards(query as import('../../shared/types').CalendarCardQuery,
+          cursor as import('../../shared/types').GlobalCardPageCursor | null, Number(limit))
+      } catch (error) { console.error('[kernel] calendar query fallback', error) }
+    }
+    return storage.loadCalendarCards(query, cursor, limit)
+  })
+  ipcMain.handle('data-management:restore', async (_event, type: unknown, id: unknown) => {
+    const useCardKernel = type === 'card' && typeof id === 'string' && Boolean(capabilities.kernelWriter?.canRestoreTaskCard(id))
+    const useProjectKernel = type === 'project' && typeof id === 'string' && Boolean(capabilities.kernelWriter)
+    const useKanbanKernel = type === 'board' && typeof id === 'string' && Boolean(capabilities.kernelWriter)
+    const useKernel = useCardKernel || useProjectKernel || useKanbanKernel
+    const result = useCardKernel ? await capabilities.kernelWriter!.restoreTaskCard(id as string)
+      : useProjectKernel ? await capabilities.kernelWriter!.saveProjectLifecycle(id as string, null, null)
+        : useKanbanKernel ? await capabilities.kernelWriter!.restoreKanban(id as string)
+          : storage.restoreEntity(type, id)
+    if (!useKernel && result && (type === 'project' || type === 'board' || type === 'card' || type === 'tag') && typeof id === 'string') {
+      notifyEntityChanges([{ entityType: type, entityId: id, operation: 'patch' }])
+    }
+    return result
   })
 
+  ipcMain.handle('boards:create', async (_event, board: unknown) => {
+    const result = capabilities.kernelWriter
+      ? Boolean((await capabilities.kernelWriter.createKanban(board as import('../../shared/types').BoardMetadata)).success)
+      : storage.createBoard(board)
+    const value = board as { id?: unknown; projectId?: unknown } | null
+    if (result && !capabilities.kernelWriter && typeof value?.id === 'string') notifyEntityChanges([{
+      entityType: 'board', entityId: value.id, operation: 'patch', projectId: typeof value.projectId === 'string' ? value.projectId : null
+    }])
+    return result
+  })
+  ipcMain.handle('boards:patch', async (_event, boardId: unknown, patch: unknown) => {
+    const result = capabilities.kernelWriter
+      ? Boolean((await capabilities.kernelWriter.patchKanban(boardId as string, patch as import('../../shared/types').BoardMutationPatch)).success)
+      : storage.patchBoard(boardId, patch)
+    if (result && !capabilities.kernelWriter && typeof boardId === 'string') notifyEntityChanges([{
+      entityType: 'board', entityId: boardId, operation: 'patch', fields: patch && typeof patch === 'object' && !Array.isArray(patch) ? Object.keys(patch) : ['*']
+    }])
+    return result
+  })
+  const patchSharedAppState = async (key: string, patch: unknown, fallback: () => boolean): Promise<boolean> => {
+    if(capabilities.kernelWriter&&patch&&typeof patch==='object'&&!Array.isArray(patch))try{return await capabilities.kernelWriter.patchAppState(key,patch as Record<string,unknown>)}catch(error){console.error('[kernel] app state fallback',error)}
+    return fallback()
+  }
+  ipcMain.handle('settings:patch-display', (_event, patch: unknown) => patchSharedAppState('display_settings',patch,()=>storage.patchDisplaySettings(patch)))
+  ipcMain.handle('settings:patch-inbox', (_event, patch: unknown) => patchSharedAppState('inbox_settings',patch,()=>storage.patchInboxSettings(patch)))
+  ipcMain.handle('settings:patch-important', (_event, patch: unknown) => patchSharedAppState('important_settings',patch,()=>storage.patchImportantSettings(patch)))
+  ipcMain.handle('settings:patch-app-setting', (_event, key: unknown, patch: unknown) => typeof key==='string' ? patchSharedAppState(key,patch,()=>storage.patchAppSetting(key,patch)) : storage.patchAppSetting(key,patch))
+  ipcMain.handle('projects:create', async (_event, project: unknown) => {
+    const result = capabilities.kernelWriter
+      ? Boolean((await capabilities.kernelWriter.createProject(project as import('../../shared/types').Project)).success)
+      : storage.createProject(project)
+    if (result && !capabilities.kernelWriter && project && typeof project === 'object' && 'id' in project && typeof project.id === 'string') {
+      notifyEntityChanges([{ entityType: 'project', entityId: project.id, operation: 'upsert' }])
+    }
+    return result
+  })
+  ipcMain.handle('projects:patch', async (_event, projectId: unknown, patch: unknown) => {
+    const result = capabilities.kernelWriter
+      ? Boolean((await capabilities.kernelWriter.patchProject(projectId as string, patch as import('../../shared/types').ProjectMutationPatch)).success)
+      : storage.patchProject(projectId, patch)
+    if (result && !capabilities.kernelWriter && typeof projectId === 'string') notifyEntityChanges([{
+      entityType: 'project', entityId: projectId, operation: 'patch', fields: patch && typeof patch === 'object' && !Array.isArray(patch) ? Object.keys(patch) : ['*']
+    }])
+    return result
+  })
+  ipcMain.handle('tags:create', async (_event, tag: unknown) => {
+    const result = capabilities.kernelWriter
+      ? Boolean((await capabilities.kernelWriter.createTag(tag as import('../../shared/types').CardTag)).success)
+      : storage.createTag(tag)
+    if (result && !capabilities.kernelWriter && tag && typeof tag === 'object' && 'id' in tag && typeof tag.id === 'string') {
+      notifyEntityChanges([{ entityType: 'tag', entityId: tag.id, operation: 'upsert' }])
+    }
+    return result
+  })
+  ipcMain.handle('tags:patch', async (_event, tagId: unknown, patch: unknown) => {
+    const result = capabilities.kernelWriter
+      ? Boolean((await capabilities.kernelWriter.patchTag(tagId as string, patch as import('../../shared/types').TagMutationPatch)).success)
+      : storage.patchTag(tagId, patch)
+    if (result && !capabilities.kernelWriter && typeof tagId === 'string') notifyEntityChanges([{
+      entityType: 'tag', entityId: tagId, operation: 'patch', fields: patch && typeof patch === 'object' && !Array.isArray(patch) ? Object.keys(patch) : ['*']
+    }])
+    return result
+  })
+  ipcMain.handle('workspace:permanently-delete', async (_event, type: unknown, id: unknown) => {
+    const useCardKernel = type === 'card' && typeof id === 'string' && Boolean(capabilities.kernelWriter?.canPermanentlyDeleteTaskCard(id))
+    const useProjectKernel = type === 'project' && typeof id === 'string' && Boolean(capabilities.kernelWriter)
+    const useKanbanKernel = type === 'board' && typeof id === 'string' && Boolean(capabilities.kernelWriter)
+    const useKernel = useCardKernel || useProjectKernel || useKanbanKernel
+    const result = useCardKernel ? await capabilities.kernelWriter!.permanentlyDeleteTaskCard(id as string)
+      : useProjectKernel ? await capabilities.kernelWriter!.permanentlyDeleteProject(id as string)
+        : useKanbanKernel ? await capabilities.kernelWriter!.permanentlyDeleteKanban(id as string)
+          : storage.permanentlyDelete(type, id)
+    if (result && (type === 'project' || type === 'board' || type === 'card' || type === 'tag') && typeof id === 'string') {
+      if (!useKernel) notifyEntityChanges([{ entityType: type, entityId: id, operation: 'delete' }])
+    }
+    return result
+  })
+
+  ipcMain.handle('boards:save-navigation', (_event, lastProjectId: unknown, lastView: unknown) =>
+    storage.saveNavigationState(lastProjectId, lastView))
+
+  ipcMain.handle('boards:patch-view-settings', async (_event, settings: unknown) => {
+    if (capabilities.kernelWriter && settings && typeof settings === 'object' && !Array.isArray(settings)) try { return await capabilities.kernelWriter.patchAppState('tag_view_settings', settings as Record<string, unknown>) } catch(error) { console.error('[kernel] tag view settings fallback',error) }
+    return storage.patchTagViewSettings(settings)
+  })
+
+  ipcMain.handle('boards:patch-page-focus-target', (_event, pageKey: unknown, target: unknown) => storage.patchPageFocusTarget(pageKey, target))
+
+  ipcMain.handle('boards:save-page-navigation', (_event, navigation: unknown) => storage.savePageNavigation(navigation))
+
+  ipcMain.handle('boards:patch-page-filter-settings', async (_event, patch: unknown) => {
+    if (capabilities.kernelWriter && patch && typeof patch === 'object' && !Array.isArray(patch)) try { return await capabilities.kernelWriter.patchAppState('page_filter_settings', patch as Record<string, unknown>) } catch(error) { console.error('[kernel] page filter settings fallback',error) }
+    return storage.patchPageFilterSettings(patch)
+  })
+
+  ipcMain.handle('boards:save-card-content', async (_event, cardId: unknown, content: unknown) => {
+    const typedId = typeof cardId === 'string' ? cardId : ''
+    const patch = { content } as import('../../shared/types').CardMutationPatch
+    const useKernel = typeof content === 'string' && Boolean(capabilities.kernelWriter?.canPatchTaskCard(typedId, patch))
+    const card = useKernel
+      ? (await capabilities.kernelWriter!.patchTaskCard(typedId, patch)).card
+      : storage.saveCardContent(cardId, content)
+    if (!useKernel) notifyEntityChanges([{ entityType: 'card', entityId: card.id, operation: 'patch', boardId: card.boardId, fields: ['content'] }])
+    return card
+  })
+  // A renderer is not allowed to finish unloading until its final note draft
+  // reaches SQLite. This synchronous path is used only from beforeunload; all
+  // ordinary typing continues through the asynchronous narrow write above.
+  ipcMain.on('boards:flush-card-content', (event, cardId: unknown, content: unknown) => {
+    try {
+      const card = storage.saveCardContent(cardId, content)
+      notifyEntityChanges([{ entityType: 'card', entityId: card.id, operation: 'patch', boardId: card.boardId, fields: ['content'] }])
+      event.returnValue = true
+    } catch (error) {
+      console.error('Failed to flush note content before unload', error)
+      event.returnValue = false
+    }
+  })
+  ipcMain.handle('projects:save-lifecycle', async (_event, projectId: unknown, archivedAt: unknown, deletedAt: unknown) => {
+    const useKernel = Boolean(capabilities.kernelWriter) && typeof projectId === 'string'
+      && (archivedAt === null || typeof archivedAt === 'string') && (deletedAt === null || typeof deletedAt === 'string')
+    const result = useKernel
+      ? await capabilities.kernelWriter!.saveProjectLifecycle(projectId as string, archivedAt as string | null, deletedAt as string | null)
+      : storage.saveProjectLifecycle(projectId, archivedAt, deletedAt)
+    if (result && !useKernel && typeof projectId === 'string') notifyEntityChanges([{ entityType: 'project', entityId: projectId, operation: 'patch' }])
+    return result
+  })
+
+  ipcMain.handle('notes:save-image', async (_event, value: unknown, mimeType: unknown) => {
+    if (!(value instanceof Uint8Array) || typeof mimeType !== 'string') {
+      throw new TypeError(mainLocalize('图片数据无效', 'Invalid image data'))
+    }
+    return storage.saveNoteImage(value, mimeType)
+  })
+  ipcMain.handle('notes:load-outline-folds', (_event, projectId: unknown) => storage.loadNotesOutlineFolds(projectId))
+  ipcMain.handle('notes:save-outline-folds', (_event, projectId: unknown, folds: unknown) => storage.saveNotesOutlineFolds(projectId, folds))
+  ipcMain.handle('notes:load-block-folds', (_event, noteId: unknown) => storage.loadNoteBlockFolds(noteId))
+  ipcMain.handle('notes:save-block-folds', (_event, noteId: unknown, blockIds: unknown) => storage.saveNoteBlockFolds(noteId, blockIds))
+  ipcMain.handle('notes:load-block-document', async (_event, noteId: unknown) => {
+    if (capabilities.kernelWriter && typeof noteId === 'string') {
+      return capabilities.kernelWriter.loadNoteBlockDocument(noteId)
+    }
+    return storage.loadNoteDocument(noteId)
+  })
+  ipcMain.handle('notes:load-versions', (_event, noteId: unknown, cursor: unknown, limit: unknown) => storage.loadNoteVersions(noteId, cursor, limit))
+  ipcMain.handle('notes:create-version', (_event, noteId: unknown, name: unknown) => storage.captureCurrentNoteVersion(noteId, 'manual', name))
+  ipcMain.handle('notes:restore-version', (_event, noteId: unknown, versionId: unknown) => {
+    const restored = storage.restoreNoteVersion(noteId, versionId)
+    if (typeof noteId === 'string') notifyEntityChanges([
+      { entityType: 'note_document', entityId: noteId, operation: 'patch', fields: ['document'] },
+      { entityType: 'card', entityId: noteId, operation: 'patch', fields: ['content'] }
+    ])
+    return restored
+  })
+  ipcMain.handle('notes:set-version-pinned', (_event, noteId: unknown, versionId: unknown, pinned: unknown) => storage.setNoteVersionPinned(noteId, versionId, pinned))
+  ipcMain.handle('notes:delete-version', (_event, noteId: unknown, versionId: unknown) => storage.deleteNoteVersion(noteId, versionId))
+  ipcMain.handle('notes:search-reference-targets', async (_event, query: unknown, limit: unknown) => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.searchReferenceTargets(String(query??''),Number(limit))}catch(error){console.error('[kernel] reference search fallback',error)}return storage.searchNoteReferenceTargets(query,limit)})
+  ipcMain.handle('notes:load-backlinks', async (_event, targetType: unknown, targetId: unknown) => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadBacklinks(targetType as 'note'|'note_block'|'card',String(targetId??''))}catch(error){console.error('[kernel] backlinks fallback',error)}return storage.loadEntityBacklinks(targetType,targetId)})
+  ipcMain.handle('cards:load-references', async (_event, cardId: unknown) => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadCardReferences(String(cardId??''))}catch(error){console.error('[kernel] card references fallback',error)}return storage.loadCardReferences(cardId)})
+  ipcMain.handle('references:resolve-target', async (_event, targetType: unknown, targetId: unknown) => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.resolveReference(targetType as 'note'|'note_block'|'card',String(targetId??''))}catch(error){console.error('[kernel] reference resolve fallback',error)}return storage.resolveReferenceTarget(targetType,targetId)})
+  ipcMain.handle('cards:add-reference', async (_event, cardId: unknown, targetType: unknown, targetId: unknown, kind: unknown) => {
+    const useKernel = kind === undefined || kind === null || kind === 'inline'
+    const result = capabilities.kernelWriter && useKernel
+      ? await capabilities.kernelWriter.setCardReference(String(cardId??''),targetType as 'note'|'note_block'|'card',String(targetId??''),true).catch(()=>storage.addCardReference(cardId,targetType,targetId,kind))
+      : storage.addCardReference(cardId, targetType, targetId, kind)
+    if (result && typeof cardId === 'string') notifyEntityChanges([{ entityType: 'card', entityId: cardId, operation: 'patch', fields: ['referenceCount'] }])
+    return result
+  })
+  ipcMain.handle('cards:remove-reference', async (_event, cardId: unknown, targetType: unknown, targetId: unknown, kind: unknown) => {
+    const useKernel = kind === undefined || kind === null || kind === 'inline'
+    const result = capabilities.kernelWriter && useKernel
+      ? await capabilities.kernelWriter.setCardReference(String(cardId??''),targetType as 'note'|'note_block'|'card',String(targetId??''),false).catch(()=>storage.removeCardReference(cardId,targetType,targetId,kind))
+      : storage.removeCardReference(cardId, targetType, targetId, kind)
+    if (result && typeof cardId === 'string') notifyEntityChanges([{ entityType: 'card', entityId: cardId, operation: 'patch', fields: ['referenceCount'] }])
+    return result
+  })
+  ipcMain.handle('notes:save-block-document', async (_event, noteId: unknown, input: unknown) => {
+    if (capabilities.kernelWriter && typeof noteId === 'string' && input && typeof input === 'object') {
+      const before = new Set(storage.loadBoundTaskIdsForNote(noteId))
+      const result = await capabilities.kernelWriter.saveNoteBlockDocument(noteId, input as import('../../shared/types').SaveNoteBlockDocumentInput)
+      const after = new Set(storage.loadBoundTaskIdsForNote(noteId))
+      const affected = [...new Set([...before, ...after])].filter((taskId) => before.has(taskId) !== after.has(taskId))
+      notifyEntityChanges([
+        { entityType: 'card', entityId: noteId, operation: 'patch', fields: ['content'] },
+        ...affected.map((entityId) => ({ entityType: 'card' as const, entityId, operation: 'patch' as const,
+          fields: ['sourceNoteId', 'sourceNoteBlockId', 'sourceNoteMissing'] }))
+      ])
+      return { ...result, ...(affected.length ? { affectedSourceTaskIds: affected } : {}) }
+    }
+    const result = storage.saveNoteBlockDocument(noteId, input)
+    notifyEntityChanges([{ entityType: 'card', entityId: result.noteId, operation: 'patch', fields: ['content'] }])
+    if (result.affectedSourceTaskIds?.length) notifyEntityChanges(result.affectedSourceTaskIds.map((entityId) => ({
+      entityType: 'card' as const, entityId, operation: 'patch' as const,
+      fields: ['sourceNoteId', 'sourceNoteBlockId', 'sourceNoteMissing']
+    })))
+    return result
+  })
+  ipcMain.on('notes:flush-block-document', (event, noteId: unknown, input: unknown) => {
+    try {
+      storage.saveNoteBlockDocument(noteId, input)
+      event.returnValue = true
+    } catch (error) {
+      console.error('Failed to flush block note before unload', error)
+      event.returnValue = false
+    }
+  })
+
+  ipcMain.handle('cards:create', async (_event, cards: unknown) => {
+    const typedCards = Array.isArray(cards) ? cards as import('../../shared/types').BoardCard[] : []
+    const useKernel = Boolean(capabilities.kernelWriter?.canCreateTaskCards(typedCards))
+    const result = useKernel
+      ? Boolean((await capabilities.kernelWriter!.createTaskCards(typedCards)).success)
+      : storage.createCards(cards)
+    const values = Array.isArray(cards) ? cards as Array<{ id?: unknown; boardId?: unknown }> : []
+    if (!useKernel) notifyEntityChanges(values.flatMap((card) => typeof card?.id === 'string'
+      ? [{ entityType: 'card' as const, entityId: card.id, operation: 'upsert' as const, boardId: typeof card.boardId === 'string' ? card.boardId : null, fields: ['*'] }]
+      : []))
+    return result
+  })
+
+  ipcMain.handle('cards:patch', async (_event, cardId: unknown, patch: unknown, expectedVersion: unknown) => {
+    const typedId = typeof cardId === 'string' ? cardId : ''
+    const typedPatch = patch && typeof patch === 'object' && !Array.isArray(patch)
+      ? patch as import('../../shared/types').CardMutationPatch : {}
+    // Bound task writes must update the task and its source note in one SQLite
+    // transaction. Route those through the TypeScript repository even when
+    // the optional kernel writer is active.
+    const shouldUseKernel = !storage.cardHasActiveSourceNote(typedId)
+      && Boolean(capabilities.kernelWriter?.canPatchTaskCard(typedId, typedPatch))
+    let usedKernel = false
+    let result: import('../../shared/types').CardMutationResult
+    if (shouldUseKernel) {
+      try {
+        result = await capabilities.kernelWriter!.patchTaskCard(typedId, typedPatch)
+        usedKernel = true
+      } catch (error) {
+        // Card patches are narrow and idempotent. If the optional development
+        // kernel is temporarily unavailable or loses a SQLite writer race,
+        // apply the same field delta through the main-process repository so a
+        // routine title edit is never lost merely because of transport state.
+        console.error('[kernel] card patch fallback', error)
+        result = storage.patchCard(cardId, patch, expectedVersion)
+      }
+    } else result = storage.patchCard(cardId, patch, expectedVersion)
+    if (usedKernel) {
+      const sourceNoteRevision = storage.syncTaskSourceNote(typedId, typedPatch)
+      if (sourceNoteRevision !== undefined) result = { ...result, sourceNoteRevision }
+    }
+    if (usedKernel && ['availableAt', 'dueAt', 'status', 'executionStatus', 'lifecycleStatus'].some((key) => key in typedPatch)) {
+      storage.reconcileCurrentCardReminders(typedId)
+    }
+    if (['availableAt', 'dueAt', 'status', 'executionStatus', 'lifecycleStatus'].some((key) => key in typedPatch)) capabilities.refreshReminders()
+    const fields = patch && typeof patch === 'object' && !Array.isArray(patch) ? Object.keys(patch) : ['*']
+    if (!usedKernel) notifyEntityChanges([{ entityType: 'card', entityId: result.card.id, operation: 'patch', boardId: result.card.boardId, fields }])
+    if (result.affectedSourceTaskIds?.length) notifyEntityChanges(result.affectedSourceTaskIds.map((entityId) => ({
+      entityType: 'card' as const, entityId, operation: 'patch' as const, fields: ['sourceNoteMissing']
+    })))
+    if (result.affectedRecurrenceTaskIds?.length) notifyEntityChanges(result.affectedRecurrenceTaskIds.map((entityId) => ({
+      entityType: 'card' as const, entityId, operation: 'patch' as const, boardId: result.card.boardId,
+      fields: ['repeatInstance', 'generatedByRuleId', 'triggerAt', 'repeatCycleInterval', 'repeatCycleUnit']
+    })))
+    return result
+  })
+  ipcMain.handle('recurrence:load-due-contexts', (_event, at: unknown) => storage.loadDueRecurrenceContexts(at))
+  ipcMain.handle('recurrence:scheduler-mode', () => capabilities.kernelWriter ? 'main' : 'renderer')
+  ipcMain.handle('recurrence:list-due-rules', (_event, at: unknown) => capabilities.kernelWriter && typeof at === 'string'
+    ? capabilities.kernelWriter.listDueRecurrenceRules(at) : null)
+  ipcMain.handle('recurrence:expand-rule', async (_event, cardId: unknown, at: unknown) => {
+    if (!capabilities.kernelWriter || typeof cardId !== 'string' || typeof at !== 'string') return null
+    return capabilities.kernelWriter.expandRecurrenceRule(cardId, at)
+  })
+  ipcMain.handle('boards:delete-cards', (_event, cardIds: unknown) => {
+    const result = storage.deleteCards(cardIds)
+    capabilities.refreshReminders()
+    notifyEntityChanges(Array.isArray(cardIds) ? cardIds.flatMap((id) => typeof id === 'string'
+      ? [{ entityType: 'card' as const, entityId: id, operation: 'delete' as const }]
+      : []) : [])
+    return result
+  })
+  ipcMain.handle('focus:record-credit', async (_event, record: unknown) => {
+    const useKernel = Boolean(capabilities.kernelWriter?.canRecordFocusCredit(record))
+    const result = useKernel
+      ? await capabilities.kernelWriter!.recordFocusCredit(record as import('../../shared/types').FocusRecord)
+      : storage.recordFocusCredit(record)
+    if (!useKernel && result && record && typeof record === 'object' && !Array.isArray(record)) {
+      const value = record as { id?: unknown; targetType?: unknown; targetId?: unknown }
+      const targetType = value.targetType === 'project' || value.targetType === 'board' ? value.targetType : 'card'
+      const changes: import('../../shared/types').RemoteEntityChange[] = []
+      if (typeof value.id === 'string') changes.push({ entityType: 'focus_record', entityId: value.id, operation: 'upsert' })
+      if (typeof value.targetId === 'string') changes.push({ entityType: targetType, entityId: value.targetId, operation: 'patch', fields: ['focusMinutes', 'pomodoroCount'] })
+      notifyEntityChanges(changes)
+    }
+    return result
+  })
+  ipcMain.handle('boards:save-card-positions', async (_event, positions: unknown) => {
+    const values = Array.isArray(positions) ? positions as Array<{ id?: unknown; boardId?: unknown }> : []
+    const typedPositions = Array.isArray(positions) ? positions as import('../../application/kernel/contracts').KernelCardPosition[] : []
+    const useKernel = Boolean(capabilities.kernelWriter?.canReorderTaskCards(typedPositions))
+    const result = useKernel ? await capabilities.kernelWriter!.reorderTaskCards(typedPositions) : storage.saveCardPositions(positions)
+    if (!useKernel) notifyEntityChanges(values.flatMap((position) => typeof position?.id === 'string'
+      ? [{ entityType: 'card' as const, entityId: position.id, operation: 'patch' as const, boardId: typeof position.boardId === 'string' ? position.boardId : null, fields: ['boardId', 'parentId', 'sort'] }]
+      : []))
+    return result
+  })
   ipcMain.handle('database:get-info', () => storage.getDatabaseInfo())
 
-  ipcMain.handle('workspace:create', async (_event, name: string) => { const state = await storage.createWorkspace(name); return { info: storage.getDatabaseInfo(), state } })
-  ipcMain.handle('workspace:switch', async (_event, id: string) => { const state = await storage.switchWorkspace(id); return { info: storage.getDatabaseInfo(), state } })
-  ipcMain.handle('workspace:rename', async (_event, id: string, name: string) => { await storage.renameWorkspace(id, name); return storage.getDatabaseInfo() })
-  ipcMain.handle('workspace:import', async (_event, name: string) => {
+  ipcMain.handle('purchase:get-status', () => getPurchaseStatus())
+  ipcMain.handle('purchase:buy-pro', () => purchasePro())
+  ipcMain.handle('purchase:restore', () => restorePurchases())
+
+  ipcMain.handle('workspace:choose-location', async () => {
     const result = await dialog.showOpenDialog({
-      title: mainLocalize('导入工作空间备份', 'Import workspace backup'), buttonLabel: mainLocalize('导入为新工作空间', 'Import as new workspace'),
-      properties: ['openFile'],
-      filters: [{ name: mainLocalize('工作空间备份', 'Workspace backup'), extensions: ['circlebackup'] }]
+      title: mainLocalize('选择新工作空间的保存位置', 'Choose where to save the new workspace'),
+      buttonLabel: mainLocalize('选择此位置', 'Choose this location'),
+      properties: ['openDirectory', 'createDirectory'],
+      securityScopedBookmarks: true
     })
     if (result.canceled || result.filePaths.length === 0) return null
-    const state = await storage.importWorkspace(result.filePaths[0], name); return { info: storage.getDatabaseInfo(), state }
+    pendingCreateLocation = { path: result.filePaths[0], ...(result.bookmarks?.[0] ? { bookmark: result.bookmarks[0] } : {}) }
+    return pendingCreateLocation.path
   })
-  ipcMain.handle('workspace:export', async () => {
-    const result = await dialog.showSaveDialog({ title: mainLocalize('导出工作空间备份', 'Export workspace backup'), defaultPath: storage.suggestedBackupName(), filters: [{ name: mainLocalize('工作空间备份', 'Workspace backup'), extensions: ['circlebackup'] }] })
-    if (result.canceled || !result.filePath) return null
-    await storage.exportCurrentWorkspace(result.filePath); return result.filePath
+  ipcMain.handle('workspace:create', async (_event, name: string, parentDirectory?: string) => {
+    const info = storage.getDatabaseInfo()
+    const useDefault = !parentDirectory || parentDirectory === info.defaultWorkspaceDirectory
+    if (!useDefault && pendingCreateLocation?.path !== parentDirectory) throw new Error(mainLocalize('请重新选择工作空间保存位置', 'Please choose the workspace location again'))
+    capabilities.suspendSyncTransport()
+    try {
+      const state = useDefault
+        ? await storage.createWorkspace(name)
+        : await storage.createWorkspaceAt(name, parentDirectory, pendingCreateLocation?.bookmark)
+      pendingCreateLocation = null
+      return { info: storage.getDatabaseInfo(), state }
+    } finally { rebindSyncInBackground() }
+  })
+  ipcMain.handle('workspace:switch', async (_event, id: string) => {
+    capabilities.suspendSyncTransport()
+    const state = await storage.switchWorkspace(id)
+    capabilities.refreshReminders()
+    // Finish binding the selected workspace before the renderer requests its
+    // immediate switch-time sync. Other workspace operations can continue to
+    // use the non-blocking rebind path.
+    try { await capabilities.refreshSyncTransport() }
+    catch (error) { console.error('Could not rebind workspace sync after switching', error) }
+    return { info: storage.getDatabaseInfo(), state }
+  })
+  ipcMain.handle('workspace:rename', async (_event, id: string, name: string) => {
+    await storage.renameWorkspace(id, name)
+    rebindSyncInBackground()
+    return storage.getDatabaseInfo()
+  })
+  ipcMain.handle('workspace:delete', async (_event, id: string) => {
+    capabilities.suspendSyncTransport()
+    try { const state = await storage.deleteWorkspace(id); return { info: storage.getDatabaseInfo(), state } }
+    finally { rebindSyncInBackground() }
+  })
+  ipcMain.handle('workspace:import', async () => {
+    const result = await dialog.showOpenDialog({
+      title: mainLocalize('从本地导入工作空间', 'Import workspace from local storage'),
+      buttonLabel: mainLocalize('加载此工作空间', 'Load this workspace'),
+      properties: ['openDirectory'],
+      securityScopedBookmarks: true
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    capabilities.suspendSyncTransport()
+    try {
+      const state = await storage.importWorkspace(result.filePaths[0], result.bookmarks?.[0])
+      return { info: storage.getDatabaseInfo(), state }
+    } finally { rebindSyncInBackground() }
   })
 
   ipcMain.handle('database:reveal', () => {
-    shell.showItemInFolder(dirname(storage.getDatabaseInfo().path))
+    shell.showItemInFolder(storage.getDatabaseInfo().workspaceDirectory)
     return true
   })
 }

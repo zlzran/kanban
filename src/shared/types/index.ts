@@ -7,6 +7,10 @@ export * from './shortcut'
 export * from './display'
 export * from './app'
 export * from './search'
+export * from './sync'
+export * from './noteBlock'
+export * from './habit'
+export * from './reminder'
 
 import type { CardTag } from './tag'
 /**

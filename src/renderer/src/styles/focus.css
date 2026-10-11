@@ -5,6 +5,9 @@
 .focus-copy { min-width: 0; flex: 0 1 350px; display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
 .focus-copy small { overflow: hidden; color: #d56d26; font-size: 10px; font-weight: 700; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
 .focus-copy strong { max-width: 350px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 1.3; }
+.focus-target-title { min-width: 0; max-width: 350px; display: block; padding: 0; border: 0; color: inherit; background: transparent; text-align: left; cursor: pointer; }
+.focus-target-title strong { display: block; }
+.focus-target-title:hover strong { color: #b85a2c; text-decoration: underline; text-underline-offset: 2px; }
 .focus-time { flex: 0 0 auto; margin-left: auto; font-size: 18px; font-weight: 750; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .focus-panel > button { flex: 0 0 auto; border: 0; border-radius: 7px; padding: 6px 10px; color: #aa5d29; background: #fce8da; font-size: 12px; white-space: nowrap; }
 

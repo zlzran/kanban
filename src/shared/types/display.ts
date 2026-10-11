@@ -1,7 +1,25 @@
+export interface CustomBoardLayout {
+  boardWidth: number
+  boardGap: number
+  cardInset: number
+  cardGap: number
+  boardHeaderHeight: number
+}
+
+export const DEFAULT_CUSTOM_BOARD_LAYOUT: CustomBoardLayout = {
+  boardWidth: 276,
+  boardGap: 10,
+  cardInset: 8,
+  cardGap: 7,
+  boardHeaderHeight: 40
+}
+
 export interface DisplaySettings {
   language: 'zh-CN' | 'en'
   boardColumns: number | 'auto'
-  boardWidth: 'auto' | 'narrow' | 'medium' | 'wide'
+  boardWidth: 'auto' | 'narrow' | 'medium' | 'wide' | 'extra-wide'
+  customBoardLayoutEnabled: boolean
+  customBoardLayout: CustomBoardLayout
   boardHeight: 'small' | 'medium' | 'large' | 'extra-large'
   fontSize: 'small' | 'medium' | 'large' | 'extra-large'
   dockTimerEnabled: boolean

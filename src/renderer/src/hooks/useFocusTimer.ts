@@ -8,14 +8,11 @@ export interface UseFocusTimerParams {
   state: BoardState | null
   setState: React.Dispatch<React.SetStateAction<BoardState | null>>
   markSnapshotIgnoredNext: () => void
-  now: number
-  setNow: (value: number) => void
+  onClockChanged: (value: number) => void
 }
 
 export function useFocusTimer(params: UseFocusTimerParams): void {
-  const { state, setState, markSnapshotIgnoredNext, setNow } = params
-
-  useEffect(() => window.api.onFocusTick(setNow), [setNow])
+  const { state, setState, markSnapshotIgnoredNext, onClockChanged } = params
 
   useEffect(() => window.api.onFocusCompleted((completedFocus) => {
     const focusRecordId = uid()
@@ -24,11 +21,14 @@ export function useFocusTimer(params: UseFocusTimerParams): void {
       if (!current?.focus || current.focus.cardId !== completedFocus.cardId || current.focus.endsAt !== completedFocus.endsAt) return current
       const cardId = completedFocus.cardId
       const targetType = completedFocus.targetType || 'card'
+      const targetBoard = targetType === 'board'
+        ? current.boards.find((board) => board.id === cardId)
+        : targetType === 'card'
+          ? current.boards.find((board) => board.cards.some((card) => card.id === cardId))
+          : undefined
       const projectId = targetType === 'project'
         ? cardId
-        : targetType === 'board'
-          ? current.boards.find((board) => board.id === cardId)?.projectId || null
-          : current.boards.find((board) => board.cards.some((card) => card.id === cardId))?.projectId || null
+        : targetBoard?.projectId || null
       const completedMinutes = completedFocus.durationMs / 60_000
       return {
         ...current,
@@ -39,15 +39,20 @@ export function useFocusTimer(params: UseFocusTimerParams): void {
         projects: targetType === 'project' ? current.projects.map((project) => project.id === cardId
           ? { ...project, focusMinutes: project.focusMinutes + completedMinutes, pomodoroCount: project.pomodoroCount + 1 }
           : project) : current.projects,
-        boards: current.boards.map((board) => ({
-          ...board,
-          ...(targetType === 'board' && board.id === cardId
-            ? { focusMinutes: board.focusMinutes + completedMinutes, pomodoroCount: board.pomodoroCount + 1 }
-            : {}),
-          cards: board.cards.map((card) => targetType === 'card' && card.id === cardId
-            ? { ...card, focusMinutes: card.focusMinutes + completedMinutes, pomodoroCount: card.pomodoroCount + 1 }
-            : card)
-        }))
+        boards: targetType === 'project' || !targetBoard ? current.boards : current.boards.map((board) => {
+          if (board.id !== targetBoard.id) return board
+          if (targetType === 'board') return {
+            ...board,
+            focusMinutes: board.focusMinutes + completedMinutes,
+            pomodoroCount: board.pomodoroCount + 1
+          }
+          return {
+            ...board,
+            cards: board.cards.map((card) => card.id === cardId
+              ? { ...card, focusMinutes: card.focusMinutes + completedMinutes, pomodoroCount: card.pomodoroCount + 1 }
+              : card)
+          }
+        })
       }
     })
   }), [markSnapshotIgnoredNext, setState])
@@ -85,8 +90,8 @@ export function useFocusTimer(params: UseFocusTimerParams): void {
           }
           return current
         })
-        setNow(timestamp)
+        onClockChanged(timestamp)
       }),
-    [setState, setNow]
+    [onClockChanged, setState]
   )
 }

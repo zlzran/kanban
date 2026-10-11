@@ -1,0 +1,163 @@
+export const NOTE_BLOCK_DOCUMENT_VERSION = 1 as const
+
+export type NoteBlockType =
+  | 'paragraph'
+  | 'heading'
+  | 'bullet_list'
+  | 'ordered_list'
+  | 'task_list'
+  | 'list_item'
+  | 'bullet_list_item'
+  | 'ordered_list_item'
+  | 'task_list_item'
+  | 'blockquote'
+  | 'code_block'
+  | 'image'
+  | 'divider'
+  | 'table'
+  | 'table_row'
+  | 'table_cell'
+  | 'table_header'
+  | 'details'
+  | 'details_summary'
+  | 'details_content'
+  | 'math_block'
+  | 'block_embed'
+
+export interface NoteTextInline {
+  type: 'text'
+  text: string
+  marks?: Array<{ type: string; attrs?: Record<string, unknown> }>
+}
+
+export interface NoteEntityReferenceInline {
+  type: 'entity_reference'
+  targetType: 'note' | 'note_block' | 'card'
+  targetId: string
+  label?: string
+}
+
+export interface NoteLineBreakInline {
+  type: 'line_break'
+}
+
+export interface NoteMathInline {
+  type: 'math_inline'
+  latex: string
+}
+
+export type NoteInlineContent = NoteTextInline | NoteEntityReferenceInline | NoteLineBreakInline | NoteMathInline
+
+export interface NoteBlock {
+  /** Stable across edits, moves, splits/merges and editor restarts. */
+  id: string
+  type: NoteBlockType
+  props?: Record<string, unknown>
+  content?: NoteInlineContent[]
+  children?: NoteBlock[]
+}
+
+export interface NoteBlockDocument {
+  version: typeof NOTE_BLOCK_DOCUMENT_VERSION
+  documentId: string
+  blocks: NoteBlock[]
+}
+
+export interface StoredNoteDocument {
+  noteId: string
+  format: 'blocks_v1'
+  schemaVersion: typeof NOTE_BLOCK_DOCUMENT_VERSION
+  document: NoteBlockDocument
+  markdownProjection: string
+  plainTextProjection: string
+  revision: number
+  updatedAt: string
+  affectedSourceTaskIds?: string[]
+}
+
+export type NoteVersionKind = 'automatic' | 'manual' | 'protection'
+
+export interface NoteVersion {
+  id: string
+  noteId: string
+  format: 'blocks_v1'
+  schemaVersion: number
+  document: NoteBlockDocument
+  markdown: string
+  plainText: string
+  sourceRevision: number
+  kind: NoteVersionKind
+  name: string | null
+  pinned: boolean
+  createdAt: string
+}
+
+export interface NoteVersionPage {
+  items: NoteVersion[]
+  nextCursor: { createdAt: string; id: string } | null
+}
+
+export interface SaveNoteBlockDocumentInput {
+  document: NoteBlockDocument
+  markdownProjection: string
+  plainTextProjection: string
+  expectedRevision?: number
+}
+
+export interface NoteBlockIndexEntry {
+  blockId: string
+  noteId: string
+  parentBlockId: string | null
+  blockType: NoteBlockType
+  sort: number
+  textPreview: string
+}
+
+export interface NoteEntityReference {
+  sourceType: 'note_block' | 'card'
+  sourceId: string
+  sourceNoteId: string
+  sourceBlockId: string
+  targetType: 'note' | 'note_block' | 'card'
+  targetId: string
+  kind: 'inline' | 'embed' | 'task_binding' | 'supporting_note' | 'outcome_note' | 'related'
+}
+
+export interface EntityBacklink {
+  sourceType: 'note_block' | 'card'
+  sourceId: string
+  sourceNoteId: string | null
+  targetType: 'note' | 'note_block' | 'card'
+  targetId: string
+  kind: 'inline' | 'embed' | 'task_binding' | 'supporting_note' | 'outcome_note' | 'related'
+  sourceTitle: string
+  sourcePreview: string
+}
+
+export interface NoteReferenceTarget {
+  targetType: 'note' | 'note_block' | 'card'
+  targetId: string
+  noteId: string | null
+  title: string
+  preview: string
+}
+
+export interface CardReference extends NoteReferenceTarget {
+  cardId: string
+  kind: 'inline' | 'embed' | 'task_binding' | 'supporting_note' | 'outcome_note' | 'related'
+}
+
+export interface ReferenceTargetLocation {
+  targetType: 'note' | 'note_block' | 'card'
+  targetId: string
+  cardId: string
+  noteId: string | null
+  blockId: string | null
+  title: string
+  content: string
+  projectId: string | null
+  boardId: string
+  cardKind: 'task' | 'note'
+  lifecycle: 'active' | 'archived' | 'deleted'
+  navigable: boolean
+}

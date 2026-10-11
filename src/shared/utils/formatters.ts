@@ -1,20 +1,25 @@
-import { FOCUS_CREDIT_THRESHOLD } from '../constants'
-
 export function formatDuration(milliseconds: number): string {
   const seconds = Math.max(0, Math.ceil(milliseconds / 1000))
   return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
 }
 
+export function formatFocusDecimal(value: number): string {
+  if (!Number.isFinite(value) || Math.abs(value) < 0.1) return '0'
+  return value.toFixed(1)
+}
+
 export function formatDue(value: string): { text: string; overdue: boolean } {
   const date = new Date(value)
+  const today = new Date()
+  const isToday = date.getFullYear() === today.getFullYear()
+    && date.getMonth() === today.getMonth()
+    && date.getDate() === today.getDate()
+  const isCurrentYear = date.getFullYear() === today.getFullYear()
+  const text = isToday
+    ? `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+    : `${isCurrentYear ? '' : `${String(date.getFullYear() % 100).padStart(2, '0')}/`}${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')}`
   return {
-    text: date.toLocaleString(document.documentElement.lang === 'en' ? 'en-US' : 'zh-CN', {
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false
-    }),
+    text,
     overdue: date.getTime() < Date.now()
   }
 }
@@ -23,9 +28,7 @@ export function calculateFocusCredit(
   durationMs: number,
   remainingMs: number
 ): {
-  eligible: boolean
   elapsedMinutes: number
-  minimumMinutes: number
   pomodoros: number
 } {
   const safeDuration = Math.max(1, durationMs)
@@ -34,15 +37,8 @@ export function calculateFocusCredit(
     Math.max(0, safeDuration - Math.max(0, remainingMs))
   )
   const elapsedMinutes = elapsedMs / 60_000
-  const minimumMinutes = (safeDuration / 60_000) * FOCUS_CREDIT_THRESHOLD
-  const eligible = elapsedMs >= safeDuration * FOCUS_CREDIT_THRESHOLD
-  const pomodoros = eligible
-    ? Math.min(
-        1,
-        Math.max(FOCUS_CREDIT_THRESHOLD, Number((elapsedMs / safeDuration).toFixed(1)))
-      )
-    : 0
-  return { eligible, elapsedMinutes, minimumMinutes, pomodoros }
+  const pomodoros = Math.min(1, Math.max(0, elapsedMs / safeDuration))
+  return { elapsedMinutes, pomodoros }
 }
 
 export function createDockIconDataUrl(label = ''): string {

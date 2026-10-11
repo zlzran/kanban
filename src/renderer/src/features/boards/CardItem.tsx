@@ -1,12 +1,23 @@
 import { formatLocalized, localize, localizeCardStatus, localizeGeneratedName, useLanguage } from '../../contexts/LanguageContext'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { SubnodeOutlined, TagOutlined, TagsOutlined } from '@ant-design/icons'
+import { FileTextOutlined, FolderOutlined, HourglassOutlined, PlusOutlined, RightOutlined, SyncOutlined, TagOutlined, TagsOutlined } from '@ant-design/icons'
 import { AssignIcon, CardActionIcon, CardTextIcon, ClockIcon, EyeIcon, FlagIcon, MoreIcon } from '../../components/icons/AppIcons'
-import { combineDateAndTime, splitDateTimeInputValue } from '../../domain/cardLifecycle'
-import { setScaledDragPreview } from '../../../../shared/utils'
+import { formatFocusDecimal, setScaledDragPreview } from '../../../../shared/utils'
 import { CARD_FILTER_OPTIONS, formatDue, resizeInlineTextarea } from './cardDisplayUtils'
-import { useScheduleSettings } from '../../contexts/ScheduleSettingsContext'
+import { useShortcutSettings } from '../../contexts/ShortcutSettingsContext'
+import { useCardStatusFeedback } from '../../contexts/CardStatusFeedbackContext'
+import NoteMarkdownPreview from '../notes/NoteMarkdownPreview'
+import { formatShortcut } from '../../utils/shortcuts'
+import CardTimeFields, { type CardTimeFieldsHandle } from './CardTimeFields'
+import { formatTriggerDateTime } from '../../domain/cardLifecycle'
+import { useAssignmentDestinations } from '../../contexts/AssignmentDestinationContext'
+import type { CardReference, NoteReferenceTarget } from '../../../../shared/types'
+import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
+import { navigateToReference, notifyReferenceRelationsChanged } from '../notes/referenceNavigation'
+import { NoteReferencePicker } from '../notes/NoteReferencePicker'
+import { newCard } from '../../../../shared/normalizers'
+import { CompactCreateMenu } from './CompactCreateMenu'
 
 interface CardItemProps {
   card: BoardCard; tags: CardTag[]; isChild: boolean; childCount: number; completedChildCount: number; overdueChildCount: number
@@ -16,21 +27,211 @@ interface CardItemProps {
   childDisplay: ChildDisplay
   showRepeatTaskBadge?: boolean
   minimal?: boolean
-  hideDirectoryBadge?: boolean
+  selected?: boolean
   repeatTaskBadgeTooltip?: string
+  repeatTaskBadgeDetails?: { rulePath: string; triggerInstance: string }
   hideChildDisplayControl?: boolean
   hideDueDateAction?: boolean
+  compactTimeAction?: boolean
   collapsed: boolean; focus: FocusSession | null
   autoEditField: 'title' | 'content' | null; onAutoEditComplete: () => void
   embedded?: boolean; children?: React.ReactNode
-  assignmentProjects?: Project[]; assignmentBoards?: Board[]; onAssign?: (targetBoardId: string) => void
-  onLocate?: () => void
+  virtualNoteGroup?: boolean
+  assignmentProjects?: Project[]; assignmentBoards?: Board[]; assignmentMode?: 'project' | 'board'; onAssign?: (targetBoardId: string) => void
   onOpenDetails?: (anchor: DOMRect) => void
-  onEdit: (anchor: DOMRect) => void; onCycle: () => void; onUpdateText: (patch: Pick<BoardCard, 'title'> | Pick<BoardCard, 'content'>) => void
+  onEdit: (anchor: DOMRect) => void; onEditContent: (anchor: DOMRect) => void; onCycle: () => void | Promise<unknown>; onUpdateText: (patch: Pick<BoardCard, 'title'> | Pick<BoardCard, 'content'>) => void
   onSetTags: (tagIds: string[]) => void
-  onFlag: () => void; onDelete: () => void; onSetDue: (dueAt: string | null) => void; onAddChild: () => void
+  onFlag: () => void; onDelete: () => void; onSetTime: (patch: Partial<Pick<BoardCard, 'availableAt' | 'dueAt'>>) => void; onAddChild: () => void
+  onAddDirectoryChild?: () => void
   onToggleCollapse: () => void; onSetChildDisplay: (display: ChildDisplay) => void; onStartFocus: () => void
   onDragStart: () => void; onDragEnd: () => void; onDragEnter: () => void; onDrop: () => void
+}
+
+function RepeatInstanceBadge({ details, fallback }: {
+  details?: { rulePath: string; triggerInstance: string }
+  fallback: string
+}): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const [pinned, setPinned] = useState(false)
+  const [position, setPosition] = useState({ left: 8, top: 8 })
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const hoverTimerRef = useRef<number | null>(null)
+
+  const clearHoverTimer = (): void => {
+    if (hoverTimerRef.current === null) return
+    window.clearTimeout(hoverTimerRef.current)
+    hoverTimerRef.current = null
+  }
+  const show = (pin = false): void => {
+    clearHoverTimer()
+    const rect = triggerRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const width = 340
+    const height = 112
+    setPosition({
+      left: Math.min(window.innerWidth - width - 8, Math.max(8, rect.left)),
+      top: rect.bottom + 6 + height <= window.innerHeight - 8 ? rect.bottom + 6 : Math.max(8, rect.top - height - 6)
+    })
+    if (pin) setPinned(true)
+    setOpen(true)
+  }
+
+  useEffect(() => {
+    if (!open) return
+    const close = (event: PointerEvent): void => {
+      if (!pinned) return
+      const target = event.target as Node
+      if (!triggerRef.current?.contains(target) && !popoverRef.current?.contains(target)) {
+        setPinned(false)
+        setOpen(false)
+      }
+    }
+    document.addEventListener('pointerdown', close, true)
+    return () => document.removeEventListener('pointerdown', close, true)
+  }, [open, pinned])
+
+  useEffect(() => () => clearHoverTimer(), [])
+
+  return <>
+    <button ref={triggerRef} type="button" className={`card-type-badge repeat repeat-instance-action-badge${open ? ' active' : ''}`}
+      aria-label={localize('重复任务子卡片详情', 'Recurring subcard details')}
+      onPointerEnter={() => {
+        clearHoverTimer()
+        hoverTimerRef.current = window.setTimeout(() => show(false), 1200)
+      }}
+      onPointerLeave={() => {
+        clearHoverTimer()
+        if (!pinned) setOpen(false)
+      }}
+      onClick={(event) => {
+        event.stopPropagation()
+        if (open && pinned) { setPinned(false); setOpen(false); return }
+        show(true)
+      }}><SyncOutlined className="repeat-instance-sync-icon" /></button>
+    {open && createPortal(<div ref={popoverRef} className="repeat-instance-popover app-floating-menu app-floating-menu-portal"
+      style={position} role="status" onPointerDown={(event) => event.stopPropagation()}
+      onPointerEnter={clearHoverTimer} onPointerLeave={() => { if (!pinned) setOpen(false) }}>
+      {details ? <>
+        <strong>{localize('该卡片为重复任务子卡片', 'This card is a recurring task subcard')}</strong>
+        <p><span>{localize('对应重复规则卡片为', 'Recurrence rule card')}</span><b>{details.rulePath}</b></p>
+        <p><span>{localize('触发实例', 'Triggered instance')}</span><b>{details.triggerInstance || localize('未知', 'Unknown')}</b></p>
+      </> : <strong>{fallback}</strong>}
+    </div>, document.body)}
+  </>
+}
+
+function WaitingStatusBadge({ reasons }: { reasons: string[] }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const [pinned, setPinned] = useState(false)
+  const [position, setPosition] = useState({ left: 8, top: 8 })
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const hoverTimerRef = useRef<number | null>(null)
+  const clearHoverTimer = (): void => {
+    if (hoverTimerRef.current === null) return
+    window.clearTimeout(hoverTimerRef.current)
+    hoverTimerRef.current = null
+  }
+  const show = (pin = false): void => {
+    clearHoverTimer()
+    const rect = triggerRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const width = 340
+    const height = Math.min(240, 92 + reasons.length * 25)
+    setPosition({
+      left: Math.min(window.innerWidth - width - 8, Math.max(8, rect.left)),
+      top: rect.bottom + 6 + height <= window.innerHeight - 8 ? rect.bottom + 6 : Math.max(8, rect.top - height - 6)
+    })
+    if (pin) setPinned(true)
+    setOpen(true)
+  }
+  useEffect(() => {
+    if (!open) return
+    const close = (event: PointerEvent): void => {
+      if (!pinned) return
+      const target = event.target as Node
+      if (!triggerRef.current?.contains(target) && !popoverRef.current?.contains(target)) {
+        setPinned(false)
+        setOpen(false)
+      }
+    }
+    document.addEventListener('pointerdown', close, true)
+    return () => document.removeEventListener('pointerdown', close, true)
+  }, [open, pinned])
+  useEffect(() => () => clearHoverTimer(), [])
+
+  return <>
+    <button ref={triggerRef} type="button" className={`card-action-button waiting-action-badge${open ? ' active' : ''}`}
+      aria-label={localize('等待状态详情', 'Waiting status details')}
+      onPointerEnter={() => {
+        clearHoverTimer()
+        hoverTimerRef.current = window.setTimeout(() => show(false), 1200)
+      }}
+      onPointerLeave={() => { clearHoverTimer(); if (!pinned) setOpen(false) }}
+      onClick={(event) => {
+        event.stopPropagation()
+        if (open && pinned) { setPinned(false); setOpen(false); return }
+        show(true)
+      }}><HourglassOutlined className="waiting-hourglass-icon" /></button>
+    {open && createPortal(<div ref={popoverRef} className="waiting-status-popover app-floating-menu app-floating-menu-portal"
+      style={position} role="status" onPointerDown={(event) => event.stopPropagation()}
+      onPointerEnter={clearHoverTimer} onPointerLeave={() => { if (!pinned) setOpen(false) }}>
+      <strong>{localize('该卡片处于等待状态', 'This card is waiting')}</strong>
+      <span className="waiting-reasons-label">{localize('等待原因', 'Waiting reasons')}</span>
+      <ul>{reasons.map((reason, index) => <li key={`${index}:${reason}`}>{reason}</li>)}</ul>
+    </div>, document.body)}
+  </>
+}
+
+function SourceNoteBadge({ card }: { card: BoardCard }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const [pinned, setPinned] = useState(false)
+  const [details, setDetails] = useState<{ title: string; preview: string } | null>(null)
+  const [position, setPosition] = useState({ left: 8, top: 8 })
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const timerRef = useRef<number | null>(null)
+  const clearTimer = (): void => { if (timerRef.current !== null) window.clearTimeout(timerRef.current); timerRef.current = null }
+  const show = (pin = false): void => {
+    clearTimer()
+    const rect = triggerRef.current?.getBoundingClientRect()
+    if (!rect) return
+    setPosition({ left: Math.min(window.innerWidth - 348, Math.max(8, rect.left)), top: rect.bottom + 112 < window.innerHeight ? rect.bottom + 6 : Math.max(8, rect.top - 106) })
+    if (pin) setPinned(true)
+    setOpen(true)
+    if (!card.sourceNoteMissing && !details) void workspaceRepository.loadEntityBacklinks('card', card.id).then((values) => {
+      const binding = values.find((value) => value.kind === 'task_binding' && value.sourceId === card.sourceNoteBlockId)
+      if (binding) setDetails({ title: binding.sourceTitle, preview: binding.sourcePreview })
+    }).catch(() => undefined)
+  }
+  useEffect(() => {
+    if (!open || !pinned) return
+    const close = (event: PointerEvent): void => {
+      const target = event.target as Node
+      if (!triggerRef.current?.contains(target) && !popoverRef.current?.contains(target)) { setPinned(false); setOpen(false) }
+    }
+    document.addEventListener('pointerdown', close, true)
+    return () => document.removeEventListener('pointerdown', close, true)
+  }, [open, pinned])
+  useEffect(() => () => clearTimer(), [])
+  return <>
+    <button ref={triggerRef} type="button" className={`card-action-button icon-only note-task-source-action${card.sourceNoteMissing ? ' missing' : ''}${open ? ' active' : ''}`}
+      aria-label={card.sourceNoteMissing ? localize('来源待办已不存在', 'Source task no longer exists') : localize('定位到来源笔记待办', 'Locate source note task')}
+      onPointerEnter={() => { clearTimer(); timerRef.current = window.setTimeout(() => show(false), 1200) }}
+      onPointerLeave={() => { clearTimer(); if (!pinned) setOpen(false) }}
+      onClick={(event) => {
+        event.stopPropagation()
+        if (card.sourceNoteMissing) { show(true); return }
+        navigateToReference({ targetType: 'note_block', targetId: card.sourceNoteBlockId as string })
+      }}><FileTextOutlined /></button>
+    {open && createPortal(<div ref={popoverRef} className="note-task-source-popover app-floating-menu app-floating-menu-portal" style={position}
+      onPointerDown={(event) => event.stopPropagation()} onPointerEnter={clearTimer} onPointerLeave={() => { if (!pinned) setOpen(false) }}>
+      <strong>{card.sourceNoteMissing ? localize('来源待办已不存在', 'Source task no longer exists') : localize('该任务由笔记待办生成', 'This task was created from a note task')}</strong>
+      {!card.sourceNoteMissing && <p>{details ? `${details.title || localize('未命名笔记', 'Untitled note')} > ${details.preview || localize('空待办', 'Empty task')}` : localize('正在读取来源…', 'Loading source…')}</p>}
+      {card.sourceNoteMissing && <p>{localize('任务已保留，并已停止与原待办同步。', 'The task was kept and no longer syncs with its original note task.')}</p>}
+    </div>, document.body)}
+  </>
 }
 
 function ChildDisplayAction({ value, onChange }: { value: ChildDisplay; onChange: (value: ChildDisplay) => void }): React.JSX.Element {
@@ -83,24 +284,47 @@ function ChildDisplayAction({ value, onChange }: { value: ChildDisplay; onChange
   </div>
 }
 
-function DueDateAction({ value, onChange }: { value: string | null; onChange: (value: string | null) => void }): React.JSX.Element {
-  const { defaultDueTime } = useScheduleSettings()
+function CardTimeAction({ card, onChange, iconOnly = false }: {
+  card: BoardCard
+  onChange: (patch: Partial<Pick<BoardCard, 'availableAt' | 'dueAt'>>) => void
+  iconOnly?: boolean
+}): React.JSX.Element {
   const [open, setOpen] = useState(false)
-  const initialParts = splitDateTimeInputValue(value, defaultDueTime)
-  const [draftDate, setDraftDate] = useState(initialParts.date)
-  const [draftTime, setDraftTime] = useState(initialParts.time)
   const [position, setPosition] = useState({ left: 8, top: 8 })
   const containerRef = useRef<HTMLDivElement | null>(null)
   const buttonRef = useRef<HTMLButtonElement | null>(null)
   const popoverRef = useRef<HTMLDivElement | null>(null)
-  const due = value ? formatDue(value) : null
+  const timeFieldsRef = useRef<CardTimeFieldsHandle | null>(null)
+  const hasTime = Boolean(card.availableAt || card.dueAt)
+  const now = Date.now()
+  const startAt = card.availableAt ? new Date(card.availableAt).getTime() : null
+  const due = card.dueAt ? formatDue(card.dueAt) : null
+  const showStart = startAt !== null && now < startAt
+  const display = showStart
+    ? { kind: 'start', text: formatDue(card.availableAt!).text, value: card.availableAt! }
+    : due
+      ? { kind: due.overdue ? 'overdue' : 'due', text: due.text, value: card.dueAt! }
+      : card.availableAt
+        ? { kind: 'started', text: localize('已开始', 'Started'), value: card.availableAt }
+        : null
+  const fullTime = display ? new Intl.DateTimeFormat(document.documentElement.lang === 'en' ? 'en' : 'zh-CN', {
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false
+  }).format(new Date(display.value)) : ''
+  const timeTooltip = !display
+    ? localize('设置卡片时间', 'Set card time')
+    : display.kind === 'start'
+      ? formatLocalized('状态：未开始\n开始时间：{time}\n点击修改', 'Status: Not started\nStarts: {time}\nClick to change', { time: fullTime })
+      : display.kind === 'started'
+        ? formatLocalized('状态：已开始\n开始时间：{time}\n点击修改', 'Status: Started\nStarted: {time}\nClick to change', { time: fullTime })
+        : display.kind === 'overdue'
+          ? formatLocalized('状态：已过期\n截止时间：{time}\n点击修改', 'Status: Overdue\nDue: {time}\nClick to change', { time: fullTime })
+          : formatLocalized('状态：已开始\n截止时间：{time}\n点击修改', 'Status: Started\nDue: {time}\nClick to change', { time: fullTime })
 
   useLayoutEffect(() => {
     if (!open) return
     const popover = popoverRef.current
     const button = buttonRef.current
     if (!popover || !button) return
-    popover.showPopover()
     const updatePosition = (): void => {
       const anchor = button.getBoundingClientRect()
       const rect = popover.getBoundingClientRect()
@@ -113,49 +337,46 @@ function DueDateAction({ value, onChange }: { value: string | null; onChange: (v
     window.addEventListener('resize', updatePosition)
     return () => {
       window.removeEventListener('resize', updatePosition)
-      if (popover.matches(':popover-open')) popover.hidePopover()
     }
   }, [open])
 
   useEffect(() => {
     if (!open) return
     const closeOnOutsideClick = (event: PointerEvent): void => {
-      if (!containerRef.current?.contains(event.target as Node)) setOpen(false)
+      const target = event.target as Node
+      if (!containerRef.current?.contains(target) && !popoverRef.current?.contains(target)
+        && !(target as Element).closest?.('.themed-picker-popover')) requestClose()
+    }
+    const closeOnEscape = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') requestClose()
     }
     document.addEventListener('pointerdown', closeOnOutsideClick, true)
-    return () => document.removeEventListener('pointerdown', closeOnOutsideClick, true)
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsideClick, true)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
   }, [open])
 
-  function toggle(): void {
-    if (!open) {
-      const parts = splitDateTimeInputValue(value, defaultDueTime)
-      setDraftDate(parts.date)
-      setDraftTime(parts.time)
-    }
-    setOpen((current) => !current)
+  function requestClose(): void {
+    if (timeFieldsRef.current?.validate() === false) return
+    setOpen(false)
   }
 
-  return <div className={value ? 'due-action has-value' : 'due-action'} ref={containerRef}>
-    <button ref={buttonRef} className={`card-action-button due-button${due?.overdue ? ' overdue' : ''}`} onClick={toggle}
-      data-tooltip={value ? localize('修改截止时间', 'Change due time') : localize('设置截止时间', 'Set due time')} aria-label={value ? localize('修改截止时间', 'Change due time') : localize('设置截止时间', 'Set due time')}>
-      {!due && <ClockIcon />}{due && <span>{due.text}</span>}
+  function toggle(): void {
+    if (open) requestClose()
+    else setOpen(true)
+  }
+
+  return <div className={`${hasTime ? 'due-action has-value' : 'due-action'}${iconOnly ? ' compact-time-action' : ''}`} ref={containerRef}>
+    <button ref={buttonRef} className={`card-action-button due-button${iconOnly ? ' compact-time-button' : display ? ` time-${display.kind}` : ''}`} onClick={toggle}
+      title={timeTooltip} aria-label={timeTooltip}>
+      {(!display || iconOnly) && <ClockIcon />}
+      {display && !iconOnly && <span>{display.text}</span>}
     </button>
-    {open && <div ref={popoverRef} popover="manual" className="due-popover app-floating-menu" style={position} onPointerDown={(event) => event.stopPropagation()}>
-      <strong>{localize("截止时间", "Due time")}</strong>
-      <div className="due-date-time-inputs">
-        <input type="date" aria-label={localize("截止日期", "Due date")} autoFocus value={draftDate} onChange={(event) => setDraftDate(event.target.value)} />
-        <input type="time" aria-label={localize("截止时刻", "Due time")} value={draftTime} onChange={(event) => setDraftTime(event.target.value)} />
-      </div>
-      <div className="due-popover-actions">
-        {value && <button onClick={() => { onChange(null); setOpen(false) }}>{localize("清除", "Clear")}</button>}
-        <button onClick={() => setOpen(false)}>{localize("取消", "Cancel")}</button>
-        <button className="confirm" disabled={!combineDateAndTime(draftDate, draftTime)} onClick={() => {
-          const dueAt = combineDateAndTime(draftDate, draftTime)
-          if (dueAt) onChange(dueAt)
-          setOpen(false)
-        }}>{localize("确定", "OK")}</button>
-      </div>
-    </div>}
+    {open && createPortal(<div ref={popoverRef} className="card-time-popover app-floating-menu" style={position} onPointerDown={(event) => event.stopPropagation()}>
+      <CardTimeFields ref={timeFieldsRef} card={card} onChange={onChange} className="card-time-action-fields" />
+    </div>, document.body)}
   </div>
 }
 
@@ -206,7 +427,7 @@ function DeleteCardAction({ title, childCount, onDelete }: { title: string; chil
     </button>
     {open && <div ref={popoverRef} popover="manual" className="card-delete-popover app-floating-menu" style={position}
       role="dialog" aria-modal="false" aria-label={localize("确认删除卡片", "Confirm card deletion")} onPointerDown={(event) => event.stopPropagation()}>
-      <strong>{localize("删除卡片？", "Delete card?")}</strong>
+      <strong>{localize("确认删除卡片", "Confirm card deletion")}</strong>
       <p>{childCount > 0
         ? formatLocalized('“{title}”将移到已删除，其 {count} 张子卡片会随之隐藏；恢复父卡片后，子卡片仍保持删除前的状态。', '“{title}” will be moved to Deleted, and its {count} child card(s) will be hidden. Restoring the parent preserves their previous states.', { title: title || localize('无标题', 'Untitled'), count: childCount })
         : formatLocalized('“{title}”将移到已删除，可在设置中恢复。', '“{title}” will be moved to Deleted and can be restored in Settings.', { title: title || localize('无标题', 'Untitled') })}</p>
@@ -218,17 +439,32 @@ function DeleteCardAction({ title, childCount, onDelete }: { title: string; chil
   </div>
 }
 
-function AssignmentAction({ projects, boards, onAssign }: {
+function AssignmentAction({ projects, boards, mode, onAssign }: {
   projects: Project[]
   boards: Board[]
+  mode: 'project' | 'board'
   onAssign: (targetBoardId: string) => void
 }): React.JSX.Element {
+  const { memory, remember } = useAssignmentDestinations()
   const availableProjects = useMemo(() => projects.filter((project) => boards.some((board) => board.projectId === project.id)), [boards, projects])
+  const remembered = mode === 'project' ? memory.systemInbox : (() => {
+    const scopeProjectId = availableProjects[0]?.id
+    const rememberedBoardId = scopeProjectId ? memory.projects?.[scopeProjectId] : undefined
+    return scopeProjectId && rememberedBoardId ? { projectId: scopeProjectId, boardId: rememberedBoardId } : undefined
+  })()
+  const validRememberedProjectId = remembered && availableProjects.some((project) => project.id === remembered.projectId)
+    ? remembered.projectId : availableProjects[0]?.id || ''
+  const validRememberedBoardId = remembered && boards.some((board) => board.id === remembered.boardId
+    && board.projectId === validRememberedProjectId) ? remembered.boardId
+    : boards.filter((board) => board.projectId === validRememberedProjectId).sort((a, b) => a.sort - b.sort)[0]?.id || ''
   const [open, setOpen] = useState(false)
-  const [projectId, setProjectId] = useState(availableProjects[0]?.id || '')
+  const [projectId, setProjectId] = useState(validRememberedProjectId)
   const availableBoards = useMemo(() => boards.filter((board) => board.projectId === projectId).sort((a, b) => a.sort - b.sort), [boards, projectId])
-  const [boardId, setBoardId] = useState(availableBoards[0]?.id || '')
+  const [boardId, setBoardId] = useState(validRememberedBoardId)
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const buttonRef = useRef<HTMLButtonElement | null>(null)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const [position, setPosition] = useState({ left: 8, top: 8, maxHeight: 320 })
 
   useEffect(() => {
     if (availableProjects.some((project) => project.id === projectId)) return
@@ -240,32 +476,74 @@ function AssignmentAction({ projects, boards, onAssign }: {
     setBoardId(availableBoards[0]?.id || '')
   }, [availableBoards, boardId])
 
+  function toggleOpen(): void {
+    if (open) { setOpen(false); return }
+    setProjectId(validRememberedProjectId)
+    setBoardId(validRememberedBoardId)
+    setOpen(true)
+  }
+
   useEffect(() => {
     if (!open) return
     const close = (event: PointerEvent): void => {
-      if (!containerRef.current?.contains(event.target as Node)) setOpen(false)
+      const target = event.target as Node
+      if (!containerRef.current?.contains(target) && !popoverRef.current?.contains(target)) setOpen(false)
     }
     document.addEventListener('pointerdown', close, true)
     return () => document.removeEventListener('pointerdown', close, true)
   }, [open])
 
+  useLayoutEffect(() => {
+    if (!open) return
+    const button = buttonRef.current
+    const popover = popoverRef.current
+    if (!button || !popover) return
+    const update = (): void => {
+      const anchor = button.getBoundingClientRect()
+      const rect = popover.getBoundingClientRect()
+      const margin = 8, gap = 6
+      const left = Math.min(window.innerWidth - rect.width - margin, Math.max(margin, anchor.right - rect.width))
+      const belowSpace = window.innerHeight - anchor.bottom - gap - margin
+      const aboveSpace = anchor.top - gap - margin
+      const placeBelow = rect.height <= belowSpace || belowSpace >= aboveSpace
+      const maxHeight = Math.max(100, placeBelow ? belowSpace : aboveSpace)
+      setPosition({ left, top: placeBelow ? anchor.bottom + gap
+        : Math.max(margin, anchor.top - gap - Math.min(rect.height, maxHeight)), maxHeight })
+    }
+    const observer = new ResizeObserver(update)
+    observer.observe(popover)
+    update()
+    window.addEventListener('resize', update)
+    window.addEventListener('scroll', update, true)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', update)
+      window.removeEventListener('scroll', update, true)
+    }
+  }, [open, projectId])
+
   return <div className="assignment-action" ref={containerRef}>
-    <button className="card-action-button icon-only" onClick={() => setOpen((value) => !value)}
-      data-tooltip={localize("分配到看板", "Move to board")} aria-label={localize("分配到看板", "Move to board")}><AssignIcon /></button>
-    {open && <div className="assignment-popover app-floating-menu" onPointerDown={(event) => event.stopPropagation()}>
-      <strong>{localize("分配卡片", "Move card")}</strong>
+    <button ref={buttonRef} className={open ? 'card-action-button icon-only active' : 'card-action-button icon-only'} onClick={toggleOpen}
+      data-tooltip={mode === 'project' ? localize('分配项目', 'Assign project') : localize('分配看板', 'Assign kanban')}
+      aria-label={mode === 'project' ? localize('分配项目', 'Assign project') : localize('分配看板', 'Assign kanban')}><AssignIcon /></button>
+    {open && createPortal(<div ref={popoverRef} className="assignment-popover app-floating-menu app-floating-menu-portal" style={position} onPointerDown={(event) => event.stopPropagation()}>
+      <strong>{mode === 'project' ? localize('分配项目', 'Assign project') : localize('分配看板', 'Assign kanban')}</strong>
       {availableProjects.length ? <>
-        <label>{localize("项目", "Project")}<select value={projectId} onChange={(event) => {
+        {mode === 'project' && <label>{localize("项目", "Project")}<select value={projectId} onChange={(event) => {
           const nextProjectId = event.target.value
           setProjectId(nextProjectId)
           setBoardId(boards.filter((board) => board.projectId === nextProjectId).sort((a, b) => a.sort - b.sort)[0]?.id || '')
-        }}>{availableProjects.map((project) => <option key={project.id} value={project.id}>{localizeGeneratedName(project.title, project.titleAutoGenerated)}</option>)}</select></label>
+        }}>{availableProjects.map((project) => <option key={project.id} value={project.id}>{localizeGeneratedName(project.title, project.titleAutoGenerated)}</option>)}</select></label>}
         <label>{localize("看板", "Board")}<select value={boardId} onChange={(event) => setBoardId(event.target.value)}>
           {availableBoards.map((board) => <option key={board.id} value={board.id}>{localizeGeneratedName(board.title, board.titleAutoGenerated)}</option>)}
         </select></label>
-        <button className="assignment-confirm" disabled={!boardId} onClick={() => { if (boardId) { onAssign(boardId); setOpen(false) } }}>{localize("分配", "Move")}</button>
+        <button className="assignment-confirm" disabled={!boardId} onClick={() => { if (boardId) {
+          onAssign(boardId)
+          remember(mode === 'project' ? null : projectId, projectId, boardId)
+          setOpen(false)
+        } }}>{localize("分配", "Assign")}</button>
       </> : <span className="assignment-empty">{localize("请先在项目中创建看板", "Create a board in a project first")}</span>}
-    </div>}
+    </div>, document.body)}
   </div>
 }
 
@@ -295,9 +573,17 @@ function CardTagAction({ tags, selectedIds, onAdd }: {
     })
     return visible
   }, [query, tags])
-  const childrenOf = (parentId: string | null): CardTag[] => tags
-    .filter((tag) => tag.parentId === parentId && (!visibleTagIds || visibleTagIds.has(tag.id)))
-    .sort((left, right) => left.sort - right.sort)
+  const childrenByParentId = useMemo(() => {
+    const result = new Map<string | null, CardTag[]>()
+    for (const tag of tags) {
+      if (visibleTagIds && !visibleTagIds.has(tag.id)) continue
+      const children = result.get(tag.parentId) || []
+      children.push(tag)
+      result.set(tag.parentId, children)
+    }
+    for (const children of result.values()) children.sort((left, right) => left.sort - right.sort)
+    return result
+  }, [tags, visibleTagIds])
 
   useEffect(() => {
     if (!open) return
@@ -334,8 +620,8 @@ function CardTagAction({ tags, selectedIds, onAdd }: {
     setOpen(true)
   }
 
-  const renderBranch = (parentId: string | null, depth: number): React.ReactNode => childrenOf(parentId).map((tag) => {
-    const hasChildren = childrenOf(tag.id).length > 0
+  const renderBranch = (parentId: string | null, depth: number): React.ReactNode => (childrenByParentId.get(parentId) || []).map((tag) => {
+    const hasChildren = (childrenByParentId.get(tag.id)?.length || 0) > 0
     const selected = selectedIds.includes(tag.id)
     return <div key={tag.id}>
       <button className={selected ? 'card-tag-option selected' : 'card-tag-option'} style={{ '--tag-depth': depth } as React.CSSProperties}
@@ -417,7 +703,7 @@ function CardTagChip({ tag, tags, compact, onRemove, onReplace }: {
   }
 
   return <span ref={containerRef} className={`${open ? 'card-tag-chip open' : 'card-tag-chip'}${compact ? ' compact' : ''}`} title={displayName}>
-    <TagOutlined /><span className="card-tag-chip-title">{compactName}</span>
+    <span className="card-tag-chip-title">{compactName}</span>
     <span className="card-tag-chip-actions">
       {siblings.length > 0 && <button ref={switchButtonRef} className="switch" onClick={toggleSiblings} title={localize("切换同级 Tag", "Switch sibling tag")} aria-label={formatLocalized('切换“{name}”', 'Switch “{name}”', { name: localizeGeneratedName(tag.title, tag.titleAutoGenerated) })}>
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
@@ -434,38 +720,87 @@ function CardTagChip({ tag, tags, compact, onRemove, onReplace }: {
 }
 
 export default function CardItem(props: CardItemProps): React.JSX.Element {
+  const shortcuts = useShortcutSettings()
+  const statusFeedback = useCardStatusFeedback()
   const { card } = props
+  const [optimisticStatus, setOptimisticStatus] = useState<BoardCard['status'] | null>(null)
+  const displayedStatus = optimisticStatus || card.status
+  const cyclePendingRef = useRef(false)
+  useEffect(() => {
+    if (optimisticStatus && card.status === optimisticStatus) setOptimisticStatus(null)
+  }, [card.status, optimisticStatus])
+  const cycleWithImmediateFeedback = (): void => {
+    if (cyclePendingRef.current) return
+    const completing = card.status === 'in_progress' && !props.startBlockers.length
+    if (completing) setOptimisticStatus('done')
+    cyclePendingRef.current = true
+    void Promise.resolve(props.onCycle()).finally(() => {
+      cyclePendingRef.current = false
+      // A cancelled confirmation or failed validation leaves the authoritative
+      // status unchanged, so return the visual control to that status.
+      window.setTimeout(() => setOptimisticStatus(null), 0)
+    })
+  }
   const { t } = useLanguage()
   const displayTitle = localizeGeneratedName(card.title || '无标题', card.titleAutoGenerated || !card.title)
   const repeatUnitLabel = ({ minute: localize('分钟', 'minute(s)'), hour: localize('小时', 'hour(s)'), day: localize('天', 'day(s)'), week: localize('周', 'week(s)'), month: localize('月', 'month(s)') } as Record<RepeatUnit, string>)[card.repeatUnit]
-  const weekdayLabels = [localize('周日', 'Sun'), localize('周一', 'Mon'), localize('周二', 'Tue'), localize('周三', 'Wed'), localize('周四', 'Thu'), localize('周五', 'Fri'), localize('周六', 'Sat')]
-  const repeatScheduleLabel = card.repeatUnit === 'week' && card.repeatWeekdays.length
-    ? ` · ${card.repeatWeekdays.map((day) => weekdayLabels[day]).join(localize('、', ', '))}`
-    : card.repeatUnit === 'month' && card.repeatMonthDays.length ? ` · ${formatLocalized('{days}日', 'day(s) {days}', { days: card.repeatMonthDays.join(localize('、', ', ')) })}` : ''
+  const instanceTriggerTime = card.repeatInstance ? (card.triggerAt || card.dueAt) : null
+  const instanceTriggerLabel = instanceTriggerTime ? formatTriggerDateTime(instanceTriggerTime) : ''
   const pomodoroCount = card.pomodoroCount > 0 ? card.pomodoroCount : card.focusMinutes / 50
   const hasFocusStats = card.focusMinutes > 0 || card.pomodoroCount > 0
   const focusMinutesText = Number.isInteger(card.focusMinutes) ? String(card.focusMinutes) : card.focusMinutes.toFixed(1)
   const focusTooltip = hasFocusStats
-    ? formatLocalized('{pomodoros}个番茄，共{minutes}分钟，点击继续推进', '{pomodoros} pomodoros, {minutes} minutes total; click to continue', { pomodoros: pomodoroCount.toFixed(1), minutes: focusMinutesText })
+    ? formatLocalized('{pomodoros}个番茄，共{minutes}分钟，点击继续推进', '{pomodoros} pomodoros, {minutes} minutes total; click to continue', { pomodoros: formatFocusDecimal(pomodoroCount), minutes: focusMinutesText })
     : localize('推进', 'Focus')
   const waitingHint = card.status === 'in_progress' && props.startBlockers.length
-    ? formatLocalized('等待原因：\n{reasons}', 'Waiting because:\n{reasons}', { reasons: props.startBlockers.map((reason, index) => `${index + 1}. ${reason}`).join('\n') })
+    ? formatLocalized('等待：\n{reasons}', 'Waiting:\n{reasons}', {
+      reasons: props.startBlockers.map((reason) => `• ${reason}`).join('\n')
+    })
     : ''
-  const currentStatusLabel = waitingHint ? localizeCardStatus('waiting') : localizeCardStatus(card.status)
-  const targetStatusLabel = card.status === 'in_progress' && !waitingHint ? localizeCardStatus('done') : localizeCardStatus('in_progress')
-  const waitingBadgeLabel = t('等待', 'Wait')
-  const repeatBadgeLabel = t('重复', 'Rep')
-  const statusTransitionTooltip = formatLocalized('当前状态：{current}\n点击后：{target}{details}', 'Current status: {current}\nAfter click: {target}{details}', { current: currentStatusLabel, target: targetStatusLabel, details: waitingHint ? `\n\n${waitingHint}` : '' })
+  const currentStatusLabel = waitingHint ? localizeCardStatus('waiting') : localizeCardStatus(displayedStatus)
+  const targetStatusLabel = displayedStatus === 'in_progress' ? localizeCardStatus('done') : localizeCardStatus('in_progress')
+  const repeatTaskBadgeTooltip = props.repeatTaskBadgeTooltip
+    || (card.repeatInstance && instanceTriggerLabel
+      ? formatLocalized('该卡片为重复任务。\n实例触发时间：{time}', 'This is a recurring task.\nInstance trigger time: {time}', { time: instanceTriggerLabel })
+      : t('重复任务', 'Repeat task'))
+  const statusTransitionTooltip = formatLocalized('当前状态：{current}{details}', 'Current status: {current}{details}', { current: currentStatusLabel, details: waitingHint ? `\n\n${waitingHint}` : '' })
+  const specialCardTypeLabel = card.repeatEnabled
+    ? localize('重复规则', 'Recurrence rule')
+    : card.isDirectory
+      ? localize('目录', 'Directory')
+      : card.kind === 'note'
+        ? localize('笔记', 'Note')
+        : null
+  const specialCardStatusTooltip = specialCardTypeLabel
+    ? `${formatLocalized('卡片类型：{type}', 'Card type: {type}', { type: specialCardTypeLabel })}\n${statusTransitionTooltip}`
+    : statusTransitionTooltip
   const assignedTags = props.tags.filter((tag) => card.tagIds.includes(tag.id))
   const [editingField, setEditingField] = useState<'title' | 'content' | null>(null)
   const [titleDraft, setTitleDraft] = useState(displayTitle)
   const [contentDraft, setContentDraft] = useState(card.content)
   const [contentExpanded, setContentExpanded] = useState(false)
   const [contentTruncated, setContentTruncated] = useState(false)
+  const [references, setReferences] = useState<CardReference[] | null>(null)
+  useEffect(() => {
+    if (references === null) return
+    let active = true
+    const reload = (): void => { void workspaceRepository.loadCardReferences(card.id).then((values) => {
+      if (active) setReferences(values)
+    }).catch(() => undefined) }
+    window.addEventListener('cardex:reference-relations-changed', reload)
+    return () => { active = false; window.removeEventListener('cardex:reference-relations-changed', reload) }
+  }, [card.id, references === null])
+  const [noteRelationAnchor, setNoteRelationAnchor] = useState<DOMRect | null>(null)
+  const [referencePreview, setReferencePreview] = useState<{ reference: CardReference; anchor: DOMRect } | null>(null)
+  const referencePreviewTimerRef = useRef<number | null>(null)
   const titleInputRef = useRef<HTMLInputElement | null>(null)
   const contentInputRef = useRef<HTMLTextAreaElement | null>(null)
-  const contentDisplayRef = useRef<HTMLButtonElement | null>(null)
+  const contentDisplayRef = useRef<HTMLElement | null>(null)
   const contentScrollRef = useRef<{ container: HTMLElement; scrollTop: number } | null>(null)
+
+  useEffect(() => () => {
+    if (referencePreviewTimerRef.current !== null) window.clearTimeout(referencePreviewTimerRef.current)
+  }, [])
 
   useEffect(() => { if (editingField !== 'title') setTitleDraft(displayTitle) }, [displayTitle, editingField])
   useEffect(() => {
@@ -517,6 +852,51 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
     setEditingField('content')
   }
 
+  function canUseSelectedCardArea(source: HTMLElement, pointerDetail: number): boolean {
+    if (props.selected) return true
+    const cardElement = source.closest<HTMLElement>('.card-item[data-page-focus-type="card"]')
+    if (!cardElement) return true
+    // Keyboard activation has no preceding pointer capture. In that case the
+    // current selection class is authoritative. Pointer activation consumes
+    // the pre-selection snapshot written by App's capture handler.
+    if (pointerDetail === 0) return cardElement.classList.contains('current-page-focus')
+    const wasSelected = cardElement.dataset.pageFocusWasSelected === 'true'
+    delete cardElement.dataset.pageFocusWasSelected
+    return wasSelected
+  }
+
+  function loadReferences(): void {
+    if (references === null) void workspaceRepository.loadCardReferences(card.id).then(setReferences).catch(() => setReferences([]))
+  }
+
+  function removeReference(reference: CardReference): void {
+    void workspaceRepository.removeCardReference(card.id, reference.targetType, reference.targetId, reference.kind).then(() => {
+      setReferences((current) => current?.filter((value) => value.targetType !== reference.targetType
+        || value.targetId !== reference.targetId || value.kind !== reference.kind) || [])
+      notifyReferenceRelationsChanged()
+    }).catch(() => undefined)
+  }
+
+  function addSupportingNote(target: NoteReferenceTarget): void {
+    if (target.targetType !== 'note') return
+    void workspaceRepository.addCardReference(card.id, 'note', target.targetId, 'supporting_note').then(() => {
+      void workspaceRepository.loadCardReferences(card.id).then(setReferences).catch(() => setReferences([]))
+      notifyReferenceRelationsChanged()
+    }).catch(() => undefined)
+  }
+
+  function createSupportingNote(): void {
+    const note = { ...newCard(card.boardId, null, 'note'), title: localize('未命名', 'Untitled'), titleAutoGenerated: true }
+    void workspaceRepository.createCards([note])
+      .then(() => workspaceRepository.addCardReference(card.id, 'note', note.id, 'supporting_note'))
+      .then(() => workspaceRepository.loadCardReferences(card.id))
+      .then((values) => {
+        setReferences(values)
+        notifyReferenceRelationsChanged()
+        navigateToReference({ targetType: 'note', targetId: note.id })
+      }).catch(() => undefined)
+  }
+
   function finishTitleEdit(): void {
     const title = titleDraft.trim()
     if (title && title !== displayTitle) props.onUpdateText({ title })
@@ -533,11 +913,12 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
   }
 
   return <article data-search-key={`card:${card.id}`} data-page-focus-type="card" data-page-focus-id={card.id}
-    data-card-editor-trigger={props.minimal ? '' : undefined} className={`card-item status-${card.status}${props.minimal ? ' minimal' : ''}${props.embedded ? ' embedded-child' : ''}${props.focus ? ' focusing' : ''}${props.dragging ? ' dragging' : ''}${props.dragTarget ? ' drag-target' : ''}`}
+    data-card-editor-trigger={props.minimal ? '' : undefined} className={`card-item status-${displayedStatus}${statusFeedback.cardIds.has(card.id) ? ' status-change-feedback' : ''}${card.kind === 'note' ? ' note-card' : ''}${props.virtualNoteGroup ? ' virtual-note-task-group-card' : ''}${props.minimal ? ' minimal' : ''}${props.embedded ? ' embedded-child' : ''}${props.focus ? ' focusing' : ''}${props.dragging ? ' dragging' : ''}${props.dragTarget ? ' drag-target' : ''}${props.selected ? ' current-page-focus' : ''}`}
     role={props.minimal ? 'button' : undefined} tabIndex={props.minimal ? 0 : undefined}
+    aria-current={props.selected ? 'true' : undefined}
     onClick={props.minimal ? (event) => (props.onOpenDetails || props.onEdit)(event.currentTarget.getBoundingClientRect()) : undefined}
     onKeyDown={props.minimal ? (event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); (props.onOpenDetails || props.onEdit)(event.currentTarget.getBoundingClientRect()) } } : undefined}
-    draggable={!props.minimal && !editingField && !props.disableDrag && !card.repeatInstance} onDragStart={(event) => {
+    draggable={!props.virtualNoteGroup && !props.minimal && !editingField && !props.disableDrag && !card.repeatInstance} onDragStart={(event) => {
       if (props.disableDrag || card.repeatInstance) { event.preventDefault(); return }
       event.stopPropagation()
       event.dataTransfer.effectAllowed = 'move'
@@ -549,9 +930,29 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
     onDragOver={(event) => { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'move' }}
     onDrop={(event) => { event.preventDefault(); event.stopPropagation(); props.onDrop() }}>
     <div className="card-main-row">
-      <button className={`status-check ${card.status}${waitingHint ? ' waiting' : ''}`}
-        onClick={(event) => { if (props.minimal) event.stopPropagation(); props.onCycle() }}
-        title={statusTransitionTooltip} aria-label={formatLocalized('{current}，点击切换到{target}', '{current}; click to switch to {target}', { current: currentStatusLabel, target: targetStatusLabel })} />
+      {props.virtualNoteGroup
+        ? <span className="card-kind-status note virtual-note-task-group"><FileTextOutlined className="card-kind-symbol" /></span>
+        : card.repeatEnabled
+        ? <span className="card-kind-status recurrence-rule" title={specialCardStatusTooltip}>
+          <SyncOutlined className="card-kind-symbol" />
+          <button className={`status-check ${displayedStatus}${waitingHint ? ' waiting' : ''}`} onClick={cycleWithImmediateFeedback}
+            aria-label={formatLocalized('{current}，点击切换到{target}', '{current}; click to switch to {target}', { current: currentStatusLabel, target: targetStatusLabel })} />
+        </span>
+        : card.isDirectory
+        ? <span className="card-kind-status directory" title={specialCardStatusTooltip}>
+          <FolderOutlined className="card-kind-symbol" />
+          <button className={`status-check ${displayedStatus}${waitingHint ? ' waiting' : ''}`} onClick={cycleWithImmediateFeedback}
+            aria-label={formatLocalized('{current}，点击切换到{target}', '{current}; click to switch to {target}', { current: currentStatusLabel, target: targetStatusLabel })} />
+        </span>
+        : card.kind === 'note'
+          ? <span className="card-kind-status note" title={specialCardStatusTooltip}>
+            <FileTextOutlined className="card-kind-symbol" />
+            <button className={`status-check ${displayedStatus}${waitingHint ? ' waiting' : ''}`} onClick={cycleWithImmediateFeedback}
+              aria-label={formatLocalized('{current}，点击切换到{target}', '{current}; click to switch to {target}', { current: currentStatusLabel, target: targetStatusLabel })} />
+          </span>
+          : <button className={`status-check ${displayedStatus}${waitingHint ? ' waiting' : ''}`}
+            onClick={(event) => { if (props.minimal) event.stopPropagation(); cycleWithImmediateFeedback() }}
+            title={statusTransitionTooltip} aria-label={formatLocalized('{current}，点击切换到{target}', '{current}; click to switch to {target}', { current: currentStatusLabel, target: targetStatusLabel })} />}
       <div className="card-copy">
         {props.minimal
           ? <span className="card-inline-display title">{displayTitle}</span>
@@ -560,41 +961,99 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
             onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
             onChange={(event) => setTitleDraft(event.target.value)} onBlur={finishTitleEdit}
             onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { setTitleDraft(displayTitle); setEditingField(null); if (props.autoEditField) props.onAutoEditComplete() } }} />
-          : <button className="card-inline-display title" onClick={(event) => { event.stopPropagation(); setEditingField('title') }}
+          : <button className="card-inline-display title" onClick={(event) => {
+            event.stopPropagation()
+            if (props.virtualNoteGroup && card.sourceNoteId) {
+              navigateToReference({ targetType: 'note', targetId: card.sourceNoteId })
+              return
+            }
+            if (!canUseSelectedCardArea(event.currentTarget, event.detail)) return
+            if (card.kind === 'note') props.onEditContent(event.currentTarget.getBoundingClientRect())
+            else setEditingField('title')
+          }}
             onDoubleClick={(event) => event.stopPropagation()}>{displayTitle}</button>}
-        {!props.minimal && (editingField === 'content'
-          ? <textarea ref={contentInputRef} className="card-inline-input content" value={contentDraft} rows={1} aria-label={localize("编辑卡片内容", "Edit card details")}
-            onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
-            onChange={(event) => { setContentDraft(event.target.value); resizeInlineTextarea(event.currentTarget) }} onBlur={finishContentEdit}
-            onKeyDown={(event) => { if (event.key === 'Escape') { setContentDraft(card.content); setEditingField(null); if (props.autoEditField) props.onAutoEditComplete() } }} />
-          : card.content ? <div className="card-content-wrap" data-tooltip={contentTruncated ? localize('点击展开', 'Click to expand') : localize('点击编辑', 'Click to edit')}>
-            <button ref={contentDisplayRef} className={contentExpanded ? 'card-inline-display content expanded' : 'card-inline-display content'}
-              onClick={(event) => {
-                event.stopPropagation()
-                if (contentTruncated && !contentExpanded) { setContentExpanded(true); return }
-                startContentEdit(event.currentTarget)
-              }} onDoubleClick={(event) => event.stopPropagation()}>
-              {card.content}
-            </button>
-          </div> : null)}
+        {!props.minimal && card.noteArchivedAt && <div className="card-title-badges">
+          {card.noteArchivedAt && <span className="card-type-badge directory">{localize('已归档', 'Archived')}</span>}
+        </div>}
       </div>
-      {!props.minimal && (waitingHint || (card.isDirectory && !props.hideDirectoryBadge) || props.showRepeatTaskBadge) && <div className="card-title-badges">
-        {waitingHint && <span className="card-start-state waiting" title={`${t('等待', 'Waiting')}\n${waitingHint}`}>{waitingBadgeLabel}</span>}
-        {card.isDirectory && !props.hideDirectoryBadge && <span className="card-type-badge directory" title={t('目录卡片', 'Directory card')}>{t('目录', 'dir')}</span>}
-        {props.showRepeatTaskBadge && <span className="card-type-badge repeat" title={props.repeatTaskBadgeTooltip || t('重复任务', 'Repeat task')}>{repeatBadgeLabel}</span>}
-      </div>}
-      {!props.minimal && <button className="icon-button card-edit-button" data-card-editor-trigger
+      {!props.minimal && !props.virtualNoteGroup && <button className="icon-button card-edit-button" data-card-editor-trigger
         onClick={(event) => props.onEdit(event.currentTarget.getBoundingClientRect())} title={localize("编辑卡片", "Edit card")} aria-label={localize("编辑卡片", "Edit card")}><MoreIcon /></button>}
-      {!props.minimal && <button className={card.flagged ? 'flag-button active' : 'flag-button'} onClick={props.onFlag} title={localize("重要", "Important")} aria-label={localize("重要", "Important")}><FlagIcon filled={card.flagged} /></button>}
+      {!props.minimal && !props.virtualNoteGroup && !card.isDirectory && <button className={card.flagged ? 'flag-button active' : 'flag-button'} onClick={props.onFlag} title={localize("重要", "Important")} aria-label={localize("重要", "Important")}><FlagIcon filled={card.flagged} /></button>}
     </div>
-    {!props.minimal && <div className="card-meta">
-      {card.repeatEnabled && <span>{localize("↻ 每", "↻ Every")}{card.repeatInterval} {repeatUnitLabel}{repeatScheduleLabel}</span>}
-      {props.childCount > 0 && <div className="child-summary">
-        <button onClick={props.onToggleCollapse}>{props.collapsed ? '⌄' : '⌃'} {localize("共", "Total")}{props.childCount}</button>
-        <span className="child-completed">{localize("完成", "Done")}{props.completedChildCount}</span>
-        <span className="child-overdue">{localize("过期", "Overdue")}{props.overdueChildCount}</span>
-        {!props.hideChildDisplayControl && <ChildDisplayAction value={props.childDisplay} onChange={props.onSetChildDisplay} />}
-      </div>}
+    {!props.minimal && (editingField === 'content' || card.content) && <div className="card-content-row">
+      {editingField === 'content'
+        ? <textarea ref={contentInputRef} className="card-inline-input content" value={contentDraft} rows={1} aria-label={localize("编辑卡片内容", "Edit card details")}
+          onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
+          onChange={(event) => { setContentDraft(event.target.value); resizeInlineTextarea(event.currentTarget) }} onBlur={finishContentEdit}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && event.metaKey && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              event.currentTarget.blur()
+            }
+            if (event.key === 'Escape') {
+              setContentDraft(card.content)
+              setEditingField(null)
+              if (props.autoEditField) props.onAutoEditComplete()
+            }
+          }} />
+        : <div className="card-content-wrap" data-tooltip={contentTruncated ? localize('点击展开', 'Click to expand') : formatLocalized('点击编辑 · {shortcut}', 'Click to edit · {shortcut}', { shortcut: formatShortcut(shortcuts.editCardContent) })}>
+          {card.kind === 'note' ? <div ref={(element) => { contentDisplayRef.current = element }} className={contentExpanded ? 'card-inline-display content note-markdown-content expanded' : 'card-inline-display content note-markdown-content'}
+            role="button" tabIndex={0}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (!canUseSelectedCardArea(event.currentTarget, event.detail)) return
+              if (contentTruncated && !contentExpanded) {
+                setContentExpanded(true)
+                return
+              }
+              props.onEditContent(event.currentTarget.getBoundingClientRect())
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' && event.key !== ' ') return
+              event.preventDefault()
+              event.stopPropagation()
+              if (!canUseSelectedCardArea(event.currentTarget, 0)) return
+              if (contentTruncated && !contentExpanded) {
+                setContentExpanded(true)
+                return
+              }
+              props.onEditContent(event.currentTarget.getBoundingClientRect())
+            }} onDoubleClick={(event) => event.stopPropagation()}>
+            <NoteMarkdownPreview markdown={card.content} />
+          </div> : <button ref={(element) => { contentDisplayRef.current = element }} className={contentExpanded ? 'card-inline-display content expanded' : 'card-inline-display content'}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (!canUseSelectedCardArea(event.currentTarget, event.detail)) return
+              if (contentTruncated && !contentExpanded) { setContentExpanded(true); return }
+              startContentEdit(event.currentTarget)
+            }} onDoubleClick={(event) => event.stopPropagation()}>{card.content}</button>}
+        </div>}
+    </div>}
+    {!props.minimal && card.kind === 'task' && (references === null ? (card.referenceCount || 0) > 0 : references.length > 0) && <div className="card-reference-row">
+      <strong className="card-reference-label">{localize('关联笔记', 'Related notes')}</strong>
+      {references === null
+        ? <button type="button" onClick={(event) => { event.stopPropagation(); loadReferences() }}>
+          {localize(`引用 ${card.referenceCount || 0}`, `References ${card.referenceCount || 0}`)}
+        </button>
+        : references.map((reference) => <span key={`${reference.targetType}:${reference.targetId}`} className="card-reference-chip"
+          title={`${reference.title}${reference.preview ? `\n${reference.preview}` : ''}`}>
+          <button type="button" className="card-reference-open" disabled={!reference.title && !reference.preview}
+            onPointerEnter={(event) => {
+              const anchor = event.currentTarget.getBoundingClientRect()
+              if (referencePreviewTimerRef.current !== null) window.clearTimeout(referencePreviewTimerRef.current)
+              referencePreviewTimerRef.current = window.setTimeout(() => setReferencePreview({ reference, anchor }), 1200)
+            }}
+            onPointerLeave={() => {
+              if (referencePreviewTimerRef.current !== null) window.clearTimeout(referencePreviewTimerRef.current)
+              referencePreviewTimerRef.current = null
+              setReferencePreview(null)
+            }}
+            onClick={(event) => { event.stopPropagation(); navigateToReference(reference) }}>
+            <b>↗</b><span>{reference.title || reference.preview || localize('引用目标不可用', 'Reference unavailable')}</span>
+          </button>
+          <button type="button" onClick={(event) => { event.stopPropagation(); removeReference(reference) }}
+            aria-label={localize('移除引用', 'Remove reference')}>×</button>
+        </span>)}
     </div>}
     {!props.minimal && assignedTags.length > 0 && <div className="card-tags" aria-label={localize("卡片 Tag", "Card tags")}>
       {assignedTags.map((tag) => <CardTagChip key={tag.id} tag={tag} tags={props.tags}
@@ -602,29 +1061,77 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
         onRemove={() => props.onSetTags(card.tagIds.filter((tagId) => tagId !== tag.id))}
         onReplace={(tagId) => props.onSetTags([...card.tagIds.filter((currentId) => currentId !== tag.id && currentId !== tagId), tagId])} />)}
     </div>}
-    {!props.minimal && <div className="card-actions">
+    {!props.minimal && !props.virtualNoteGroup && <div className="card-actions">
       <div className="card-actions-left">
-        <button className="card-action-button child-action-button icon-only" onClick={props.onAddChild}
-          disabled={card.repeatEnabled || card.repeatInstance}
-          title={card.repeatEnabled || card.repeatInstance ? localize('子卡片通过重复规则生成，不允许手动添加', 'Child cards are generated by the recurrence and cannot be added manually') : localize('添加子卡片', 'Add child card')}
-          aria-label={card.repeatEnabled || card.repeatInstance ? localize('不可手动添加子卡片', 'Cannot add child cards manually') : localize('添加子卡片', 'Add child card')}><SubnodeOutlined /></button>
-        {props.onLocate && <button className="card-action-button icon-only" onClick={props.onLocate}
-          data-tooltip={localize("在项目中定位", "Locate in project")} aria-label={localize("在项目中定位", "Locate in project")}><AssignIcon /></button>}
+        {card.kind === 'task' && card.sourceNoteBlockId && <SourceNoteBadge card={card} />}
+        {props.showRepeatTaskBadge
+          ? <RepeatInstanceBadge details={props.repeatTaskBadgeDetails} fallback={repeatTaskBadgeTooltip} />
+          : card.isDirectory && props.onAddDirectoryChild
+            ? <CompactCreateMenu className="card-action-button child-action-button icon-only" title={localize('添加子级', 'Add child')} options={[
+                { label: localize('添加子任务', 'Add subtask'), onSelect: props.onAddChild },
+                { label: localize('添加子目录', 'Add subdirectory'), onSelect: props.onAddDirectoryChild }
+              ]} />
+            : <button className="card-action-button child-action-button icon-only" onClick={props.onAddChild}
+              disabled={card.repeatEnabled || card.repeatInstance}
+              title={card.repeatEnabled || card.repeatInstance ? localize('子卡片通过重复规则生成，不允许手动添加', 'Child cards are generated by the recurrence and cannot be added manually') : localize('添加子卡片', 'Add child card')}
+              aria-label={card.repeatEnabled || card.repeatInstance ? localize('不可手动添加子卡片', 'Cannot add child cards manually') : localize('添加子卡片', 'Add child card')}><PlusOutlined /></button>}
+        <div className="card-actions-optional">
+          <div className="card-actions-middle">
+            {card.kind === 'task' && !card.isDirectory && (waitingHint
+              ? <WaitingStatusBadge reasons={props.startBlockers} />
+              : <button className={`card-action-button focus-action${hasFocusStats ? ' has-value' : ' icon-only'}`} onClick={props.onStartFocus}
+                data-tooltip={focusTooltip} aria-label={focusTooltip}>
+                <CardActionIcon name="focus" />
+                {hasFocusStats && <span>{formatFocusDecimal(pomodoroCount)}</span>}
+              </button>)}
+            {card.kind === 'task' && !card.isDirectory && !card.repeatEnabled && <button
+              className={`card-action-button icon-only${noteRelationAnchor ? ' active' : ''}`}
+              onClick={(event) => {
+                event.stopPropagation()
+                const anchor = event.currentTarget.getBoundingClientRect()
+                setNoteRelationAnchor((current) => current ? null : anchor)
+              }} data-tooltip={localize('关联笔记', 'Link note')} aria-label={localize('关联笔记', 'Link note')}>
+              <FileTextOutlined />
+            </button>}
+            <button className="card-action-button icon-only content-action" onClick={(event) => card.kind === 'note' ? props.onEditContent(event.currentTarget.getBoundingClientRect()) : startContentEdit(event.currentTarget)} data-tooltip={localize("编辑内容", "Edit details")} aria-label={localize("编辑内容", "Edit details")}><CardTextIcon /></button>
+          </div>
+          <div className="card-actions-tag">
+            <CardTagAction tags={props.tags} selectedIds={card.tagIds} onAdd={(tagId) => props.onSetTags([...card.tagIds, tagId])} />
+          </div>
+        </div>
+        <DeleteCardAction title={displayTitle} childCount={props.childCount} onDelete={props.onDelete} />
         {props.onAssign && props.assignmentProjects && props.assignmentBoards && <AssignmentAction
-          projects={props.assignmentProjects} boards={props.assignmentBoards} onAssign={props.onAssign} />}
-        <button className="card-action-button icon-only content-action" onClick={(event) => startContentEdit(event.currentTarget)} data-tooltip={localize("编辑内容", "Edit details")} aria-label={localize("编辑内容", "Edit details")}><CardTextIcon /></button>
-        <button className={`card-action-button focus-action${hasFocusStats ? ' has-value' : ' icon-only'}`} onClick={props.onStartFocus}
-          data-tooltip={focusTooltip} aria-label={focusTooltip}>
-          <CardActionIcon name="focus" />
-          {hasFocusStats && <span>{pomodoroCount.toFixed(1)}</span>}
-        </button>
-        <CardTagAction tags={props.tags} selectedIds={card.tagIds} onAdd={(tagId) => props.onSetTags([...card.tagIds, tagId])} />
+          projects={props.assignmentProjects} boards={props.assignmentBoards} mode={props.assignmentMode || 'board'} onAssign={props.onAssign} />}
       </div>
       <div className="card-actions-right">
-        <DeleteCardAction title={displayTitle} childCount={props.childCount} onDelete={props.onDelete} />
-        {!props.hideDueDateAction && !card.repeatEnabled && <DueDateAction value={card.dueAt} onChange={props.onSetDue} />}
+        {card.kind === 'task' && !props.hideDueDateAction && !card.isDirectory && !card.repeatEnabled && <CardTimeAction card={card} onChange={props.onSetTime} iconOnly={props.compactTimeAction} />}
       </div>
     </div>}
+    {!props.minimal && (props.childCount > 0 || card.isDirectory) && <div className="child-section-header">
+      <div className="child-stats">
+        {card.repeatEnabled && <span className="repeat-frequency">{localize("↻ 每", "↻ Every")}{card.repeatInterval} {repeatUnitLabel}</span>}
+        <span>{localize("共", "Total")}{props.childCount}</span>
+        {(card.isDirectory || card.kind === 'task') && <span className="child-completed">{localize("完成", "Done")}{props.completedChildCount}</span>}
+        {(card.isDirectory || card.kind === 'task') && <span className="child-overdue">{localize("过期", "Overdue")}{props.overdueChildCount}</span>}
+        {(card.isDirectory || card.kind === 'task') && !props.hideChildDisplayControl && <ChildDisplayAction value={props.childDisplay} onChange={props.onSetChildDisplay} />}
+      </div>
+      {props.childCount > 0 && <div className="child-collapse-rule">
+          <button type="button" className={`child-collapse-toggle${props.collapsed ? '' : ' expanded'}`}
+            onClick={props.onToggleCollapse}
+            aria-label={props.collapsed ? localize('展开子卡片', 'Expand child cards') : localize('折叠子卡片', 'Collapse child cards')}><RightOutlined /></button>
+          <span />
+        </div>}
+    </div>}
     {!props.minimal && props.children}
+    {noteRelationAnchor && <NoteReferencePicker anchor={noteRelationAnchor} targetTypes={['note']}
+      createLabel={localize('在当前看板新建关联笔记', 'Create linked note in this kanban')}
+      onCreate={createSupportingNote} onSelect={addSupportingNote} onClose={() => setNoteRelationAnchor(null)} />}
+    {referencePreview && createPortal(<aside className="card-reference-preview app-floating-menu app-floating-menu-portal"
+      style={{ left: Math.min(referencePreview.anchor.left, window.innerWidth - 370), top: Math.min(referencePreview.anchor.bottom + 6, window.innerHeight - 180) }}>
+      <small>{referencePreview.reference.targetType === 'note_block' ? localize('笔记内容块', 'Note block')
+        : referencePreview.reference.targetType === 'note' ? localize('笔记', 'Note') : localize('任务卡片', 'Task card')}</small>
+      <strong>{referencePreview.reference.title || localize('引用目标不可用', 'Reference unavailable')}</strong>
+      {referencePreview.reference.preview && <p>{referencePreview.reference.preview}</p>}
+    </aside>, document.body)}
   </article>
 }

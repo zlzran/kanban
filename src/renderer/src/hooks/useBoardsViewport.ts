@@ -5,14 +5,14 @@
 import { useEffect } from 'react'
 import type { SearchResultType } from '../../../shared/types'
 
-type AppView = 'boards' | 'inbox' | 'flagged' | 'overdue' | 'tags' | 'statistics' | 'settings'
+type AppView = 'boards' | 'inbox' | 'flagged' | 'overdue' | 'habits' | 'tags' | 'statistics' | 'settings'
 
 export interface UseBoardsViewportParams {
   boardsViewportRef: React.MutableRefObject<HTMLDivElement | null>
   view: AppView
   activeProjectId: string | null
   boardColumns: number | 'auto' | undefined
-  boardWidth: 'auto' | 'narrow' | 'medium' | 'wide' | undefined
+  boardWidth: 'auto' | 'narrow' | 'medium' | 'wide' | 'extra-wide' | undefined
   visibleBoardLayoutKey: string
   locatedSearchResult: { type: SearchResultType; id: string } | null
   setLocatedSearchResult: React.Dispatch<React.SetStateAction<{ type: SearchResultType; id: string } | null>>
@@ -46,7 +46,6 @@ export function useBoardsViewport(params: UseBoardsViewportParams): void {
       element.classList.add('search-located-target')
       timer = window.setTimeout(() => {
         element.classList.remove('search-located-target')
-        setLocatedSearchResult(null)
       }, 2200)
     }
     timer = window.setTimeout(locate, 40)

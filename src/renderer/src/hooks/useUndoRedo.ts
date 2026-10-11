@@ -14,8 +14,10 @@ import {
   describeOperation,
   operationMergeKey,
   sameUndoSnapshot,
+  shouldShowOperationNotice,
   takeUndoSnapshot
 } from '../domain/history'
+import { metadataOnlyCardChange } from './useWorkspaceIndexes'
 
 export interface UseUndoRedoParams {
   state: BoardState | null
@@ -30,12 +32,17 @@ export interface UseUndoRedoResult {
   clearHistory: () => void
   markSnapshotIgnoredNext: () => void
   showNotice: (message: string) => void
+  showImportantNotice: (message: string) => void
   historyNotice: string | null
+  importantNotice: string | null
 }
 
 const HISTORY_LIMIT = 50
 const HISTORY_MERGE_WINDOW_MS = 700
 const NOTICE_DURATION_MS = 3500
+// Keep the completed-operation banner implementation available, but suppress it
+// app-wide for now. Important/blocking notices use a separate channel below.
+const OPERATION_COMPLETION_NOTICES_ENABLED = false
 
 // eslint-disable-next-line max-lines-per-function
 export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
@@ -48,14 +55,26 @@ export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
   // 'ignore' → caller-initiated "don't auto-push this change"; null → default.
   const historyModeRef = useRef<'undo' | 'redo' | 'ignore' | null>(null)
   const historyNoticeTimerRef = useRef<number | null>(null)
+  const importantNoticeTimerRef = useRef<number | null>(null)
   const [historyNotice, setHistoryNotice] = useState<string | null>(null)
+  const [importantNotice, setImportantNotice] = useState<string | null>(null)
 
   const showHistoryNotice = useCallback((message: string): void => {
+    if (!OPERATION_COMPLETION_NOTICES_ENABLED) return
     if (historyNoticeTimerRef.current !== null) window.clearTimeout(historyNoticeTimerRef.current)
     setHistoryNotice(message)
     historyNoticeTimerRef.current = window.setTimeout(() => {
       historyNoticeTimerRef.current = null
       setHistoryNotice(null)
+    }, NOTICE_DURATION_MS)
+  }, [])
+
+  const showImportantNotice = useCallback((message: string): void => {
+    if (importantNoticeTimerRef.current !== null) window.clearTimeout(importantNoticeTimerRef.current)
+    setImportantNotice(message)
+    importantNoticeTimerRef.current = window.setTimeout(() => {
+      importantNoticeTimerRef.current = null
+      setImportantNotice(null)
     }, NOTICE_DURATION_MS)
   }, [])
 
@@ -71,32 +90,33 @@ export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
   const undo = useCallback((): void => {
     const operation = undoStackRef.current.pop()
     if (!operation) {
-      showHistoryNotice(localize('没有可撤回的操作', 'Nothing to undo'))
+      showImportantNotice(localize('没有可撤回的操作', 'Nothing to undo'))
       return
     }
     redoStackRef.current.push(operation)
     historyModeRef.current = 'undo'
     setState((current) => (current ? applyUndoSnapshot(current, operation.inverse) : current))
     setBoardDisplaySelections(operation.inverse.boardDisplaySettings)
-    showHistoryNotice(formatLocalized('已撤回：{operation}', 'Undid: {operation}', { operation: describeOperation(operation.forward, operation.inverse) }))
-  }, [setBoardDisplaySelections, setState, showHistoryNotice])
+    showHistoryNotice(formatLocalized('已撤销：{operation}', 'Undid: {operation}', { operation: operation.description }))
+  }, [setBoardDisplaySelections, setState, showHistoryNotice, showImportantNotice])
 
   const redo = useCallback((): void => {
     const operation = redoStackRef.current.pop()
     if (!operation) {
-      showHistoryNotice(localize('没有可重做的操作', 'Nothing to redo'))
+      showImportantNotice(localize('没有可取消撤销的操作', 'Nothing to redo'))
       return
     }
     undoStackRef.current.push(operation)
     historyModeRef.current = 'redo'
     setState((current) => (current ? applyUndoSnapshot(current, operation.forward) : current))
     setBoardDisplaySelections(operation.forward.boardDisplaySettings)
-    showHistoryNotice(formatLocalized('已重做：{operation}', 'Redid: {operation}', { operation: describeOperation(operation.inverse, operation.forward) }))
-  }, [setBoardDisplaySelections, setState, showHistoryNotice])
+    showHistoryNotice(formatLocalized('已取消撤销：{operation}', 'Redid: {operation}', { operation: operation.description }))
+  }, [setBoardDisplaySelections, setState, showHistoryNotice, showImportantNotice])
 
   // Notice-timer cleanup on unmount.
   useEffect(() => () => {
     if (historyNoticeTimerRef.current !== null) window.clearTimeout(historyNoticeTimerRef.current)
+    if (importantNoticeTimerRef.current !== null) window.clearTimeout(importantNoticeTimerRef.current)
   }, [])
 
   // Core: compare BoardState snapshots whenever `state` changes and either skip
@@ -105,6 +125,9 @@ export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
     const previous = previousHistoryStateRef.current
     previousHistoryStateRef.current = state
     if (!previous || !state) return
+    // Loading or evicting a SQLite page changes only the resident data window.
+    // It is not a user operation and must never become an undo snapshot.
+    if (previous.deferredHydrationVersion !== state.deferredHydrationVersion) return
     if (historyModeRef.current) {
       historyModeRef.current = null
       return
@@ -112,21 +135,31 @@ export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
     const inverse = takeUndoSnapshot(previous)
     const forward = takeUndoSnapshot(state)
     if (sameUndoSnapshot(inverse, forward)) return
-    let description = describeOperation(inverse, forward)
-    const mergeKey = operationMergeKey(inverse, forward)
+    // Completed-operation banners are disabled, so eagerly deriving a
+    // human-readable description would only rescan the whole workspace.
+    // Keep it lazy until those banners are enabled again.
+    let description = OPERATION_COMPLETION_NOTICES_ENABLED ? describeOperation(inverse, forward) : ''
+    const metadataCardIds: string[] = []
+    const previousBoardsById = new Map(previous.boards.map((board) => [board.id, board]))
+    for (const board of state.boards) {
+      if (previousBoardsById.get(board.id)?.cards === board.cards) continue
+      const cardId = metadataOnlyCardChange(board.cards)
+      if (cardId) metadataCardIds.push(cardId)
+    }
+    const mergeKey = operationMergeKey(inverse, forward, metadataCardIds)
     const createdAt = Date.now()
     const last = undoStackRef.current.at(-1)
     if (last && last.mergeKey === mergeKey && createdAt - last.createdAt < HISTORY_MERGE_WINDOW_MS) {
       last.forward = forward
       last.createdAt = createdAt
-      last.description = describeOperation(last.inverse, forward)
+      last.description = OPERATION_COMPLETION_NOTICES_ENABLED ? describeOperation(last.inverse, forward) : ''
       description = last.description
     } else {
       undoStackRef.current.push({ id: uid(), description, mergeKey, forward, inverse, createdAt })
       if (undoStackRef.current.length > HISTORY_LIMIT) undoStackRef.current.shift()
     }
     redoStackRef.current = []
-    showHistoryNotice(description)
+    if (OPERATION_COMPLETION_NOTICES_ENABLED && shouldShowOperationNotice(inverse, forward)) showHistoryNotice(description)
   }, [showHistoryNotice, state, uid])
 
   return {
@@ -135,6 +168,8 @@ export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
     clearHistory,
     markSnapshotIgnoredNext,
     showNotice: showHistoryNotice,
-    historyNotice
+    showImportantNotice,
+    historyNotice,
+    importantNotice
   }
 }

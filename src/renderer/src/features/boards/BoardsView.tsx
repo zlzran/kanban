@@ -1,14 +1,19 @@
 import { localize } from '../../contexts/LanguageContext'
-import { useLayoutEffect, useState, type RefObject } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useState, type RefObject } from 'react'
 import { BoardColumn } from './BoardComponents'
 import { OverflowIcon } from '../../components/icons/AppIcons'
 import type { Tag } from '../../../../shared/types'
+import { isProjectInboxBoardId } from '../../../../shared/constants'
+import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
 
 export interface BoardsViewProps {
   visibleBoards: Board[]
   activeProjects: Project[]
   activeTags: Tag[]
   state: BoardState
+  workspaceCardsById: Map<string, BoardCard>
+  workspaceBoardsById: Map<string, Board>
+  workspaceProjectsById: Map<string, Project>
   startBlockersById: Record<string, string[]>
   collapsed: Set<string>
   dragCardId: string | null
@@ -23,26 +28,32 @@ export interface BoardsViewProps {
   filterBoardId: string | null
   isTagViewActive: boolean
   isStatusViewActive: boolean
+  isNotesViewActive: boolean
+  ensureBoardId?: string | null
+  ensureCardId?: string | null
   hasMoreBoardsRight: boolean
   hasMoreBoardsBelow: boolean
   fixedBoardWidthPixels: number | null
   fixedBoardColumns: number | null
+  tunedBoardWidthPixels?: number | null
+  tunedBoardGapPixels?: number | null
   boardsViewportRef: RefObject<HTMLDivElement | null>
   dragBoardIdRef: RefObject<string | null>
   dragBoardTargetIdRef: RefObject<string | null>
   onAutoEditTitleComplete: () => void
   onAutoEditCardComplete: () => void
   onBoardFilterChange: (boardId: string, filter: BoardFilter) => void
-  tagViewMergeRepeats: boolean
   statusViewWaitingMergeRepeats: boolean
   onStatusViewWaitingMergeRepeatsChange: (value: boolean) => void
   onSetChildDisplay: (cardId: string, value: ChildDisplay) => void
   onManageBoard: (boardId: string) => void
   onBoardDragStart: (boardId: string) => void
   onAddCard: (boardId: string, parentId?: string | null) => void
+  onAddDirectory: (boardId: string, parentId?: string | null) => void
+  onAddVirtualCard?: (board: Board) => void
+  onBatchAddCards: (boardId: string) => void
   onEditCard: (card: BoardCard, anchor: DOMRect) => void
-  onUpdateCard: (cardId: string, patch: Partial<BoardCard>) => void
-  onLocateCard?: (cardId: string) => void
+  onUpdateCard: (cardId: string, patch: Partial<BoardCard>, sourceCard?: BoardCard) => void
   onCycleStatus: (card: BoardCard) => void
   onRenameBoard: (boardId: string, title: string) => void | Partial<Board>
   onSetBoardStatus: (boardId: string, status: Board['status']) => void
@@ -53,6 +64,7 @@ export interface BoardsViewProps {
   onBoardDrop: (draggedId: string, targetId: string) => void
   onBoardDragEnd: () => void
   onToggleCollapse: (cardId: string) => void
+  onLoadMoreChildren: (cardId: string, onFirstPage?: () => void, onSettled?: () => void) => void
   onDragStart?: (cardId: string | null) => void
   onCardDragEnter?: (boardId: string, beforeId?: string | null) => void
   onDropCard: (cardId: string, boardId: string, beforeId?: string | null) => void
@@ -60,28 +72,52 @@ export interface BoardsViewProps {
   onStartFocus: (cardId: string) => void
   onStartBoardFocus: (boardId: string) => void
   onAddBoard: () => void
+  hasMoreCardsByBoardId: Set<string>
+  statusPageResetKey?: string
+  onLoadMoreCards: (boardId: string, onSettled?: () => void) => void
+  onMaterializeCard?: (cardId: string) => void
+  cardCountsByBoardId: Record<string, number>
   // App 风格命名的同处理器别名，用于与 App.tsx 中透传的 ops 名称对齐，行为不变。
   onStartCardDrag?: (cardId: string | null) => void
   onPreviewCardPosition?: (boardId: string, beforeId?: string | null) => void
 }
 
-export function BoardsView(props: BoardsViewProps): React.JSX.Element {
+function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
   const {
-    visibleBoards, activeProjects, activeTags, state, startBlockersById,
+    visibleBoards, activeProjects, activeTags, state, workspaceCardsById, workspaceBoardsById, workspaceProjectsById, startBlockersById,
     collapsed, dragCardId, dragCardTargetId, dragCardTargetBoardId,
     dragBoardId, dragBoardTargetId, inlineEditingBoardId, inlineEditingCardId,
     inlineEditingCardField, childDisplaySelections,
-    filterBoardId, isTagViewActive, isStatusViewActive, hasMoreBoardsRight, hasMoreBoardsBelow,
-    fixedBoardWidthPixels, fixedBoardColumns, boardsViewportRef,
+    filterBoardId, isTagViewActive, isStatusViewActive, isNotesViewActive, ensureCardId, hasMoreBoardsRight, hasMoreBoardsBelow,
+    fixedBoardWidthPixels, fixedBoardColumns, tunedBoardWidthPixels, tunedBoardGapPixels, boardsViewportRef,
     dragBoardIdRef, dragBoardTargetIdRef,
     onAutoEditTitleComplete, onAutoEditCardComplete, onBoardFilterChange,
-    tagViewMergeRepeats, statusViewWaitingMergeRepeats, onStatusViewWaitingMergeRepeatsChange,
-    onSetChildDisplay, onManageBoard, onBoardDragStart, onAddCard, onEditCard,
-    onUpdateCard, onLocateCard, onCycleStatus, onRenameBoard, onSetBoardStatus,
+    statusViewWaitingMergeRepeats, onStatusViewWaitingMergeRepeatsChange,
+    onSetChildDisplay, onManageBoard, onBoardDragStart, onAddCard, onAddDirectory, onBatchAddCards, onEditCard,
+    onUpdateCard, onCycleStatus, onRenameBoard, onSetBoardStatus,
     onSetBoardExecutionMode, onSetBoardProject, onSetBoardHeight,
     onBoardDragEnter, onBoardDrop, onBoardDragEnd, onToggleCollapse,
     onStartFocus, onStartBoardFocus, onAddBoard
   } = props
+  const [boardStatistics, setBoardStatistics] = useState<Record<string, import('../../../../shared/types').BoardStatistics>>({})
+  const materializeTarget = (event: React.SyntheticEvent<HTMLElement>): void => {
+    if (!props.onMaterializeCard) return
+    const cardId = (event.target as Element).closest<HTMLElement>('[data-page-focus-type="card"][data-page-focus-id]')?.dataset.pageFocusId
+    if (cardId) props.onMaterializeCard(cardId)
+  }
+  const persistedBoardIds = useMemo(() => new Set(state.boards.map((board) => board.id)), [state.boards])
+  const boardStatisticsKey = visibleBoards.filter((board) => persistedBoardIds.has(board.id)).map((board) => board.id).join('|')
+  useEffect(() => {
+    const boardIds = boardStatisticsKey ? boardStatisticsKey.split('|') : []
+    if (!boardIds.length) { setBoardStatistics({}); return }
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      void workspaceRepository.flushPendingWrites().then(() => workspaceRepository.loadBoardStatistics(boardIds))
+        .then((statistics) => { if (!cancelled) setBoardStatistics(statistics) })
+        .catch((error) => console.error('加载看板统计失败', error))
+    }, 60)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [boardStatisticsKey, state.incrementalPersistenceVersion])
   // 与 App 命名保持一致的别名处理器：若调用方以 App 风格命名传入，直接作为内部实现使用；
   // 否则沿用 onDragStart/onCardDragEnter。逻辑不变，仅透传。
   const onDragStart = props.onDragStart ?? props.onStartCardDrag ?? ((): void => { })
@@ -89,6 +125,44 @@ export function BoardsView(props: BoardsViewProps): React.JSX.Element {
   const onDropCard = props.onDropCard
   const onTagViewDropCard = props.onTagViewDropCard ?? ((): void => { })
   const [containerHeight, setContainerHeight] = useState(0)
+  // Kanban shells are lightweight and are loaded together when entering a
+  // project. Mount all of them immediately; card rows inside each kanban keep
+  // their independent bounded pagination.
+  const renderedBoards = visibleBoards
+  const statusPaginationBoardId = isStatusViewActive && renderedBoards.length
+    ? renderedBoards.reduce((selected, board) => board.cards.length > selected.cards.length ? board : selected).id
+    : null
+  const statusHasMoreCards = Boolean(isStatusViewActive && statusPaginationBoardId
+    && props.hasMoreCardsByBoardId.has(statusPaginationBoardId))
+
+  useEffect(() => {
+    // Virtual kanbans share one database cursor. Letting every empty status/tag
+    // column request that cursor made the page advance repeatedly in the
+    // background and caused periodic re-layouts. Their bounded page is extended
+    // only by the single list sentinel configured below.
+    if (isTagViewActive || isStatusViewActive) return
+    const board = renderedBoards.find((candidate) => !candidate.cards.length
+      && props.hasMoreCardsByBoardId.has(candidate.id))
+    if (!board) return
+    let cancelled = false
+    let idleHandle: number | null = null
+    const loadWhenIdle = (): void => {
+      if (cancelled) return
+      const scheduling = navigator as Navigator & { scheduling?: { isInputPending?: () => boolean } }
+      if (scheduling.scheduling?.isInputPending?.()) {
+        idleHandle = window.requestIdleCallback(loadWhenIdle, { timeout: 180 })
+        return
+      }
+      // Load one visible kanban at a time. Four simultaneous hierarchy pages
+      // previously caused a burst of SQLite work, IPC cloning and React merges.
+      props.onLoadMoreCards(board.id)
+    }
+    idleHandle = window.requestIdleCallback(loadWhenIdle, { timeout: 180 })
+    return () => {
+      cancelled = true
+      if (idleHandle !== null) window.cancelIdleCallback(idleHandle)
+    }
+  }, [isStatusViewActive, isTagViewActive, props.hasMoreCardsByBoardId, props.onLoadMoreCards, renderedBoards])
 
   useLayoutEffect(() => {
     const viewport = boardsViewportRef.current
@@ -100,38 +174,68 @@ export function BoardsView(props: BoardsViewProps): React.JSX.Element {
     return () => observer.disconnect()
   }, [boardsViewportRef])
 
-  const boardWidthValue = state.displaySettings.boardWidth === 'auto' && fixedBoardColumns
-    ? `calc((100% - ${(fixedBoardColumns - 1) * 10}px) / ${fixedBoardColumns})`
+  const boardWidthValue = tunedBoardWidthPixels !== null && tunedBoardWidthPixels !== undefined
+    ? `${tunedBoardWidthPixels}px`
+    : state.displaySettings.boardWidth === 'auto' && fixedBoardColumns
+    ? `calc((100% - ${(fixedBoardColumns - 1) * (tunedBoardGapPixels ?? 10)}px) / ${fixedBoardColumns})`
     : `${fixedBoardWidthPixels ?? 276}px`
+  const boardGap = tunedBoardGapPixels ?? 10
   const boardRowWidth = state.displaySettings.boardWidth === 'auto' || state.displaySettings.boardColumns === 'auto' ? '100%'
-    : `${state.displaySettings.boardColumns * (fixedBoardWidthPixels ?? 276) + (state.displaySettings.boardColumns - 1) * 10}px`
+    : `${state.displaySettings.boardColumns * (tunedBoardWidthPixels ?? fixedBoardWidthPixels ?? 276) + (state.displaySettings.boardColumns - 1) * boardGap}px`
 
-  return <div className="boards-stage page-content-region page-content-padded" style={{
-    '--board-width': boardWidthValue, '--board-row-width': boardRowWidth
+  return <div className={`boards-stage page-content-region page-content-padded board-width-${state.displaySettings.boardWidth}`} style={{
+    '--board-width': boardWidthValue, '--board-row-width': boardRowWidth, '--board-gap': `${boardGap}px`
   } as React.CSSProperties}>
     <div className="boards-viewport" ref={boardsViewportRef}>
-      <section className="boards-row">
-        {visibleBoards.map((board) => <BoardColumn
+      <section className="boards-row" onPointerDownCapture={materializeTarget} onFocusCapture={materializeTarget}
+        onScrollCapture={(event) => {
+          if (!statusHasMoreCards || !statusPaginationBoardId) return
+          const list = event.target as HTMLElement
+          if (!list.classList?.contains('cards-list')
+            || list.scrollHeight - list.scrollTop - list.clientHeight > 160) return
+          // Status columns share one stable SQLite cursor. Reaching the end of
+          // any column must advance that cursor; tying it only to the currently
+          // largest column made other columns appear permanently incomplete.
+          props.onLoadMoreCards(statusPaginationBoardId)
+        }}>
+        {renderedBoards.map((board) => <BoardColumn
           key={board.id} board={board} tags={activeTags} collapsed={collapsed} focus={state.focus} dragCardId={dragCardId}
+          statistics={boardStatistics[board.id]}
+          ensureCardId={ensureCardId}
+          contextBoards={state.boards} contextProjects={state.projects}
+          contextCardsById={workspaceCardsById} contextBoardsById={workspaceBoardsById} contextProjectsById={workspaceProjectsById}
           startBlockers={startBlockersById}
           virtual={isTagViewActive || isStatusViewActive}
-          showTypeBadges={isTagViewActive || isStatusViewActive}
+          showTypeBadges={isTagViewActive || isStatusViewActive || isNotesViewActive}
           dragCardTargetId={dragCardTargetId} dragCardTargetBoardId={dragCardTargetBoardId}
           dragBoardId={dragBoardId} dragBoardTargetId={dragBoardTargetId}
           heightMode={state.displaySettings.boardHeight}
           containerHeight={containerHeight}
           autoEditTitle={inlineEditingBoardId === board.id} onAutoEditTitleComplete={onAutoEditTitleComplete}
           onFilterChange={(filter) => onBoardFilterChange(board.id, filter)}
-          mergeRepeats={isTagViewActive && tagViewMergeRepeats}
+          mergeRepeats={false}
           waitingMergeRepeats={statusViewWaitingMergeRepeats}
           onWaitingMergeRepeatsChange={isStatusViewActive && board.id.endsWith(':waiting')
             ? onStatusViewWaitingMergeRepeatsChange
             : undefined}
           autoEditCardId={inlineEditingCardId} autoEditCardField={inlineEditingCardField} onAutoEditComplete={onAutoEditCardComplete}
           childDisplaySelections={childDisplaySelections} onSetChildDisplay={onSetChildDisplay}
+          showNoteTaskGroups={!isTagViewActive && !isStatusViewActive && !isNotesViewActive}
+          noteTaskGroupsVersion={state.incrementalPersistenceVersion}
           onAddCard={onAddCard}
+          onAddDirectory={onAddDirectory}
+          onAddVirtualCard={props.onAddVirtualCard}
+          onBatchAddCards={onBatchAddCards}
           onEditCard={onEditCard}
-          onUpdateCard={onUpdateCard} onLocateCard={onLocateCard} onCycleStatus={onCycleStatus}
+          onUpdateCard={onUpdateCard} onCycleStatus={onCycleStatus}
+          assignmentProjects={isProjectInboxBoardId(board.id) || isStatusViewActive
+            ? activeProjects.filter((project) => project.id === board.projectId) : undefined}
+          assignmentBoards={isProjectInboxBoardId(board.id) || isStatusViewActive
+            ? state.boards.filter((candidate) => candidate.projectId === board.projectId
+              && candidate.status === 'active' && !isProjectInboxBoardId(candidate.id)) : undefined}
+          assignmentMode={isProjectInboxBoardId(board.id) || isStatusViewActive ? 'board' : undefined}
+          onAssignCard={isProjectInboxBoardId(board.id) || isStatusViewActive
+            ? (card, targetBoardId) => onDropCard(card.id, targetBoardId) : undefined}
           onRename={(title) => onRenameBoard(board.id, title)} onSetStatus={(status) => onSetBoardStatus(board.id, status)}
           onSetExecutionMode={(executionMode) => onSetBoardExecutionMode(board.id, executionMode)}
           manageOpen={filterBoardId === board.id} projects={activeProjects}
@@ -145,10 +249,17 @@ export function BoardsView(props: BoardsViewProps): React.JSX.Element {
           }}
           onBoardDragEnter={onBoardDragEnter} onBoardDrop={onBoardDrop} onBoardDragEnd={onBoardDragEnd}
           onToggleCollapse={onToggleCollapse} onDragStart={onDragStart} onCardDragEnter={onCardDragEnter}
-          onDropCard={isTagViewActive ? (cardId, boardId, beforeId) => onTagViewDropCard(cardId, beforeId ?? boardId) : onDropCard} onStartFocus={onStartFocus}
+          onLoadMoreChildren={props.onLoadMoreChildren}
+          onDropCard={isTagViewActive ? (cardId, boardId) => onTagViewDropCard(cardId, boardId) : onDropCard} onStartFocus={onStartFocus}
           onStartBoardFocus={onStartBoardFocus}
+          hasMoreCards={props.hasMoreCardsByBoardId.has(board.id)
+            && (!isStatusViewActive || board.id === statusPaginationBoardId)}
+          pageLoadResetKey={isStatusViewActive ? props.statusPageResetKey : undefined}
+          onLoadMoreCards={props.onLoadMoreCards}
+          totalCardCount={props.cardCountsByBoardId[board.id]}
         />)}
-        {!isTagViewActive && !isStatusViewActive && <button className="add-board" onClick={onAddBoard}>{localize("＋ 添加看板", "+ Add board")}</button>}
+        {!isTagViewActive && !isStatusViewActive && !isNotesViewActive
+          && <button className="add-board" onClick={onAddBoard}>{localize("＋ 添加看板", "+ Add kanban")}</button>}
       </section>
     </div>
     {hasMoreBoardsRight && <button className="boards-overflow-button right" title={localize("显示右侧更多看板", "Show more boards to the right")} aria-label={localize("显示右侧更多看板", "Show more boards to the right")}
@@ -163,4 +274,5 @@ export function BoardsView(props: BoardsViewProps): React.JSX.Element {
   </div>
 }
 
+export const BoardsView = memo(BoardsViewComponent)
 export default BoardsView

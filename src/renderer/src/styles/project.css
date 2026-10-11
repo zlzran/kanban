@@ -30,8 +30,8 @@
 .project-restore-button:hover { color: #111; background: #dcdcd9; }
 
 .project-list-row { border-color: #e2e2df; background: #fbfbfa; }
-.project-list-row:has(.project-drag-handle:active) { border-color: #83c9c0; background: #edf8f6; }
+.project-list-row:has(.project-drag-handle:active) { border-color: var(--control-border); background: var(--control-soft); }
 .project-list-row input:hover:not(:disabled),
-.project-list-row input:focus { border-color: #b9dcd7; background: #f3f8f7; }
-.project-restore-button { color: #237c72; background: #dff1ed; }
-.project-restore-button:hover { color: #126b62; background: #d3ebe6; }
+.project-list-row input:focus { border-color: var(--control-border); background: var(--control-soft); }
+.project-restore-button { color: var(--control-quiet); background: var(--control-soft); }
+.project-restore-button:hover { color: var(--control-primary-hover); background: var(--control-soft-hover); }

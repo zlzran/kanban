@@ -176,16 +176,16 @@ export function setDockFocusMenu(state: DockFocusState, performAction: (action: 
   app.dock.setMenu(Menu.buildFromTemplate(template))
 }
 
-export type SaveBoardStateFn = typeof import('../storage').saveBoardState
-export type LoadBoardStateFn = typeof import('../storage').loadBoardState
+export type LoadFocusStateFn = () => StatusBarFocus | null
+export type SaveFocusStateFn = (focus: StatusBarFocus | null) => boolean
 
 // Build the Dock/menu action handler once at bootstrap. Mutates dock focus
 // state; also persists via storage when the main window isn't available.
 export function buildDockFocusAction(
   setDockMenu: (state: DockFocusState) => void,
   syncFocus: (value: unknown) => void,
-  loadBoard: LoadBoardStateFn,
-  saveBoard: SaveBoardStateFn
+  loadFocus: LoadFocusStateFn,
+  saveFocus: SaveFocusStateFn
 ): (action: 'pause' | 'resume') => void {
   return function performDockFocusAction(action): void {
     const target = mainWindow
@@ -200,18 +200,18 @@ export function buildDockFocusAction(
       }
       return
     }
-    const state = loadBoard()
-    if (!state.focus) { setDockMenu('none'); return }
+    let focus = loadFocus()
+    if (!focus) { setDockMenu('none'); return }
     const now = Date.now()
-    if (action === 'pause' && state.focus.running) {
-      state.focus = { ...state.focus, remainingMs: Math.max(0, state.focus.endsAt - now), running: false }
-    } else if (action === 'resume' && !state.focus.running) {
-      const remainingMs = Math.max(0, state.focus.remainingMs)
-      state.focus = { ...state.focus, startedAt: now, endsAt: now + remainingMs, remainingMs, running: true }
+    if (action === 'pause' && focus.running) {
+      focus = { ...focus, remainingMs: Math.max(0, focus.endsAt - now), running: false }
+    } else if (action === 'resume' && !focus.running) {
+      const remainingMs = Math.max(0, focus.remainingMs)
+      focus = { ...focus, startedAt: now, endsAt: now + remainingMs, remainingMs, running: true }
     } else return
-    saveBoard(state)
-    setDockMenu(state.focus.running ? 'running' : 'paused')
-    syncFocus(state.focus)
+    saveFocus(focus)
+    setDockMenu(focus.running ? 'running' : 'paused')
+    syncFocus(focus)
   }
 }
 

@@ -23,6 +23,19 @@ App Sandbox container is tested instead of an existing development database.
   pause/resume/show-app menu works.
 - Close and reopen the quick-inbox window and the main window. Confirm no blank
   renderer or permission error appears.
+- With a Sandbox Apple Account, confirm the Pro product
+  `com.seanran.vistask.pro` shows its localized price, completes a purchase,
+  unlocks immediately, and remains unlocked after relaunching.
+- Remove the local app data or test on another Mac, choose “Restore purchases”,
+  and confirm the lifetime Pro unlock is restored.
+- In App Store Connect sandbox purchase history, refund the test purchase.
+  Relaunch or focus Vistask and confirm the entitlement warning appears. For a
+  normal background verification, confirm the app returns to free limits after
+  the 24-hour safety window. For an immediate test, choose “Restore purchases”
+  and confirm the app returns to free limits without deleting existing data.
+- In free mode, confirm the third workspace, fourth project in one workspace,
+  and 101st counted card in one project are blocked without deleting existing
+  data. Confirm recurring generated instances and Inbox cards remain available.
 
 The source audit found no direct network, camera, microphone, location, USB,
 printing, or persistent access to arbitrary external files. The MAS entitlement

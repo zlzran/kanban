@@ -1,12 +1,12 @@
-import { SettingsPage } from '../features/settings/SettingsPage'
+import { SettingsPage, type SettingsLocation } from '../features/settings/SettingsPage'
 import { StatisticsPage, type StatisticPeriod } from '../pages/StatisticsPage'
-import type { BoardState, Project } from '../../../shared/types'
-import { INBOX_BOARD_ID } from '../../../shared/constants'
+import type { ActiveWorkspaceCounts, BoardState, DataManagementLocateTarget, Project } from '../../../shared/types'
 
-export type DataManagementType = '项目' | '看板' | '卡片' | 'Tag'
+export type DataManagementType = '项目' | '看板' | '卡片' | '习惯' | 'Tag'
 
 export interface StatisticsViewProps {
   statistics: {
+    habitCount: number
     current: {
       started: number
       important: number
@@ -19,6 +19,7 @@ export interface StatisticsViewProps {
     today: StatisticPeriod
     week: StatisticPeriod
     month: StatisticPeriod
+    year: StatisticPeriod
   }
   projects: Project[]
   selectedProjectIds: Set<string>
@@ -31,35 +32,37 @@ export function StatisticsView({ statistics, projects, selectedProjectIds, onPro
 
 export interface SettingsViewProps {
   state: BoardState
-  activeProjectIds: Set<string>
-  allCards: BoardCard[]
+  workspaceSummary: ActiveWorkspaceCounts | null
   switching: boolean
+  purchaseStatus: PurchaseStatus
+  dataManagementLocateTarget: DataManagementLocateTarget | null
+  requestedLocation?: SettingsLocation
+  onLocationChange?: (location: SettingsLocation) => void
   setState: React.Dispatch<React.SetStateAction<BoardState | null>>
   setBoardHeightMode: (mode: BoardState['displaySettings']['boardHeight']) => void
   // 以调用签名方式声明：同时接受返回 Promise / void 的处理器，便于与 ops.selectDatabase 对齐。
-  onCreate(name: string): unknown
-  onChoose(name: string): unknown
+  onCreate(name: string, parentDirectory?: string): unknown
+  onChoose(): unknown
   onUseDefault(id?: string): unknown
+  onDeleteWorkspace(id: string): unknown
+  onOpenBoardLayoutTuner: () => void
   onCreateTheme: () => void
   onEditTheme: (themeId: string) => void
   onDeleteTheme: (themeId: string) => void
-  onRestoreProject: (projectId: string) => void
-  onRestoreBoard: (boardId: string) => void
-  onRestoreCard: (cardId: string) => void
-  onRestoreTag: (tagId: string) => void
   onPermanentlyDelete: (type: DataManagementType, id: string) => void
   onShowNotice: (message: string) => void
 }
 
 export function SettingsView(p: SettingsViewProps): React.JSX.Element {
   const { state } = p
-  const projectCount = state.projects.filter((project) => !project.deletedAt && !project.archivedAt).length
-  const boardCount = state.boards.filter((board) => board.id !== INBOX_BOARD_ID && board.status === 'active' && p.activeProjectIds.has(board.projectId)).length
-  return <SettingsPage projectCount={projectCount} boardCount={boardCount} cardCount={p.allCards.length}
-    projects={state.projects} boards={state.boards} tags={state.tags}
-    switching={p.switching} onCreate={p.onCreate as (name: string) => Promise<DatabaseInfo | null>} onChoose={p.onChoose as (name: string) => Promise<DatabaseInfo | null>}
+  return <SettingsPage projectCount={p.workspaceSummary?.projectCount || 0} boardCount={p.workspaceSummary?.boardCount || 0}
+    cardCount={p.workspaceSummary?.cardCount || 0}
+    switching={p.switching} purchaseStatus={p.purchaseStatus} onCreate={p.onCreate as (name: string, parentDirectory?: string) => Promise<DatabaseInfo | null>} onChoose={p.onChoose as () => Promise<DatabaseInfo | null>}
     onUseDefault={p.onUseDefault as (id?: string) => Promise<DatabaseInfo | null>} language={state.displaySettings.language}
+    onDeleteWorkspace={p.onDeleteWorkspace as (id: string) => Promise<DatabaseInfo | null>}
+    onOpenBoardLayoutTuner={p.onOpenBoardLayoutTuner}
     boardColumns={state.displaySettings.boardColumns} boardWidth={state.displaySettings.boardWidth}
+    customBoardLayoutEnabled={state.displaySettings.customBoardLayoutEnabled}
     boardHeight={state.displaySettings.boardHeight} fontSize={state.displaySettings.fontSize} themeSettings={state.themeSettings}
     dockTimerEnabled={state.displaySettings.dockTimerEnabled} statusBarTimerEnabled={state.displaySettings.statusBarTimerEnabled}
     inAppFocusBannerEnabled={state.displaySettings.inAppFocusBannerEnabled} focusDurationMinutes={state.focusSettings.durationMinutes}
@@ -73,6 +76,7 @@ export function SettingsView(p: SettingsViewProps): React.JSX.Element {
     onLanguageChange={(language) => p.setState((current) => current ? { ...current, displaySettings: { ...current.displaySettings, language } } : current)}
     onBoardColumnsChange={(boardColumns) => p.setState((current) => current ? { ...current, displaySettings: { ...current.displaySettings, boardColumns } } : current)}
     onBoardWidthChange={(boardWidth) => p.setState((current) => current ? { ...current, displaySettings: { ...current.displaySettings, boardWidth } } : current)}
+    onCustomBoardLayoutEnabledChange={(customBoardLayoutEnabled) => p.setState((current) => current ? { ...current, displaySettings: { ...current.displaySettings, customBoardLayoutEnabled } } : current)}
     onBoardHeightChange={p.setBoardHeightMode}
     onFontSizeChange={(fontSize) => p.setState((current) => current ? { ...current, displaySettings: { ...current.displaySettings, fontSize } } : current)}
     onThemeSettingsChange={(themeSettings) => p.setState((current) => current ? { ...current, themeSettings } : current)}
@@ -90,7 +94,7 @@ export function SettingsView(p: SettingsViewProps): React.JSX.Element {
     onRepeatEarlyCompletionLimitChange={(repeatEarlyCompletionLimit) => p.setState((current) => current ? { ...current, scheduleSettings: { ...current.scheduleSettings, repeatEarlyCompletionLimit } } : current)}
     onInboxShortcutChange={(inbox) => p.setState((current) => current ? { ...current, shortcuts: { ...current.shortcuts, inbox } } : current)}
     onAppShortcutChange={(key, value) => p.setState((current) => current ? { ...current, shortcuts: { ...current.shortcuts, [key]: value } } : current)}
-    onRestoreProject={p.onRestoreProject} onRestoreBoard={p.onRestoreBoard} onRestoreCard={p.onRestoreCard} onRestoreTag={p.onRestoreTag}
+    locateTarget={p.dataManagementLocateTarget} requestedLocation={p.requestedLocation} onLocationChange={p.onLocationChange}
     onPermanentlyDelete={p.onPermanentlyDelete} onShowNotice={p.onShowNotice} />
 }
 

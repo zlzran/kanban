@@ -1,5 +1,5 @@
 import type { ShortcutSettings, ThemePalette, ThemeSettings } from '../types'
-import { DEFAULT_SHORTCUTS, DEFAULT_THEME_PALETTE } from '../constants'
+import { APPLE_GLASS_THEME_ID, DEFAULT_SHORTCUTS, DEFAULT_THEME_PALETTE } from '../constants'
 
 export function normalizeThemePalette(value: unknown): ThemePalette {
   const candidate = value && typeof value === 'object' ? (value as Partial<ThemePalette>) : {}
@@ -29,6 +29,7 @@ export function normalizeThemeSettings(value: unknown): ThemeSettings {
         if (
           typeof theme.id !== 'string' ||
           !theme.id ||
+          theme.id === APPLE_GLASS_THEME_ID ||
           typeof theme.title !== 'string' ||
           !theme.title.trim()
         ) {
@@ -46,6 +47,7 @@ export function normalizeThemeSettings(value: unknown): ThemeSettings {
   const requested = typeof candidate.activeThemeId === 'string' ? candidate.activeThemeId : 'default'
   const activeThemeId =
     requested === 'default' ||
+    requested === APPLE_GLASS_THEME_ID ||
     requested === 'custom' ||
     themes.some((theme) => theme.id === requested)
       ? requested
@@ -60,9 +62,14 @@ export function normalizeThemeSettings(value: unknown): ThemeSettings {
 export function normalizeShortcuts(value: unknown): ShortcutSettings {
   const candidate =
     value && typeof value === 'object' ? (value as Partial<ShortcutSettings>) : {}
-  const migratedCandidate = candidate.projectViews === 'Command+Shift+1' || candidate.projectViews === 'Command+Option+1'
+  let migratedCandidate = candidate.projectViews === 'Command+Shift+1' || candidate.projectViews === 'Command+Option+1'
     ? { ...candidate, projectViews: DEFAULT_SHORTCUTS.projectViews }
     : candidate
+  // Cmd/Ctrl+Shift+I used to be the default global quick-inbox shortcut. It is
+  // now reserved for the in-app Important view, so migrate that old default.
+  if (migratedCandidate.inbox === 'CommandOrControl+Shift+I') {
+    migratedCandidate = { ...migratedCandidate, inbox: DEFAULT_SHORTCUTS.inbox }
+  }
   return Object.fromEntries(
     Object.entries(DEFAULT_SHORTCUTS).map(([key, fallback]) => [
       key,

@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 export interface AppDialogOptions {
   title: string
-  message: string
+  message?: string
   confirmLabel?: string
   cancelLabel?: string
   danger?: boolean
@@ -12,7 +12,7 @@ export interface AppDialogOptions {
 
 export interface AppDialogChoiceOptions {
   title: string
-  message: string
+  message?: string
   choices: Array<{ label: string; value: string; primary?: boolean }>
 }
 
@@ -124,7 +124,7 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
     style={position} role={request.kind === 'alert' ? 'alertdialog' : 'dialog'} aria-modal="false" aria-label={request.title}
     onPointerDown={(event) => event.stopPropagation()}>
     <strong>{request.title}</strong>
-    <p>{request.message}</p>
+    {request.message && <p>{request.message}</p>}
     {request.kind === 'confirm' && request.verificationText && <label className="app-dialog-verification">
       <span>{formatLocalized('请输入“{value}”以确认', 'Enter “{value}” to confirm', { value: request.verificationText })}</span>
       <input autoFocus value={verificationValue} onChange={(event) => setVerificationValue(event.target.value)}
