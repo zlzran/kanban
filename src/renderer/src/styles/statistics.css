@@ -3,6 +3,7 @@
 .statistics-page::-webkit-scrollbar { display: none; }
 .statistics-card { min-width: 0; padding: 17px; border: 1px solid color-mix(in srgb, var(--border) 72%, transparent); background: var(--card-surface); box-shadow: none; }
 .statistics-card.current { grid-column: 1 / -1; }
+.statistics-card.selected-period { grid-column: 1 / -1; }
 .statistics-card > header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 15px; }
 .statistics-card > header > span { color: #404148; font-size: calc(13px + var(--font-offset)); font-weight: 700; }
 .statistics-card > header > small { color: #a0a19d; font-size: calc(9px + var(--font-offset)); font-weight: 550; }
@@ -22,6 +23,16 @@
 .statistics-metric strong { color: #292a2e; }
 .statistics-metric.hours strong { color: #278b80; }
 .statistics-metric.habits strong { color: #4f9688; }
+
+.statistics-period-filter { position: relative; }
+.statistics-period-trigger { min-width: 136px; min-height: 27px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 9px; border: 1px solid var(--control-border); border-radius: 6px; color: var(--text); background: var(--control-soft); font-size: var(--font-body); cursor: pointer; }
+.statistics-period-trigger:hover, .statistics-period-trigger.open { color: var(--control-primary-hover); background: var(--control-soft-hover); }
+.statistics-period-trigger .anticon { font-size: 10px; transition: transform .12s ease; }
+.statistics-period-trigger.open .anticon { transform: rotate(180deg); }
+.statistics-period-menu { position: fixed; z-index: 1600; display: grid; gap: 2px; padding: 5px; }
+.statistics-period-menu button { width: 100%; min-height: 28px; padding: 0 8px; border: 0; border-radius: 5px; color: var(--text); background: transparent; text-align: left; cursor: pointer; }
+.statistics-period-menu button:hover { color: var(--control-primary-hover); background: var(--control-soft-hover); }
+.statistics-period-menu button.selected { color: var(--control-primary-hover); background: var(--control-soft); font-weight: 650; }
 
 .surface-preview-enabled .statistics-page { border-color: transparent; background: var(--preview-board-surface); box-shadow: none; }
 .surface-preview-enabled .statistics-card { background: var(--preview-card-surface); }
