@@ -134,8 +134,8 @@ export function StatisticsPage({ statistics, projects, selectedProjectIds, onPro
           <header><span>{selectedPeriod.title}</span></header>
           <div className={`statistics-metrics${statistics.habitCount > 0 ? ' four-columns' : ''}`}>
             <div className="statistics-metric themed-card-surface"><strong>{selectedPeriod.value.completedCards}</strong><span>{localize("完成卡片数", "Completed cards")}</span></div>
-            <div className="statistics-metric themed-card-surface tomato"><strong>{formatFocusDecimal(selectedPeriod.value.pomodoros)}</strong><span>{localize("完成番茄时钟个数", "Completed focus sessions")}</span></div>
-            <div className="statistics-metric themed-card-surface hours"><strong>{formatFocusDecimal(selectedPeriod.value.hours)}</strong><span>{localize("完成的番茄时钟小时数", "Focus hours completed")}</span></div>
+            <div className="statistics-metric themed-card-surface tomato"><strong>{formatFocusDecimal(selectedPeriod.value.pomodoros)}</strong><span>{localize("番茄时钟个数", "Focus sessions")}</span></div>
+            <div className="statistics-metric themed-card-surface hours"><strong>{formatFocusDecimal(selectedPeriod.value.hours)}</strong><span>{localize("番茄时钟小时数", "Focus hours")}</span></div>
             {statistics.habitCount > 0 && <div className="statistics-metric themed-card-surface habits"><strong>{selectedPeriod.value.habitCompletionRate === null ? '—' : `${Math.round(selectedPeriod.value.habitCompletionRate * 100)}%`}</strong><span>{localize("习惯完成率", "Habit completion rate")}</span></div>}
           </div>
         </article>
