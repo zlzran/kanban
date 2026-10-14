@@ -19,6 +19,7 @@
     "src/shared/types/**/*.ts",
     "src/shared/utils/cardModel.ts",
     "src/shared/utils/cardRelations.ts",
+    "src/shared/utils/childPagination.ts",
     "src/shared/utils/datetime.ts",
     "src/shared/utils/anchoredMenu.ts",
     "src/shared/utils/focusBanner.ts",

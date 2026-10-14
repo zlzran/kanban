@@ -363,7 +363,7 @@ function App(): React.JSX.Element {
       }))
     }).catch((error) => console.error('加载目标项目看板失败', error))
   }, [])
-  const loadCardChildren = useCallback((parentId: string, onFirstPage?: () => void, onSettled?: () => void): void => {
+  const loadCardChildren = useCallback((parentId: string, onFirstPage?: () => void, onSettled?: (hasMore?: boolean) => void): void => {
     if (loadingChildPagesRef.current.has(parentId)) { onSettled?.(); return }
     const query = cardPageQueryRef.current('', parentId)
     const queryKey = JSON.stringify(query ? { statuses: query.statuses, cardTypes: query.cardTypes } : null)
@@ -376,7 +376,7 @@ function App(): React.JSX.Element {
     // an explicit expansion there to refresh the first page.
     if (childPageCursorsRef.current.has(parentId) && childPageCursorsRef.current.get(parentId) === null) {
       if (statusQueryScopeRef.current) childPageCursorsRef.current.delete(parentId)
-      else { onSettled?.(); return }
+      else { onSettled?.(false); return }
     }
     loadingChildPagesRef.current.add(parentId)
     const firstPage = !childPageCursorsRef.current.has(parentId)
@@ -429,7 +429,7 @@ function App(): React.JSX.Element {
         childPageCursorsRef.current.set(parentId, page.nextCursor)
         if (firstPage) onFirstPage?.()
         loadingChildPagesRef.current.delete(parentId)
-        onSettled?.()
+        onSettled?.(Boolean(page.nextCursor))
       }).catch((error) => {
         loadingChildPagesRef.current.delete(parentId)
         onSettled?.()

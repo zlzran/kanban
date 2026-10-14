@@ -14,7 +14,7 @@ export interface NotesViewProps {
   projects: Project[]
   hasMoreCardsByBoardId: Set<string>
   onLoadMoreCards: (boardId: string) => void
-  onLoadMoreChildren: (parentId: string, onFirstPage?: () => void, onSettled?: () => void) => void
+  onLoadMoreChildren: (parentId: string, onFirstPage?: () => void, onSettled?: (hasMore?: boolean) => void) => void
   selectedNoteId?: string | null
   onSelectNote?: (noteId: string | null) => void
   autoEditBoardId?: string | null

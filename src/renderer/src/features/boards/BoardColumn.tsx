@@ -43,7 +43,7 @@ interface BoardColumnProps {
   onBoardDragStart: (boardId: string | null) => void; onBoardDragEnter: (targetId: string) => void
   onBoardDrop: (draggedId: string, targetId: string) => void; onBoardDragEnd: () => void
   onToggleCollapse: (cardId: string) => void; onDragStart: (cardId: string | null) => void
-  onLoadMoreChildren?: (cardId: string, onFirstPage?: () => void, onSettled?: () => void) => void
+  onLoadMoreChildren?: (cardId: string, onFirstPage?: () => void, onSettled?: (hasMore?: boolean) => void) => void
   onCardDragEnter: (boardId: string, beforeId?: string | null) => void
   onDropCard: (cardId: string, boardId: string, beforeId?: string | null) => void; onStartFocus: (cardId: string) => void
   onStartBoardFocus: (boardId: string) => void

@@ -11,6 +11,7 @@ import { OverflowIcon } from '../../components/icons/AppIcons'
 import { AutoLoadMore } from '../../components/AutoLoadMore'
 import { newCard } from '../../../../shared/normalizers'
 import type { BoardCardPageCursor, NoteTaskGroup } from '../../../../shared/types'
+import { shouldShowChildPageLoader } from '../../../../shared/utils/childPagination'
 
 const CHILD_VISIBLE_LIMIT = 5
 const CHILD_RENDER_PAGE_SIZE = 40
@@ -107,7 +108,7 @@ interface CardListProps {
   onEditCard: (card: BoardCard, anchor: DOMRect, intent?: 'manage' | 'content') => void
   onUpdateCard: (cardId: string, patch: Partial<BoardCard>, sourceCard?: BoardCard) => void; onCycleStatus: (card: BoardCard) => void
   onToggleCollapse: (cardId: string) => void; onDragStart: (cardId: string | null) => void
-  onLoadMoreChildren?: (cardId: string, onFirstPage?: () => void, onSettled?: () => void) => void
+  onLoadMoreChildren?: (cardId: string, onFirstPage?: () => void, onSettled?: (hasMore?: boolean) => void) => void
   onCardDragEnter: (boardId: string, beforeId?: string | null) => void
   onDropCard: (cardId: string, boardId: string, beforeId?: string | null) => void; onStartFocus: (cardId: string) => void
 }
@@ -342,6 +343,7 @@ export default function CardList(props: CardListProps): React.JSX.Element {
   const [rootPageLoading, setRootPageLoading] = useState(false)
   const [rootPageAttempt, setRootPageAttempt] = useState(0)
   const [loadingChildIds, setLoadingChildIds] = useState<Set<string>>(new Set())
+  const [childPageHasMore, setChildPageHasMore] = useState<Record<string, boolean | undefined>>({})
   // An expanded parent may have a persisted child count while its children are
   // absent from this bounded surface (for example, a status column can place a
   // child in another column).  Retrying that same empty page after every
@@ -373,6 +375,11 @@ export default function CardList(props: CardListProps): React.JSX.Element {
   }, [board.cards.length, props.hasMoreCards, props.pageLoadResetKey])
 
   useEffect(() => {
+    setChildPageHasMore({})
+    attemptedChildPageKeysRef.current.clear()
+  }, [board.id, props.childDisplaySelections, props.parentDisplay])
+
+  useEffect(() => {
     if (props.flat || !props.onLoadMoreChildren) return
     const candidateCards = [...new Map([
       ...board.cards,
@@ -394,7 +401,8 @@ export default function CardList(props: CardListProps): React.JSX.Element {
     if (!requests.length) return
     requests.forEach(({ attemptKey }) => attemptedChildPageKeysRef.current.add(attemptKey))
     setLoadingChildIds((current) => new Set([...current, ...requests.map(({ cardId }) => cardId)]))
-    requests.forEach(({ cardId }) => props.onLoadMoreChildren?.(cardId, undefined, () => {
+    requests.forEach(({ cardId }) => props.onLoadMoreChildren?.(cardId, undefined, (hasMore) => {
+      if (hasMore !== undefined) setChildPageHasMore((current) => ({ ...current, [cardId]: hasMore }))
       setLoadingChildIds((current) => {
         if (!current.has(cardId)) return current
         const next = new Set(current); next.delete(cardId); return next
@@ -488,12 +496,14 @@ export default function CardList(props: CardListProps): React.JSX.Element {
     } : loadedStats
     const knownDirectChildCount = Math.max(card.directChildCount || 0, persistedStats?.directChildCount || 0)
     const knownChildCount = Math.max(stats.count, knownDirectChildCount)
+    const hasUnloadedChildPage = shouldShowChildPageLoader(
+      knownDirectChildCount, directChildren.length, childPageHasMore[card.id])
     // Flat query-backed surfaces (such as Overdue) intentionally render each
     // returned card as an independent row and do not hydrate its hierarchy.
     // Do not mount the child-page sentinel there: without a child loader it
     // would enter its loading state and spin forever.
     const childrenNotLoaded = !props.flat && Boolean(props.onLoadMoreChildren)
-      && knownChildCount > 0 && directChildren.length === 0
+      && knownChildCount > 0 && directChildren.length === 0 && hasUnloadedChildPage
     const childDisplay = props.childDisplaySelections[card.id]
       || (card.repeatEnabled ? REPEAT_CHILD_DEFAULT_FILTER : DEFAULT_FILTER)
     let revealCompletedBranch = false
@@ -579,17 +589,18 @@ export default function CardList(props: CardListProps): React.JSX.Element {
       onDrop={() => { if (props.dragCardId) props.onDropCard(props.dragCardId, props.virtual ? board.id : card.boardId, card.id); props.onDragStart(null) }}>
       {!props.collapsed.has(card.id) && (children.length > 0 || childrenNotLoaded) && <SubcardsList
         scrollLimited={limitRepeatChildren || allChildren.length > CHILD_VISIBLE_LIMIT
-          || directChildren.length < knownDirectChildCount}>
+          || hasUnloadedChildPage}>
         {children.map((child) => renderCard(child, depth + 1, nextAncestors))}
         {children.length < allChildren.length && <AutoLoadMore className="cards-load-more parent-level" resetKey={children.length}
           label={localize('正在加载更多子卡片', 'Loading more subcards')}
           onLoad={() => setChildRenderBudgets((current) => ({ ...current, [card.id]: childBudget + CHILD_RENDER_PAGE_SIZE }))} />}
-        {directChildren.length < knownDirectChildCount && (loadingChildIds.has(card.id)
+        {hasUnloadedChildPage && (loadingChildIds.has(card.id)
           ? <span className="cards-load-more parent-level loading" role="status" aria-label={localize('正在加载更多子卡片', 'Loading more subcards')}><OverflowIcon direction="down" /></span>
           : <AutoLoadMore className="cards-load-more parent-level" resetKey={directChildren.length}
           label={localize('正在从数据库加载更多子卡片', 'Loading more subcards from the database')} onLoad={() => {
             setLoadingChildIds((current) => new Set(current).add(card.id))
-            props.onLoadMoreChildren?.(card.id, undefined, () => {
+            props.onLoadMoreChildren?.(card.id, undefined, (hasMore) => {
+              if (hasMore !== undefined) setChildPageHasMore((current) => ({ ...current, [card.id]: hasMore }))
               setLoadingChildIds((current) => {
                 if (!current.has(card.id)) return current
                 const next = new Set(current); next.delete(card.id); return next
