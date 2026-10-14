@@ -38,7 +38,7 @@ export interface AppLayoutProps {
   activeTags: CardTag[]
   tagViewSettings?: ProjectTagViewSettings
   focus: BoardState['focus']
-  focusTargetTitle: string | null
+  focusTargetLabel: string
   inAppFocusBannerEnabled: boolean
   shortcuts: Pick<BoardState['shortcuts'], 'boards' | 'inboxView' | 'important' | 'plan' | 'tags' | 'settings' | 'projectFocus' | 'syncWorkspace'>
   searchShortcut: string
@@ -76,7 +76,7 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
     activeProjects, focusProjects, activeProjectId, requestedProjectRenameId,
     selectedProject, visibleProjectCardCount, projectFocusMinutes, projectPomodoroCount, visibleBoards,
     activeTags, tagViewSettings,
-    focus, focusTargetTitle, inAppFocusBannerEnabled, shortcuts, searchShortcut, visitHistoryShortcut,
+    focus, focusTargetLabel, inAppFocusBannerEnabled, shortcuts, searchShortcut, visitHistoryShortcut,
     onViewChange, visitHistory, onVisitHistoryEntry, projectFocusEnabled, projectFocusIds, onProjectFocusChange,
     onSelectActiveProject, onAddProject, onRenameProject, onProjectRenameComplete, onReorderProjects,
     onRenameRequestHandled, onTagViewChange, onViewPinValidationFailure, onRenameRequest, onArchiveProject, onDeleteProject, onStartProjectFocus,
@@ -137,11 +137,11 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
             </>
           )}
           {children}
-          {inAppFocusBannerEnabled && focus && focusTargetTitle !== null && (
+          {inAppFocusBannerEnabled && focus && (
             <div className="page-focus-region">
               <FocusPanel
                 running={focus.running}
-                title={focusTargetTitle}
+                title={focusTargetLabel}
                 endsAt={focus.endsAt}
                 pausedRemainingMs={focus.remainingMs}
                 formatDuration={_formatDuration}

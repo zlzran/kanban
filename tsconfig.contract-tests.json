@@ -20,6 +20,7 @@
     "src/shared/utils/cardModel.ts",
     "src/shared/utils/cardRelations.ts",
     "src/shared/utils/datetime.ts",
+    "src/shared/utils/focusBanner.ts",
     "src/shared/utils/uid.ts"
   ]
 }
