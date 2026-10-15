@@ -2076,6 +2076,10 @@ function App(): React.JSX.Element {
       (card) => window.dispatchEvent(new CustomEvent('cardex:calendar-card-created', { detail: card }))
     )
     if (!cardId) return
+    // The calendar dialog already collected and persisted the title. Keeping
+    // openNewCard's inline-edit request would make the finished card re-enter
+    // title editing when its inbox is opened later.
+    setInlineEditingCardId(null)
     setPendingCalendarRange(null)
     // ScheduleView owns the narrow post-write lookup for this card. Do not
     // invalidate the complete visible calendar range here.
