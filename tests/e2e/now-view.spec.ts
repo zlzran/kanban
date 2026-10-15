@@ -88,7 +88,11 @@ test('Now separates review queues and keeps a persistent Today list', async ({ m
 
   const todayTitle = await suggestions.first().locator('.card-inline-display.title').innerText()
   await suggestions.first().getByRole('button', { name: '加入今天' }).click()
-  await expect(mainPage.locator('.now-card.today').getByText(todayTitle, { exact: true })).toBeVisible()
+  const todayCard = mainPage.locator('.now-card.today')
+  await expect(todayCard.getByText(todayTitle, { exact: true })).toBeVisible()
+  await expect(todayCard.getByRole('button', { name: '上移' })).toHaveCSS('opacity', '0')
+  await todayCard.hover()
+  await expect(todayCard.getByRole('button', { name: '上移' })).toHaveCSS('opacity', '1')
   await expect.poll(async () => mainPage.evaluate(async () =>
     (await window.api.loadBoards()).pageFilterSettings.nowTodayCardIds.length
   )).toBe(1)

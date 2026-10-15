@@ -295,6 +295,7 @@ body.sidebar-manager-open * { -webkit-app-region: no-drag !important; }
 .now-card-reasons em + em::before { content: '·'; margin-right: 5px; color: color-mix(in srgb, var(--muted) 62%, transparent); }
 .now-card-actions { position: absolute; top: 9px; right: 8px; display: flex; gap: 2px; padding: 0; border: 0; }
 .now-card-actions button { width: 26px; height: 26px; display: inline-grid; place-items: center; padding: 0; border: 0; border-radius: 7px; gap: 0; opacity: 0; pointer-events: none; transition: opacity .12s ease, background .12s ease; }
+.now-card:not(:hover):not(:focus-within) .now-card-actions button:disabled { opacity: 0; pointer-events: none; }
 .now-card-actions button:is(.now-add-today-action, .now-skip-action) { opacity: 1; pointer-events: auto; }
 .now-card:hover .now-card-actions button, .now-card:focus-within .now-card-actions button { opacity: 1; pointer-events: auto; }
 .now-card-actions button svg { width: 13px; height: 13px; }
