@@ -159,6 +159,10 @@ body.sidebar-manager-open * { -webkit-app-region: no-drag !important; }
 .project-tab { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; padding: 5px 8px; border: 0; border-radius: 7px; color: #8a8d95; background: transparent; font-size: 12px; font-weight: 600; -webkit-app-region: no-drag; }
 .project-tab > .project-tab-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; }
 .project-tab > .project-tab-title { width: auto; height: auto; min-width: 0; border-radius: 0; white-space: nowrap; }
+.project-name-with-privacy { min-width: 0; display: inline-flex; align-items: center; gap: 4px; }
+.project-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-privacy-mark { flex: 0 0 auto; display: inline-flex; align-items: center; color: currentColor; opacity: .68; }
+.project-privacy-mark .privacy-lock-icon { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .project-tab:hover { color: #62656d; background: #f0f1f3; }
 .project-tab.active { color: #45484f; background: #e9eaed; }
 .project-tab[draggable="true"] { cursor: grab; }

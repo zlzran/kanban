@@ -26,6 +26,7 @@
     "src/shared/utils/anchoredMenu.ts",
     "src/shared/utils/focusBanner.ts",
     "src/shared/utils/noteTaskBinding.ts",
+    "src/shared/utils/projectPrivacy.ts",
     "src/shared/utils/uid.ts"
   ]
 }

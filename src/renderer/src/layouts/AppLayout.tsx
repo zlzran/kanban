@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { formatLocalized, localize } from '../contexts/LanguageContext'
 import { CardActionIcon, CloudSyncIcon, FootprintIcon, PrivacyLockIcon, ProjectFocusIcon, ReminderBellIcon, SearchIcon } from '../components/icons/AppIcons'
 import { formatShortcut, shortcutMatches } from '../utils/shortcuts'
-import { ProjectBar, ProjectInfoBar } from '../features/projects/ProjectComponents'
+import { ProjectBar, ProjectInfoBar, ProjectName } from '../features/projects/ProjectComponents'
 import { AppSidebar, FocusPanel, type AppView, type VisitHistoryEntry } from './AppSidebar'
 import { formatDuration as _formatDuration, formatFocusDecimal } from '../../../shared/utils'
 import type { BoardLayoutTuning } from '../features/settings/BoardLayoutTuner'
@@ -128,6 +128,7 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
             <>
               <ProjectBar
                 projects={activeProjects}
+                privateProjectIds={new Set(projectPrivacy.privateProjectIds)}
                 activeProjectId={activeProjectId}
                 projectTabsShortcut={shortcuts.projectTabs}
                 requestedRenameId={requestedProjectRenameId}
@@ -519,7 +520,7 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
           onProjectFocusChange(next.size > 0, next)
         }} />
         <span className="project-focus-color" style={{ background: project.color }} />
-        <span>{project.title}</span>
+        <ProjectName project={project} privateProjectIds={new Set(projectPrivacy.privateProjectIds)} />
       </label>)}</div>
     </section>, document.body)}
   </div>

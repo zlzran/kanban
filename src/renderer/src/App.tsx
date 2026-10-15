@@ -3021,6 +3021,7 @@ function App(): React.JSX.Element {
         <button type="button" className="secondary" onClick={() => finishDataManagementLocation(false)}>{localize('留在当前位置', 'Stay here')}</button>
       </div>}
       {searchOpen && <Suspense fallback={null}><SearchDialog state={{ ...state, projects: visibleProjects }} filterSettings={pageFilterSettings.search}
+        privateProjectIds={privateProjectIds}
         projectScopeIds={searchableProjectIds}
         initialQuery={searchSessionRef.current.query} initialResultScrollTop={searchSessionRef.current.resultScrollTop}
         onSessionChange={updateSearchSession}
