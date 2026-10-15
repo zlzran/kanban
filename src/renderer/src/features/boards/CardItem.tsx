@@ -952,7 +952,7 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
             if (card.kind === 'note') props.onEditContent(event.currentTarget.getBoundingClientRect())
             else setEditingField('title')
           }}
-            title={!props.virtualNoteGroup && props.selected ? localize('点击编辑', 'Click to edit') : undefined}
+            data-tooltip={!props.virtualNoteGroup && props.selected ? localize('点击编辑', 'Click to edit') : undefined}
             onDoubleClick={(event) => event.stopPropagation()}>{displayTitle}</button>}
         {!props.minimal && card.noteArchivedAt && <div className="card-title-badges">
           {card.noteArchivedAt && <span className="card-type-badge directory">{localize('已归档', 'Archived')}</span>}
