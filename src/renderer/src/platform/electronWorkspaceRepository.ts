@@ -1,14 +1,6 @@
 import type { WorkspaceRepository } from '../../../application/ports/WorkspaceRepository'
 import type { BoardCard, BoardState, SaveNoteBlockDocumentInput, StoredNoteDocument } from '../../../shared/types'
 
-export const WORKSPACE_MUTATED_EVENT = 'cardex:workspace-mutated'
-export interface WorkspaceMutationDetail {
-  cardIds?: string[]
-  deletedCardIds?: string[]
-  boardIds?: string[]
-  affectsExecution?: boolean
-}
-
 const pendingWrites = new Set<Promise<unknown>>()
 const cardWriteTails = new Map<string, Promise<BoardCard>>()
 // React indexes intentionally update asynchronously. Keep the last
@@ -32,14 +24,7 @@ function publishCardMutation(card: BoardCard): BoardCard {
   const previous = latestWrittenCards.get(card.id)
   if (!previous || (card.recordVersion || 0) >= (previous.recordVersion || 0)) latestWrittenCards.set(card.id, card)
   window.dispatchEvent(new CustomEvent<BoardCard>('cardex:card-mutated', { detail: card }))
-  window.dispatchEvent(new CustomEvent<WorkspaceMutationDetail>(WORKSPACE_MUTATED_EVENT, {
-    detail: { cardIds: [card.id], boardIds: [card.boardId], affectsExecution: true }
-  }))
   return card
-}
-
-function publishWorkspaceMutation(detail: WorkspaceMutationDetail): void {
-  window.dispatchEvent(new CustomEvent<WorkspaceMutationDetail>(WORKSPACE_MUTATED_EVENT, { detail }))
 }
 
 function enqueueCardWrite<T>(
@@ -124,20 +109,9 @@ export const workspaceRepository: WorkspaceRepository = {
   loadTagCardCount: (query) => window.api.loadTagCardCount(query),
   loadProjectStatusCards: (query, cursor, limit) => window.api.loadProjectStatusCards(query, cursor, limit),
   loadCalendarCards: (query, cursor, limit) => window.api.loadCalendarCards(query, cursor, limit),
-  restoreEntity: (type, id) => trackWrite(window.api.restoreEntity(type, id)).then(async (restored) => {
-    if (restored && type === 'card') {
-      const cards = await window.api.loadCardEntities([id])
-      cards.forEach(publishCardMutation)
-    }
-    return restored
-  }),
+  restoreEntity: (type, id) => trackWrite(window.api.restoreEntity(type, id)),
   createBoard: (board) => trackWrite(window.api.createBoard(board)),
-  patchBoard: (boardId, patch) => trackWrite(window.api.patchBoard(boardId, patch)).then((saved) => {
-    if (saved && ('executionMode' in patch || 'status' in patch)) {
-      publishWorkspaceMutation({ boardIds: [boardId], affectsExecution: true })
-    }
-    return saved
-  }),
+  patchBoard: (boardId, patch) => trackWrite(window.api.patchBoard(boardId, patch)),
   patchDisplaySettings: (patch) => trackWrite(window.api.patchDisplaySettings(patch)),
   patchInboxSettings: (patch) => trackWrite(window.api.patchInboxSettings(patch)),
   patchImportantSettings: (patch) => trackWrite(window.api.patchImportantSettings(patch)),
@@ -201,13 +175,7 @@ export const workspaceRepository: WorkspaceRepository = {
       }
       return result
     }),
-  deleteCards: (cardIds) => trackWrite(window.api.deleteCards(cardIds)).then((deleted) => {
-    if (deleted && cardIds.length) {
-      for (const cardId of cardIds) latestWrittenCards.delete(cardId)
-      publishWorkspaceMutation({ deletedCardIds: [...new Set(cardIds)], affectsExecution: true })
-    }
-    return deleted
-  }),
+  deleteCards: (cardIds) => trackWrite(window.api.deleteCards(cardIds)),
   recordFocusCredit: (record) => trackWrite(window.api.recordFocusCredit(record)),
   searchFocusAllocationTargets: (query, projectIds, limit, boardId, offset) => window.api.searchFocusAllocationTargets(query, projectIds, limit, boardId, offset),
   assignGlobalFocusRecord: (recordId, targetType, targetId) => trackWrite(window.api.assignGlobalFocusRecord(recordId, targetType, targetId)),
@@ -219,8 +187,6 @@ export const workspaceRepository: WorkspaceRepository = {
     // status. Publish the authoritative moved entities so bounded query
     // surfaces invalidate execution-context and placement caches immediately.
     const cardIds = [...new Set(positions.map((position) => position.id))]
-    const boardIds = [...new Set(positions.map((position) => position.boardId))]
-    publishWorkspaceMutation({ cardIds, boardIds, affectsExecution: true })
     // Refreshing cached projections is supplementary to the committed write.
     // A transient read failure must never turn a successful reorder into a
     // user-facing save failure. The scoped invalidation above is sufficient

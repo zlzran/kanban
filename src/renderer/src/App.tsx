@@ -42,7 +42,7 @@ import { boardListDescription, cardCountDescription } from './domain/deletionImp
 import { createControlPalette } from './domain/controlPalette'
 import { CardStatusFeedbackProvider } from './contexts/CardStatusFeedbackContext'
 import { AssignmentDestinationProvider } from './contexts/AssignmentDestinationContext'
-import { WORKSPACE_MUTATED_EVENT, workspaceRepository, type WorkspaceMutationDetail } from './platform/electronWorkspaceRepository'
+import { workspaceRepository } from './platform/electronWorkspaceRepository'
 import type { SettingsLocation, SettingsTab } from './features/settings/SettingsPage'
 
 const SearchDialog = lazy(() => import('./features/search/SearchDialog').then((module) => ({ default: module.SearchDialog })))
@@ -234,28 +234,6 @@ function App(): React.JSX.Element {
       for (const cardId of affected) loadingExecutionContextIdsRef.current.delete(cardId)
     })
   }, [])
-  useEffect(() => {
-    const applyWorkspaceMutation = (event: Event): void => {
-      const detail = (event as CustomEvent<WorkspaceMutationDetail>).detail
-      if (!detail) return
-      const cardIds = new Set(detail.cardIds || [])
-      const deletedIds = new Set(detail.deletedCardIds || [])
-      const boardIds = new Set(detail.boardIds || [])
-      deletedIds.forEach((id) => cardIds.add(id))
-      if (deletedIds.size) {
-        setDatabaseStatusCards((current) => current.filter((card) => !deletedIds.has(card.id)))
-        setDatabaseTagViewCards((current) => current.filter((card) => !deletedIds.has(card.id)))
-        setExactExecutionContextsById((current) => Object.fromEntries(
-          Object.entries(current).filter(([id]) => !deletedIds.has(id))
-        ))
-        for (const id of deletedIds) statusPlacementRef.current.delete(id)
-      }
-      if (detail.affectsExecution) refreshAffectedExecutionContexts(cardIds, boardIds)
-      statusCountRefreshRef.current?.()
-    }
-    window.addEventListener(WORKSPACE_MUTATED_EVENT, applyWorkspaceMutation)
-    return () => window.removeEventListener(WORKSPACE_MUTATED_EVENT, applyWorkspaceMutation)
-  }, [refreshAffectedExecutionContexts])
   const childDisplaySelections = state?.pageFilterSettings.childDisplaySettings || DEFAULT_PAGE_FILTER_SETTINGS.childDisplaySettings
   const setChildDisplaySelections = useCallback<React.Dispatch<React.SetStateAction<Record<string, ChildDisplay>>>>((value) => {
     setState((current) => {
@@ -1434,8 +1412,12 @@ function App(): React.JSX.Element {
   useEffect(() => {
     const refreshStatusEntities = (event: Event): void => {
       const changes = (event as CustomEvent<import('../../shared/types').RemoteEntityChange[]>).detail || []
-      refreshAffectedExecutionContexts(new Set(changes.filter((change) => change.entityType === 'card').map((change) => change.entityId)))
-      if (changes.some((change) => change.entityType === 'card')) statusCountRefreshRef.current?.()
+      const changedCardIds = new Set(changes.filter((change) => change.entityType === 'card').map((change) => change.entityId))
+      const changedBoardIds = new Set(changes.flatMap((change) => change.entityType === 'board'
+        ? [change.entityId]
+        : change.boardId ? [change.boardId] : []))
+      refreshAffectedExecutionContexts(changedCardIds, changedBoardIds)
+      if (changedCardIds.size || changedBoardIds.size) statusCountRefreshRef.current?.()
       const ids = [...new Set(changes.filter((change) => change.entityType === 'card' && change.operation !== 'delete')
         .map((change) => change.entityId))]
       const deletedIds = new Set(changes.filter((change) => change.entityType === 'card' && change.operation === 'delete')
@@ -1443,6 +1425,10 @@ function App(): React.JSX.Element {
       if (deletedIds.size) {
         setDatabaseStatusCards((current) => current.filter((card) => !deletedIds.has(card.id)))
         setDatabaseTagViewCards((current) => current.filter((card) => !deletedIds.has(card.id)))
+        setExactExecutionContextsById((current) => Object.fromEntries(
+          Object.entries(current).filter(([id]) => !deletedIds.has(id))
+        ))
+        for (const id of deletedIds) statusPlacementRef.current.delete(id)
       }
       if (!ids.length) return
       void workspaceRepository.loadCardEntities(ids).then((cards) => {
