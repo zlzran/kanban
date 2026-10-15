@@ -161,8 +161,8 @@ body.sidebar-manager-open * { -webkit-app-region: no-drag !important; }
 .project-tab > .project-tab-title { width: auto; height: auto; min-width: 0; border-radius: 0; white-space: nowrap; }
 .project-name-with-privacy { min-width: 0; display: inline-flex; align-items: center; gap: 4px; }
 .project-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-privacy-mark { flex: 0 0 14px; width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; color: currentColor; opacity: .5; background: none; border: 0; box-shadow: none; }
-.project-privacy-mark .privacy-lock-icon { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2.35; stroke-linecap: round; stroke-linejoin: round; filter: none; }
+.project-privacy-mark { flex: 0 0 16px; width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; color: currentColor; opacity: .5; background: none; border: 0; box-shadow: none; }
+.project-privacy-mark .privacy-lock-icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.35; stroke-linecap: round; stroke-linejoin: round; filter: none; }
 .project-tab:hover { color: #62656d; background: #f0f1f3; }
 .project-tab.active { color: #45484f; background: #e9eaed; }
 .project-tab[draggable="true"] { cursor: grab; }
