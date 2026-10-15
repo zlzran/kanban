@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures'
+import { DatabaseSync } from 'node:sqlite'
 
 test('enabling recurrence from a query-backed Now card saves the rule before its instances', async ({ mainPage }) => {
   await mainPage.getByRole('button', { name: '添加项目' }).click()
@@ -25,6 +26,18 @@ test('enabling recurrence from a query-backed Now card saves the rule before its
   await mainPage.getByRole('button', { name: '现在', exact: true }).click()
   const nowCard = mainPage.locator('.now-card', { hasText: '从现在开启重复' })
   await expect(nowCard).toBeVisible()
+
+  // Simulate an update that advances SQLite without refreshing Now's bounded
+  // query cache. Structural edits must rebase on this authoritative row.
+  const databasePath = await mainPage.evaluate(async () => (await window.api.getDatabaseInfo()).path)
+  const database = new DatabaseSync(databasePath)
+  database.prepare(`
+    UPDATE cards
+    SET content = ?, record_version = record_version + 1
+    WHERE id = ?
+  `).run('并发写入后仍应保留', cardId)
+  database.close()
+
   await nowCard.hover()
   await nowCard.getByRole('button', { name: '更多' }).click()
   const editor = mainPage.getByRole('menu', { name: '卡片管理' })
@@ -32,8 +45,12 @@ test('enabling recurrence from a query-backed Now card saves the rule before its
 
   await expect.poll(() => mainPage.evaluate(async (id) => {
     const [card] = await window.api.loadCardEntities([id])
-    return card ? { repeatEnabled: card.repeatEnabled, cardType: card.cardType } : null
-  }, cardId)).toEqual({ repeatEnabled: true, cardType: 'recurrence_rule' })
+    return card ? { repeatEnabled: card.repeatEnabled, cardType: card.cardType, content: card.content } : null
+  }, cardId)).toEqual({
+    repeatEnabled: true,
+    cardType: 'recurrence_rule',
+    content: '并发写入后仍应保留'
+  })
   await expect(mainPage.getByText('卡片保存失败，请重试', { exact: true })).toHaveCount(0)
 
   const generatedCount = await mainPage.evaluate(async (id) => {
