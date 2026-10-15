@@ -1,11 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { DownOutlined } from '@ant-design/icons'
+import { useState } from 'react'
 import { localize } from '../contexts/LanguageContext'
 import type { Project } from '../../../shared/types'
 import { TagProjectFilter } from '../features/boards/BoardComponents'
 import { formatFocusDecimal } from '../../../shared/utils'
-import { positionMenuBelow } from '../../../shared/utils/anchoredMenu'
 export interface StatisticPeriod {
   completedCards: number
   pomodoros: number
@@ -32,63 +29,6 @@ interface StatisticsData {
 
 type StatisticsPeriodKey = 'today' | 'week' | 'month' | 'year'
 
-function StatisticsPeriodFilter({ value, onChange }: {
-  value: StatisticsPeriodKey
-  onChange: (value: StatisticsPeriodKey) => void
-}): React.JSX.Element {
-  const [open, setOpen] = useState(false)
-  const [position, setPosition] = useState({ left: 8, top: 8, width: 160 })
-  const triggerRef = useRef<HTMLButtonElement | null>(null)
-  const menuRef = useRef<HTMLDivElement | null>(null)
-  const options: Array<{ key: StatisticsPeriodKey; label: string }> = [
-    { key: 'today', label: localize('当天', 'Today') },
-    { key: 'week', label: localize('最近一周', 'Last 7 days') },
-    { key: 'month', label: localize('最近一月', 'Last 30 days') },
-    { key: 'year', label: localize('最近一年', 'Last year') }
-  ]
-  const selectedLabel = options.find((option) => option.key === value)?.label || options[0].label
-
-  useEffect(() => {
-    if (!open) return
-    const close = (event: PointerEvent): void => {
-      const target = event.target as Node
-      if (!triggerRef.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false)
-    }
-    const closeOnViewportChange = (): void => setOpen(false)
-    document.addEventListener('pointerdown', close, true)
-    document.addEventListener('scroll', closeOnViewportChange, true)
-    window.addEventListener('resize', closeOnViewportChange)
-    return () => {
-      document.removeEventListener('pointerdown', close, true)
-      document.removeEventListener('scroll', closeOnViewportChange, true)
-      window.removeEventListener('resize', closeOnViewportChange)
-    }
-  }, [open])
-
-  const toggleOpen = (): void => {
-    if (open) { setOpen(false); return }
-    const rect = triggerRef.current?.getBoundingClientRect()
-    if (!rect) return
-    setPosition(positionMenuBelow(rect, window.innerWidth, 160))
-    setOpen(true)
-  }
-
-  return <div className="statistics-period-filter">
-    <button ref={triggerRef} type="button" className={`statistics-period-trigger${open ? ' open' : ''}`}
-      onClick={toggleOpen} aria-haspopup="menu" aria-expanded={open} aria-label={localize('统计时间跨度', 'Statistics time range')}>
-      <span>{selectedLabel}</span><DownOutlined aria-hidden="true" />
-    </button>
-    {open && createPortal(<div ref={menuRef} className="statistics-period-menu app-floating-menu app-floating-menu-portal"
-      style={position} role="menu" aria-label={localize('统计时间跨度', 'Statistics time range')}
-      onPointerDown={(event) => event.stopPropagation()}>
-      {options.map((option) => <button type="button" role="menuitemradio" aria-checked={option.key === value}
-        className={option.key === value ? 'selected' : ''} key={option.key} onClick={() => { onChange(option.key); setOpen(false) }}>
-        {option.label}
-      </button>)}
-    </div>, document.body)}
-  </div>
-}
-
 export function StatisticsPage({ statistics, projects, selectedProjectIds, onProjectIdsChange }: {
   statistics: StatisticsData
   projects: Project[]
@@ -109,9 +49,6 @@ export function StatisticsPage({ statistics, projects, selectedProjectIds, onPro
       <section className="overdue-display-bar compact">
         <div className="page-display-leading" />
         <div className="overdue-display-action">
-          <StatisticsPeriodFilter value={period} onChange={setPeriod} />
-        </div>
-        <div className="overdue-display-action">
           <TagProjectFilter projects={projects} selectedIds={selectedProjectIds} onChange={onProjectIdsChange} />
         </div>
       </section>
@@ -131,7 +68,11 @@ export function StatisticsPage({ statistics, projects, selectedProjectIds, onPro
           </div>
         </article>
         <article className="statistics-card themed-card-surface selected-period" key={selectedPeriod.key}>
-          <header><span>{selectedPeriod.title}</span></header>
+          <header><select className="statistics-period-select" value={period}
+            onChange={(event) => setPeriod(event.target.value as StatisticsPeriodKey)}
+            aria-label={localize('统计时间跨度', 'Statistics time range')}>
+            {periodCards.map((item) => <option value={item.key} key={item.key}>{item.title}</option>)}
+          </select></header>
           <div className={`statistics-metrics${statistics.habitCount > 0 ? ' four-columns' : ''}`}>
             <div className="statistics-metric themed-card-surface"><strong>{selectedPeriod.value.completedCards}</strong><span>{localize("完成卡片数", "Completed cards")}</span></div>
             <div className="statistics-metric themed-card-surface tomato"><strong>{formatFocusDecimal(selectedPeriod.value.pomodoros)}</strong><span>{localize("番茄时钟个数", "Focus sessions")}</span></div>
