@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { setDatabase } from '../../src/main/storage/connection'
 import {
   loadCardReminderSettings,
+  loadPendingReminders,
   loadReminderActivity,
   markReminderDelivered,
   rebuildCardRemindersFromSettings,
@@ -94,6 +95,32 @@ test('completing a parent cancels pending reminders throughout its descendant br
       { card_id: 'child', status: 'cancelled' },
       { card_id: 'parent', status: 'cancelled' }
     ])
+  } finally {
+    closeReminderDatabase(database)
+  }
+})
+
+test('the native notification queue takes the earliest 64 reminders without discarding overflow', () => {
+  const database = reminderDatabase()
+  try {
+    const insertCard = database.prepare(`INSERT INTO cards(id,board_id,title,available_at,created_at,updated_at)
+      VALUES(?,?,?,?,?,?)`)
+    const insertReminder = database.prepare(`INSERT INTO reminders(
+      id,card_id,anchor,offset_minutes,trigger_at,status,created_at,updated_at
+    ) VALUES(?,?,?,?,?,'pending',?,?)`)
+    const createdAt = '2026-10-15T00:00:00.000Z'
+    for (let index = 0; index < 70; index += 1) {
+      const cardId = `queued-card-${String(index).padStart(2, '0')}`
+      const triggerAt = new Date(Date.UTC(2099, 0, 1, 0, index)).toISOString()
+      insertCard.run(cardId, 'kanban', cardId, triggerAt, createdAt, createdAt)
+      insertReminder.run(`queued-reminder-${index}`, cardId, 'start', 0, triggerAt, createdAt, createdAt)
+    }
+
+    const scheduled = loadPendingReminders(100)
+    assert.equal(scheduled.length, 64)
+    assert.equal(scheduled[0]?.cardId, 'queued-card-00')
+    assert.equal(scheduled[63]?.cardId, 'queued-card-63')
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM reminders WHERE status='pending'").get()?.count, 70)
   } finally {
     closeReminderDatabase(database)
   }
