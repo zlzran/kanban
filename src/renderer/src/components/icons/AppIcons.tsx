@@ -56,11 +56,16 @@ export function ProjectFocusIcon(): React.JSX.Element {
   </svg>
 }
 
-export function PrivacyLockIcon({ unlocked = false }: { unlocked?: boolean }): React.JSX.Element {
+export function PrivacyLockIcon({ unlocked = false, flat = false }: { unlocked?: boolean; flat?: boolean }): React.JSX.Element {
   return <svg className="privacy-lock-icon" viewBox="0 0 24 24" aria-hidden="true">
-    <rect x="5.5" y="10.2" width="13" height="10" rx="2.2" />
-    {unlocked ? <path d="M9 10.2V7.7a3.5 3.5 0 0 1 6.55-1.72" /> : <path d="M8.3 10.2V7.7a3.7 3.7 0 0 1 7.4 0v2.5" />}
-    <circle cx="12" cy="15.1" r="1.15" />
+    {flat ? <>
+      <path d="M6.75 11.25h10.5v8H6.75z" />
+      {unlocked ? <path d="M9 11.25V8a3.5 3.5 0 0 1 6.5-1.8" /> : <path d="M8.5 11.25V8a3.5 3.5 0 0 1 7 0v3.25" />}
+    </> : <>
+      <rect x="5.5" y="10.2" width="13" height="10" rx="2.2" />
+      {unlocked ? <path d="M9 10.2V7.7a3.5 3.5 0 0 1 6.55-1.72" /> : <path d="M8.3 10.2V7.7a3.7 3.7 0 0 1 7.4 0v2.5" />}
+      <circle cx="12" cy="15.1" r="1.15" />
+    </>}
   </svg>
 }
 
