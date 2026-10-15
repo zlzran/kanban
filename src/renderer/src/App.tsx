@@ -42,7 +42,7 @@ import { boardListDescription, cardCountDescription } from './domain/deletionImp
 import { createControlPalette } from './domain/controlPalette'
 import { CardStatusFeedbackProvider } from './contexts/CardStatusFeedbackContext'
 import { AssignmentDestinationProvider } from './contexts/AssignmentDestinationContext'
-import { workspaceRepository } from './platform/electronWorkspaceRepository'
+import { WORKSPACE_MUTATED_EVENT, workspaceRepository, type WorkspaceMutationDetail } from './platform/electronWorkspaceRepository'
 import type { SettingsLocation, SettingsTab } from './features/settings/SettingsPage'
 
 const SearchDialog = lazy(() => import('./features/search/SearchDialog').then((module) => ({ default: module.SearchDialog })))
@@ -206,10 +206,11 @@ function App(): React.JSX.Element {
   const globalInjectedCardIdsRef = useRef(new Set<string>())
   const globalInjectedBoardIdsRef = useRef(new Set<string>())
   const shortcutNoticeTimerRef = useRef<number | null>(null)
-  const refreshAffectedExecutionContexts = useCallback((changedCardIds: Set<string>): void => {
-    if (!changedCardIds.size) return
+  const refreshAffectedExecutionContexts = useCallback((changedCardIds: Set<string>, changedBoardIds = new Set<string>()): void => {
+    if (!changedCardIds.size && !changedBoardIds.size) return
     const affectedIds = Object.entries(exactExecutionContextsRef.current).flatMap(([targetId, context]) => {
-      if (changedCardIds.has(targetId)
+      if (changedBoardIds.has(context.board.id)
+        || changedCardIds.has(targetId)
         || context.board.cards.some((card) => changedCardIds.has(card.id))
         || context.unfinishedDependencies.some((card) => changedCardIds.has(card.id))) {
         return loadingExecutionContextIdsRef.current.has(targetId) ? [] : [targetId]
@@ -233,6 +234,28 @@ function App(): React.JSX.Element {
       for (const cardId of affected) loadingExecutionContextIdsRef.current.delete(cardId)
     })
   }, [])
+  useEffect(() => {
+    const applyWorkspaceMutation = (event: Event): void => {
+      const detail = (event as CustomEvent<WorkspaceMutationDetail>).detail
+      if (!detail) return
+      const cardIds = new Set(detail.cardIds || [])
+      const deletedIds = new Set(detail.deletedCardIds || [])
+      const boardIds = new Set(detail.boardIds || [])
+      deletedIds.forEach((id) => cardIds.add(id))
+      if (deletedIds.size) {
+        setDatabaseStatusCards((current) => current.filter((card) => !deletedIds.has(card.id)))
+        setDatabaseTagViewCards((current) => current.filter((card) => !deletedIds.has(card.id)))
+        setExactExecutionContextsById((current) => Object.fromEntries(
+          Object.entries(current).filter(([id]) => !deletedIds.has(id))
+        ))
+        for (const id of deletedIds) statusPlacementRef.current.delete(id)
+      }
+      if (detail.affectsExecution) refreshAffectedExecutionContexts(cardIds, boardIds)
+      statusCountRefreshRef.current?.()
+    }
+    window.addEventListener(WORKSPACE_MUTATED_EVENT, applyWorkspaceMutation)
+    return () => window.removeEventListener(WORKSPACE_MUTATED_EVENT, applyWorkspaceMutation)
+  }, [refreshAffectedExecutionContexts])
   const childDisplaySelections = state?.pageFilterSettings.childDisplaySettings || DEFAULT_PAGE_FILTER_SETTINGS.childDisplaySettings
   const setChildDisplaySelections = useCallback<React.Dispatch<React.SetStateAction<Record<string, ChildDisplay>>>>((value) => {
     setState((current) => {
