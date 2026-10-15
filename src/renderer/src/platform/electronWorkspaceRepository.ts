@@ -179,7 +179,17 @@ export const workspaceRepository: WorkspaceRepository = {
   recordFocusCredit: (record) => trackWrite(window.api.recordFocusCredit(record)),
   searchFocusAllocationTargets: (query, projectIds, limit, boardId, offset) => window.api.searchFocusAllocationTargets(query, projectIds, limit, boardId, offset),
   assignGlobalFocusRecord: (recordId, targetType, targetId) => trackWrite(window.api.assignGlobalFocusRecord(recordId, targetType, targetId)),
-  saveCardPositions: (positions) => trackWrite(window.api.saveCardPositions(positions)),
+  saveCardPositions: (positions) => trackWrite((async () => {
+    const saved = await window.api.saveCardPositions(positions)
+    if (!saved || !positions.length) return saved
+    // Position changes can alter derived execution state for the moved card,
+    // its descendants, and sequential siblings without changing their stored
+    // status. Publish the authoritative moved entities so bounded query
+    // surfaces invalidate execution-context and placement caches immediately.
+    const cards = await window.api.loadCardEntities([...new Set(positions.map((position) => position.id))])
+    cards.forEach(publishCardMutation)
+    return saved
+  })()),
   saveNavigation: (lastProjectId, lastView) => trackWrite(window.api.saveNavigation(lastProjectId, lastView)),
   patchViewSettings: (settings) => trackWrite(window.api.patchViewSettings(settings)),
   patchPageFocusTarget: (pageKey, target) => trackWrite(window.api.patchPageFocusTarget(pageKey, target)),

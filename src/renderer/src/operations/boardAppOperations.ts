@@ -1797,9 +1797,17 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
             const source = board.cards.find((candidate) => candidate.id === item.id)
             if (source) persistCardPatch(source, { availableAt: item.availableAt })
           }
-          if (sortById.size) void workspaceRepository.saveCardPositions(changedCards.filter((item) => sortById.has(item.id)).map((item) => ({
-            id: item.id, boardId: item.boardId, parentId: item.parentId, sort: item.sort
-          }))).catch((error) => console.error('保存立即执行顺序失败', error))
+          if (sortById.size) {
+            try {
+              await workspaceRepository.saveCardPositions(changedCards.filter((item) => sortById.has(item.id)).map((item) => ({
+                id: item.id, boardId: item.boardId, parentId: item.parentId, sort: item.sort
+              })))
+            } catch (error) {
+              console.error('保存立即执行顺序失败', error)
+              ctx.showImportantNotice(localize('卡片顺序保存失败，请重试。', 'The card order could not be saved. Please try again.'))
+              return
+            }
+          }
         }
         const hasTimeBlocker = waitingBlockers.some((blocker) => blocker.kind === 'time')
         const hasDependencyBlocker = waitingBlockers.some((blocker) => blocker.kind === 'dependency')
