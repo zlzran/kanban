@@ -32,7 +32,7 @@ class S3SyncProviderAdapter implements SyncProviderAdapter {
   }
 }
 
-export function createSyncProviderAdapter(config: SyncProviderConfig): SyncProviderAdapter {
+export function createSyncProviderAdapter(config: Extract<SyncProviderConfig, { provider: 's3' }>): SyncProviderAdapter {
   switch (config.provider) {
     case 's3': return new S3SyncProviderAdapter(config)
   }

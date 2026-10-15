@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -29,6 +30,7 @@ type WorkspaceReader interface {
 	LoadScheduleCards(request workspace.ScheduleCardQuery) (workspace.GlobalCardPage, error)
 	LoadOverdueCards(request workspace.OverdueCardQuery) (workspace.GlobalCardPage, error)
 	LoadImportantCards(request workspace.ImportantCardQuery) (workspace.GlobalCardPage, error)
+	LoadNowCards(request workspace.NowCardQuery) (workspace.NowCardPage, error)
 	LoadTagCards(request workspace.TagCardQuery) (workspace.GlobalCardPage, error)
 	CountTagCards(request workspace.TagCardQuery) (int64, error)
 	ListTags() ([]workspace.Tag, error)
@@ -71,7 +73,7 @@ type WorkspaceReader interface {
 	StageRemoteSyncBatch(batch workspace.SyncPullBatch) error
 	ApplyStagedCoreSync(limit int) (workspace.SyncApplyResult, error)
 	RecordSyncRuntimeStatus(message *string) error
-	LoadHabitPage(start, end string) (workspace.HabitPage, error)
+	LoadHabitPage(start, end, statisticsRange, statisticsEnd string) (workspace.HabitPage, error)
 	CreateHabit(commandID string, input workspace.HabitInput) (workspace.HabitMutationResult, error)
 	UpdateHabit(commandID, id string, expectedVersion int64, input workspace.HabitInput) (workspace.HabitMutationResult, error)
 	SetHabitLifecycle(commandID, id string, expectedVersion int64, archived bool) (workspace.HabitMutationResult, error)
@@ -279,6 +281,22 @@ func New(config Config) http.Handler {
 			return
 		}
 		writeJSON(writer, http.StatusOK, protocol.Success[workspace.GlobalCardPage]{OK: true, Data: page})
+	})
+	mux.HandleFunc("POST /v1/now/cards/query", func(writer http.ResponseWriter, request *http.Request) {
+		if config.Workspace == nil {
+			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
+			return
+		}
+		var input workspace.NowCardQuery
+		if !decodeCommandLimit(writer, request, &input, 128*1024) {
+			return
+		}
+		page, err := config.Workspace.LoadNowCards(input)
+		if err != nil {
+			writeWorkspaceError(writer, err)
+			return
+		}
+		writeJSON(writer, http.StatusOK, protocol.Success[workspace.NowCardPage]{OK: true, Data: page})
 	})
 	mux.HandleFunc("POST /v1/tags/cards/query", func(writer http.ResponseWriter, request *http.Request) {
 		if config.Workspace == nil {
@@ -958,7 +976,7 @@ func New(config Config) http.Handler {
 			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
 			return
 		}
-		result, err := config.Workspace.LoadHabitPage(request.URL.Query().Get("start"), request.URL.Query().Get("end"))
+		result, err := config.Workspace.LoadHabitPage(request.URL.Query().Get("start"), request.URL.Query().Get("end"), request.URL.Query().Get("statisticsRange"), request.URL.Query().Get("statisticsEnd"))
 		if err != nil {
 			writeWorkspaceError(writer, err)
 			return
@@ -1536,6 +1554,7 @@ func writeWorkspaceError(writer http.ResponseWriter, err error) {
 	case errors.Is(err, workspace.ErrReadOnly):
 		writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
 	default:
+		log.Printf("kernel workspace operation failed: %v", err)
 		writeFailure(writer, http.StatusInternalServerError, "internal_error", "kernel.error.writeFailed", true)
 	}
 }

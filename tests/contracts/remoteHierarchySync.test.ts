@@ -7,6 +7,26 @@ import { DatabaseSync } from 'node:sqlite'
 import { applyStagedRemoteChanges } from '../../src/main/storage/remoteSyncApply'
 import { ensureSchema } from '../../src/main/storage/schema'
 
+test('legacy global focus card patches are consumed instead of retried forever', () => {
+  const database = new DatabaseSync(join(mkdtempSync(join(tmpdir(), 'cardex-global-focus-sync-')), 'workspace.sqlite'))
+  ensureSchema(database)
+  const now = '2026-10-14T12:00:00.000Z'
+  database.prepare(`INSERT INTO sync_inbox
+    (change_id,revision,entity_type,entity_id,operation,payload_json,device_id,changed_at,applied_at)
+    VALUES('legacy-global-focus',1,'card','__global_focus__','patch',?,'legacy-client',?,NULL)`)
+    .run(JSON.stringify({ focusMinutesDelta: 3.2, pomodoroCountDelta: 0, updatedAt: now }), now)
+
+  const result = applyStagedRemoteChanges(database, 10)
+  const row = database.prepare(`SELECT applied_at,apply_error FROM sync_inbox
+    WHERE change_id='legacy-global-focus'`).get() as { applied_at: string | null; apply_error: string | null }
+  assert.equal(result.applied, 1)
+  assert.equal(result.remaining, false)
+  assert.ok(row.applied_at)
+  assert.equal(row.apply_error, 'ignored_legacy_global_focus_patch')
+  assert.equal((database.prepare(`SELECT COUNT(*) AS count FROM cards WHERE id='__global_focus__'`).get() as { count: number }).count, 0)
+  database.close()
+})
+
 test('remote legacy task-note parent is detached and converted to a syncable relation', () => {
   const database = new DatabaseSync(join(mkdtempSync(join(tmpdir(), 'cardex-remote-hierarchy-')), 'workspace.sqlite'))
   ensureSchema(database)

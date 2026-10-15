@@ -6,6 +6,98 @@ import (
 	"testing"
 )
 
+func TestRecurrenceRuleRemindersFollowGeneratedTaskLifecycle(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "recurrence-reminders.sqlite")
+	createCardFixture(t, filename)
+	db, err := sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`INSERT INTO cards(id,board_id,parent_id,title,card_type,kind,execution_status,lifecycle_status,status,
+		repeat_enabled,is_directory,repeat_start,created_at,updated_at)
+		VALUES('rule-reminder','kanban-a',NULL,'Daily review','recurrence_rule','task','in_progress','normal','in_progress',1,1,
+		'2099-01-01T08:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+		INSERT INTO cards(id,board_id,parent_id,title,card_type,kind,execution_status,lifecycle_status,status,
+			generated_by_rule_id,repeat_instance,trigger_at,due_at,created_at,updated_at)
+		VALUES('instance-reminder','kanban-a','rule-reminder','Daily review','task','task','in_progress','normal','in_progress',
+			'rule-reminder',1,'2099-01-02T08:00:00Z','2099-01-02T09:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`)
+	_ = db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	repository, err := OpenReadWrite(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	if _, err = repository.SaveCardReminderSettings("rule-reminder", []ReminderSpec{
+		{Anchor: "start", OffsetMinutes: 10}, {Anchor: "due", OffsetMinutes: 30},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := repository.LoadCardReminderSettings("instance-reminder")
+	if err != nil || len(settings) != 2 {
+		t.Fatalf("generated task did not inherit rule reminders: %#v %v", settings, err)
+	}
+	rows, err := repository.db.Query(`SELECT anchor,trigger_at,status FROM reminders WHERE card_id='instance-reminder' ORDER BY anchor`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := map[string][2]string{}
+	for rows.Next() {
+		var anchor, triggerAt, status string
+		if err = rows.Scan(&anchor, &triggerAt, &status); err != nil {
+			t.Fatal(err)
+		}
+		values[anchor] = [2]string{triggerAt, status}
+	}
+	rows.Close()
+	if values["start"] != [2]string{"2099-01-02T07:50:00Z", "pending"} ||
+		values["due"] != [2]string{"2099-01-02T08:30:00Z", "pending"} {
+		t.Fatalf("unexpected generated reminder rows: %#v", values)
+	}
+	if _, err = repository.db.Exec(`UPDATE reminders SET trigger_at='2099-01-02T07:50:00.000Z',status='delivered',
+		delivered_at='2099-01-02T07:50:00.000Z' WHERE card_id='instance-reminder' AND anchor='start'`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := repository.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = rebuildReminderRows(tx, "instance-reminder", "2026-01-01T00:30:00Z"); err == nil {
+		err = tx.Commit()
+	} else {
+		_ = tx.Rollback()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delivered int
+	if err = repository.db.QueryRow(`SELECT COUNT(*) FROM reminders WHERE card_id='instance-reminder' AND anchor='start' AND status='delivered'`).Scan(&delivered); err != nil || delivered != 1 {
+		t.Fatalf("cross-runtime timestamp formatting lost delivered state: %d %v", delivered, err)
+	}
+	tx, err = repository.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec(`UPDATE cards SET execution_status='done',status='done' WHERE id='rule-reminder'`); err == nil {
+		err = rebuildReminderRows(tx, "rule-reminder", "2026-01-01T01:00:00Z")
+	}
+	if err == nil {
+		err = tx.Commit()
+	} else {
+		_ = tx.Rollback()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pending int
+	if err = repository.db.QueryRow(`SELECT COUNT(*) FROM reminders WHERE card_id='instance-reminder' AND status='pending'`).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("completed rule left active child reminders: %d %v", pending, err)
+	}
+}
+
 func TestReminderSettingsSyncAsCardScopedEntity(t *testing.T) {
 	filename := filepath.Join(t.TempDir(), "reminder-sync.sqlite")
 	createCardFixture(t, filename)

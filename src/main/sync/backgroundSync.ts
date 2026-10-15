@@ -22,6 +22,7 @@ export interface BackgroundSyncOptions {
 export class BackgroundSync {
   private transport: SyncTransport | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
+  private timerDueAt = 0
   private periodic: ReturnType<typeof setInterval> | null = null
   private running = false
   private rerun = false
@@ -42,7 +43,6 @@ export class BackgroundSync {
   install(transport: SyncTransport): void {
     this.transport = transport
     setSyncOutboxWakeHandler(() => {
-      this.publishState('syncing')
       this.nudge()
     })
     this.armPeriodicTimer()
@@ -55,6 +55,7 @@ export class BackgroundSync {
     if (this.timer) clearTimeout(this.timer)
     if (this.periodic) clearInterval(this.periodic)
     this.timer = null
+    this.timerDueAt = 0
     this.periodic = null
     this.rerun = false
     this.publishState('idle')
@@ -88,16 +89,27 @@ export class BackgroundSync {
     return this.state
   }
 
-  nudge(delayMs = 1_000): void {
+  nudge(delayMs = 1_000, rerunIfRunning = true): void {
     if (!this.transport) return
-    if (this.running) { this.rerun = true; return }
-    if (this.timer) clearTimeout(this.timer)
+    if (this.running) {
+      if (rerunIfRunning) this.rerun = true
+      return
+    }
     const graceDelay = Math.max(0, this.foregroundGraceUntil - Date.now())
     const retryDelay = Math.max(0, this.retryAfter - Date.now())
+    const effectiveDelay = Math.max(delayMs, graceDelay, retryDelay)
+    const dueAt = Date.now() + effectiveDelay
+    // A later wake must never postpone work that is already queued. Frequent
+    // autosaves previously kept resetting this timer and left the UI in the
+    // syncing state without allowing the sync cycle to begin.
+    if (this.timer && this.timerDueAt <= dueAt) return
+    if (this.timer) clearTimeout(this.timer)
+    this.timerDueAt = dueAt
     this.timer = setTimeout(() => {
       this.timer = null
+      this.timerDueAt = 0
       void this.run()
-    }, Math.max(delayMs, graceDelay, retryDelay))
+    }, effectiveDelay)
   }
 
   private async run(): Promise<void> {
@@ -107,16 +119,22 @@ export class BackgroundSync {
     this.running = true
     const store = this.options.createStore?.() || createSqliteSyncStore()
     let failure: unknown = null
+    let visibleSyncComplete = false
     try {
       // Periodic pulls are silent while they only compare remote metadata.
       // Surface activity only when this turn actually uploads, downloads, or
-      // applies data. Manual runs and outbox wakes publish `syncing` before
-      // entering this method, so they still provide immediate feedback.
+      // applies data. Manual runs publish `syncing` immediately; automatic
+      // outbox wakes wait until the queued cycle actually starts doing work,
+      // so debounce/backoff time is not presented as active synchronization.
       const result = await runSyncCycle(store, transport, 50, () => this.publishState('syncing'))
       this.consecutiveFailures = 0
       this.retryAfter = 0
       await store.recordRuntimeError(null)
       if (result.changes.length) this.options.onEntitiesChanged?.(dedupeChanges(result.changes))
+      // Checkpoint/bootstrap publication is intentionally continued in small
+      // background pages, but ordinary user data is already synchronized. Do
+      // not keep the bottom-bar icon spinning until that maintenance finishes.
+      visibleSyncComplete = result.maintenancePending === true
       // Yield a full event-loop turn between bounded pages.
       if (result.hasMore) this.rerun = true
     } catch (error) {
@@ -128,6 +146,11 @@ export class BackgroundSync {
     } finally {
       this.running = false
       const continueRunning = !failure && this.rerun
+      if (visibleSyncComplete) {
+        const waiters = this.waiters.splice(0)
+        for (const waiter of waiters) waiter.resolve()
+        if (this.state === 'syncing') this.publishState('success')
+      }
       if (!continueRunning) {
         const waiters = this.waiters.splice(0)
         for (const waiter of waiters) failure ? waiter.reject(failure) : waiter.resolve()
@@ -154,7 +177,7 @@ export class BackgroundSync {
     // Foreground polling stays responsive across devices. Background polling
     // backs off to one minute to reduce network and battery use.
     const delay = this.foreground ? this.intervalMs : Math.max(60_000, this.intervalMs)
-    this.periodic = setInterval(() => this.nudge(0), delay)
+    this.periodic = setInterval(() => this.nudge(0, false), delay)
   }
 }
 

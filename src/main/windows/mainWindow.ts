@@ -7,6 +7,10 @@ import { appQuitting, setMainWindow, mainWindow } from '../system/appState'
 
 const closeStates = new WeakMap<BrowserWindow, { approved: boolean; pending: boolean; timeout: ReturnType<typeof setTimeout> | null }>()
 
+function shouldKeepTestWindowHidden(): boolean {
+  return process.env.VISTASK_E2E === '1' && process.env.VISTASK_E2E_VISIBLE !== '1'
+}
+
 export function finishMainWindowClose(window: BrowserWindow): void {
   const state = closeStates.get(window)
   if (!state || window.isDestroyed()) return
@@ -63,7 +67,9 @@ function createWindow(appIconPath: string): BrowserWindow {
 
 export function createMainWindow(appIconPath: string): void {
   const created = mainWindow && !mainWindow.isDestroyed() ? mainWindow : createWindow(appIconPath)
-  created.once('ready-to-show', () => created.show())
+  created.once('ready-to-show', () => {
+    if (!shouldKeepTestWindowHidden()) created.show()
+  })
   created.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://')) void shell.openExternal(url)
     return { action: 'deny' }
@@ -82,6 +88,7 @@ export function createMainWindow(appIconPath: string): void {
 }
 
 export function showMainWindow(createFallback: () => void): void {
+  if (shouldKeepTestWindowHidden()) return
   const target = mainWindow
   if (!target || target.isDestroyed()) {
     createFallback()

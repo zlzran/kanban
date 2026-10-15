@@ -146,6 +146,20 @@ button:focus-visible { outline: 2px solid color-mix(in srgb, var(--primary) 42%,
   -webkit-backdrop-filter: none !important;
 }
 
+/* Privacy credentials must stay readable over the deliberately blurred app
+   backdrop. Unlike decorative glass panels, this dialog and its fields are
+   security-critical input surfaces and therefore remain opaque. */
+.theme-apple-glass-root .privacy-dialog {
+  border-color: color-mix(in srgb, var(--control-border, #b9c8c5) 72%, white);
+  background: color-mix(in srgb, var(--control-primary, #188f83) 4%, white) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.theme-apple-glass-root .privacy-dialog input {
+  background: color-mix(in srgb, var(--control-primary, #188f83) 2%, white) !important;
+}
+
 .theme-apple-glass-root :is(
   .card-modal,
   .board-modal,

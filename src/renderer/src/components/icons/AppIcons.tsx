@@ -8,6 +8,15 @@ export function FlagIcon({ filled = false }: { filled?: boolean }): React.JSX.El
   </svg>
 }
 
+/** Matches the sparkle symbol used by the iOS Now entry. */
+export function SparklesIcon(): React.JSX.Element {
+  return <svg className="sparkles-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+    {/* Web trace of SF Symbols `sparkles`, used by the iOS Now tab. */}
+    <path d="M14.45 6.15c.38 2.82 1.13 4.7 2.25 5.82 1.12 1.12 3 1.87 5.82 2.25-2.82.38-4.7 1.13-5.82 2.25-1.12 1.12-1.87 3-2.25 5.82-.38-2.82-1.13-4.7-2.25-5.82-1.12-1.12-3-1.87-5.82-2.25 2.82-.38 4.7-1.13 5.82-2.25 1.12-1.12 1.87-3 2.25-5.82Z" />
+    <path d="M5.15 1.25c.19 1.43.57 2.38 1.14 2.95.57.57 1.52.95 2.95 1.14-1.43.19-2.38.57-2.95 1.14-.57.57-.95 1.52-1.14 2.95-.19-1.43-.57-2.38-1.14-2.95-.57-.57-1.52-.95-2.95-1.14 1.43-.19 2.38-.57 2.95-1.14.57-.57.95-1.52 1.14-2.95ZM3.9 9.45c.17 1.25.5 2.08 1 2.58.5.5 1.33.83 2.58 1-1.25.17-2.08.5-2.58 1-.5.5-.83 1.33-1 2.58-.17-1.25-.5-2.08-1-2.58-.5-.5-1.33-.83-2.58-1 1.25-.17 2.08-.5 2.58-1 .5-.5.83-1.33 1-2.58Z" />
+  </svg>
+}
+
 export function ClockIcon(): React.JSX.Element {
   return <svg className="bi bi-clock" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.6" /><path d="M8 4.25V8l2.45 1.45" /></svg>
 }
@@ -33,6 +42,13 @@ export function FootprintIcon(): React.JSX.Element {
   </svg>
 }
 
+export function ReminderBellIcon(): React.JSX.Element {
+  return <svg className="reminder-bell-icon" viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M5.8 17.2h12.4c-1.25-1.45-1.75-3.15-1.75-5.3 0-2.9-1.72-5-4.45-5s-4.45 2.1-4.45 5c0 2.15-.5 3.85-1.75 5.3Z" />
+    <path d="M9.7 19.15c.4 1.05 1.15 1.55 2.3 1.55s1.9-.5 2.3-1.55M10.55 4.65A1.6 1.6 0 0 1 12 3.7a1.6 1.6 0 0 1 1.45.95" />
+  </svg>
+}
+
 export function ProjectFocusIcon(): React.JSX.Element {
   return <svg className="project-focus-icon" viewBox="0 0 24 24" aria-hidden="true">
     <circle cx="12" cy="12" r="7.5" /><circle cx="12" cy="12" r="2.4" />
@@ -40,16 +56,32 @@ export function ProjectFocusIcon(): React.JSX.Element {
   </svg>
 }
 
+export function PrivacyLockIcon({ unlocked = false }: { unlocked?: boolean }): React.JSX.Element {
+  return <svg className="privacy-lock-icon" viewBox="0 0 24 24" aria-hidden="true">
+    <rect x="5.5" y="10.2" width="13" height="10" rx="2.2" />
+    {unlocked ? <path d="M9 10.2V7.7a3.5 3.5 0 0 1 6.55-1.72" /> : <path d="M8.3 10.2V7.7a3.7 3.7 0 0 1 7.4 0v2.5" />}
+    <circle cx="12" cy="15.1" r="1.15" />
+  </svg>
+}
+
 export function CloudSyncIcon({ state = 'idle' }: { state?: 'idle' | 'syncing' | 'success' | 'failed' }): React.JSX.Element {
+  if (state === 'syncing') {
+    return <svg className="cloud-sync-icon syncing" viewBox="0 0 24 24" aria-hidden="true">
+      <g className="cloud-sync-spinner">
+        <path d="M4.8 11.2A7.3 7.3 0 0 1 17.3 6.7" />
+        <path d="m17.6 3.9-.15 3.5-3.5-.15" />
+        <path d="M19.2 12.8A7.3 7.3 0 0 1 6.7 17.3" />
+        <path d="m6.4 20.1.15-3.5 3.5.15" />
+      </g>
+    </svg>
+  }
   return <svg className={`cloud-sync-icon ${state}`} viewBox="0 0 24 24" aria-hidden="true">
     <path className="cloud-shape" d="M7.1 18.2h10.15a4.05 4.05 0 0 0 .58-8.06A6.2 6.2 0 0 0 6.1 8.75a4.75 4.75 0 0 0 1 9.45Z" />
     {state === 'success'
       ? <path className="cloud-sync-mark" d="m9.1 13.25 1.9 1.9 4.15-4.25" />
       : state === 'failed'
         ? <path className="cloud-sync-mark" d="m10 11 4 4m0-4-4 4" />
-        : state === 'syncing'
-          ? <><path className="cloud-sync-spinner" d="M9.2 11.25A3.7 3.7 0 0 1 15 10.8" /><path className="cloud-sync-spinner" d="m14.9 9.2.25 1.85-1.85.2" /></>
-          : null}
+        : null}
   </svg>
 }
 
@@ -69,6 +101,17 @@ export function AssignIcon(): React.JSX.Element {
   return <svg className="assign-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h8.5v4H20M16.5 7l3.5 3.5-3.5 3.5M4 10.5v7h12v-3" /></svg>
 }
 
+/** Compact paired symbols for kanban execution modes. */
+export function ExecutionModeIcon({ mode }: { mode: 'parallel' | 'serial' }): React.JSX.Element {
+  if (mode === 'serial') return <svg className="execution-mode-icon" viewBox="0 0 24 24" aria-hidden="true">
+    <circle cx="4" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="20" cy="12" r="2" />
+    <path d="M6.5 12h3M14.5 12h3" />
+  </svg>
+  return <svg className="execution-mode-icon" viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M4 8h16M4 16h16" />
+  </svg>
+}
+
 export function RepeatIcon(): React.JSX.Element {
   return <span className="status-letter-icon repeat-letter-icon" aria-hidden="true" />
 }
@@ -77,8 +120,12 @@ export function WaitingIcon(): React.JSX.Element {
   return <span className="status-letter-icon waiting-letter-icon" aria-hidden="true" />
 }
 
-export function CardActionIcon({ name }: { name: 'focus' | 'delete' }): React.JSX.Element {
+export function CardActionIcon({ name }: { name: 'focus' | 'delete' | 'cancel' }): React.JSX.Element {
   if (name === 'focus') return <svg className="tomato-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 8.2-2.4 2.3-.8 3.6.9 3.5 2.8 2.5 4.5.8 4.5-.8 2.8-2.5.9-3.5-.8-3.6L17 8.2" /><path d="m12 8.8-2.5 1.4.7-2.8-3.1-.8 3-1.1-1.8-2.2 3.4 1.2L12.5 2l1 2.5 3.2-1.2-1.8 2.2 3 1.1-3.1.8.7 2.8L12 8.8Z" /></svg>
+  if (name === 'cancel') return <svg className="cancel-card-icon" viewBox="0 0 24 24" aria-hidden="true">
+    <circle cx="12" cy="12" r="8.75" />
+    <path d="m8.75 8.75 6.5 6.5m0-6.5-6.5 6.5" />
+  </svg>
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h15M9 7V4.5h6V7m3 0-.7 12H6.7L6 7m4 4v5m4-5v5" /></svg>
 }
 

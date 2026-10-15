@@ -51,9 +51,14 @@ type Habit struct {
 
 type HabitWithStats struct {
 	Habit
-	CurrentStreak    int64   `json:"currentStreak"`
-	LongestStreak    int64   `json:"longestStreak"`
-	CompletionRate30 float64 `json:"completionRate30"`
+	CurrentStreak            int64   `json:"currentStreak"`
+	LongestStreak            int64   `json:"longestStreak"`
+	CompletionRate30         float64 `json:"completionRate30"`
+	StatisticsPlannedDays    int64   `json:"statisticsPlannedDays"`
+	StatisticsCompletedDays  int64   `json:"statisticsCompletedDays"`
+	StatisticsCompletionRate float64 `json:"statisticsCompletionRate"`
+	StatisticsTotalValue     float64 `json:"statisticsTotalValue"`
+	StatisticsAverageValue   float64 `json:"statisticsAverageValue"`
 }
 
 type HabitCheckin struct {
@@ -83,9 +88,15 @@ type HabitCheckinMutationResult struct {
 	Event   *ChangeEvent `json:"event"`
 }
 
-func (repository *Repository) LoadHabitPage(start, end string) (HabitPage, error) {
+func (repository *Repository) LoadHabitPage(start, end, statisticsRange, statisticsEnd string) (HabitPage, error) {
 	if !validHabitDate(start) || !validHabitDate(end) || start > end {
 		return HabitPage{}, ErrInvalidTaskCard
+	}
+	if statisticsRange != "7d" && statisticsRange != "30d" && statisticsRange != "90d" && statisticsRange != "1y" {
+		statisticsRange = "all"
+	}
+	if !validHabitDate(statisticsEnd) {
+		statisticsEnd = end
 	}
 	rows, err := repository.db.Query(`SELECT id,title,kind,target_value,unit,color,weekdays_json,month_days_json,start_date,end_date,project_id,archived_at,deleted_at,created_at,updated_at,record_version,sync_revision FROM habits WHERE archived_at IS NULL AND deleted_at IS NULL ORDER BY created_at,id`)
 	if err != nil {
@@ -119,27 +130,37 @@ func (repository *Repository) LoadHabitPage(start, end string) (HabitPage, error
 	if err = checkRows.Close(); err != nil {
 		return HabitPage{}, err
 	}
-	completedRows, err := repository.db.Query(`SELECT hc.habit_id,hc.date FROM habit_checkins hc JOIN habits h ON h.id=hc.habit_id WHERE hc.completed=1 AND h.archived_at IS NULL AND h.deleted_at IS NULL ORDER BY hc.date`)
+	statisticsStart := habitStatisticsStart(statisticsEnd, statisticsRange)
+	completedRows, err := repository.db.Query(`SELECT hc.habit_id,hc.date,hc.value,hc.completed FROM habit_checkins hc JOIN habits h ON h.id=hc.habit_id WHERE hc.date BETWEEN ? AND ? AND h.archived_at IS NULL AND h.deleted_at IS NULL ORDER BY hc.date`, statisticsStart, statisticsEnd)
 	if err != nil {
 		return HabitPage{}, err
 	}
 	completed := map[string]map[string]bool{}
+	values := map[string]map[string]float64{}
 	for completedRows.Next() {
 		var habitID, date string
-		if err = completedRows.Scan(&habitID, &date); err != nil {
+		var value float64
+		var done bool
+		if err = completedRows.Scan(&habitID, &date, &value, &done); err != nil {
 			completedRows.Close()
 			return HabitPage{}, err
 		}
 		if completed[habitID] == nil {
 			completed[habitID] = map[string]bool{}
 		}
-		completed[habitID][date] = true
+		if values[habitID] == nil {
+			values[habitID] = map[string]float64{}
+		}
+		values[habitID][date] = value
+		if done {
+			completed[habitID][date] = true
+		}
 	}
 	_ = completedRows.Close()
 	today := time.Now().Format("2006-01-02")
 	result := HabitPage{Habits: make([]HabitWithStats, 0, len(habits)), Checkins: checkins}
 	for _, habit := range habits {
-		result.Habits = append(result.Habits, habitStats(habit, completed[habit.ID], today))
+		result.Habits = append(result.Habits, habitStats(habit, completed[habit.ID], values[habit.ID], today, statisticsRange, statisticsEnd))
 	}
 	return result, nil
 }
@@ -450,11 +471,12 @@ func normalizeHabitInput(input HabitInput) (HabitInput, error) {
 	if input.TargetValue < 1 || math.IsNaN(input.TargetValue) || math.IsInf(input.TargetValue, 0) {
 		return input, ErrInvalidTaskCard
 	}
-	if input.Kind == "duration" {
-		if input.Unit != "hour" {
-			input.Unit = "minute"
-		}
-	} else if len(input.Unit) > 20 {
+	input.Unit = strings.TrimSpace(input.Unit)
+	if input.Kind == "count" {
+		input.Unit = "次"
+	} else if input.Kind == "boolean" {
+		input.Unit = ""
+	} else if input.Unit == "" || len([]rune(input.Unit)) > 20 {
 		return input, ErrInvalidTaskCard
 	}
 	if !regexp.MustCompile(`^#[0-9a-fA-F]{6}$`).MatchString(input.Color) {
@@ -524,7 +546,16 @@ func habitScheduled(h Habit, date string) bool {
 	}
 	return false
 }
-func habitStats(h Habit, completed map[string]bool, today string) HabitWithStats {
+func habitStatisticsStart(end, statisticsRange string) string {
+	if statisticsRange == "all" {
+		return "0001-01-01"
+	}
+	value, _ := time.Parse("2006-01-02", end)
+	days := map[string]int{"7d": 6, "30d": 29, "90d": 89, "1y": 364}[statisticsRange]
+	return value.AddDate(0, 0, -days).Format("2006-01-02")
+}
+
+func habitStats(h Habit, completed map[string]bool, values map[string]float64, today, statisticsRange, statisticsEnd string) HabitWithStats {
 	result := HabitWithStats{Habit: h}
 	cursor, _ := time.Parse("2006-01-02", today)
 	first := true
@@ -570,6 +601,33 @@ func habitStats(h Habit, completed map[string]bool, today string) HabitWithStats
 	}
 	if planned > 0 {
 		result.CompletionRate30 = float64(done) / float64(planned)
+	}
+	effectiveEnd := statisticsEnd
+	if h.EndDate != nil && *h.EndDate < effectiveEnd {
+		effectiveEnd = *h.EndDate
+	}
+	effectiveStart := habitStatisticsStart(effectiveEnd, statisticsRange)
+	if effectiveStart < h.StartDate {
+		effectiveStart = h.StartDate
+	}
+	startRange, _ := time.Parse("2006-01-02", effectiveStart)
+	endRange, _ := time.Parse("2006-01-02", effectiveEnd)
+	for cursor, i := startRange, 0; !cursor.After(endRange) && i < 36600; cursor, i = cursor.AddDate(0, 0, 1), i+1 {
+		key := cursor.Format("2006-01-02")
+		if !habitScheduled(h, key) {
+			continue
+		}
+		result.StatisticsPlannedDays++
+		if completed[key] {
+			result.StatisticsCompletedDays++
+		}
+		if values[key] > 0 {
+			result.StatisticsTotalValue += values[key]
+		}
+	}
+	if result.StatisticsPlannedDays > 0 {
+		result.StatisticsCompletionRate = float64(result.StatisticsCompletedDays) / float64(result.StatisticsPlannedDays)
+		result.StatisticsAverageValue = result.StatisticsTotalValue / float64(result.StatisticsPlannedDays)
 	}
 	return result
 }

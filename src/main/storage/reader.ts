@@ -12,7 +12,7 @@ import type {
   TagRow
 } from './types'
 import { DEFAULT_CUSTOM_BOARD_LAYOUT } from '../../shared/types'
-import type { ActiveWorkspaceCounts, BoardCardPage, BoardCardPageCursor, BoardCardPageQuery, BoardShell, BoardStatistics, CalendarCardQuery, CardExecutionContext, CardHierarchyStatistics, CardHierarchySummary, CardLoadContext, CardReference, DataManagementPage, DataManagementRecord, EntityBacklink, FocusStatisticsSummary, GlobalCardPage, GlobalCardPageCursor, ImportantCardQuery, NoteReferenceTarget, NoteTaskGroup, NoteTaskGroupPage, OverdueCardQuery, PermanentDeletionImpact, ProjectStatusCardQuery, ReferenceTargetLocation, ScheduleCardQuery, SearchFilterSettings, SearchPage, SearchPageCursor, SearchResult, SearchResultType, StoredNoteDocument, TagCardQuery, TaskStatisticsSummary } from '../../shared/types'
+import type { ActiveWorkspaceCounts, BoardCardPage, BoardCardPageCursor, BoardCardPageQuery, BoardShell, BoardStatistics, CalendarCardQuery, CardExecutionContext, CardHierarchyStatistics, CardHierarchySummary, CardLoadContext, CardReference, DataManagementPage, DataManagementRecord, EntityBacklink, FocusAllocationTarget, FocusStatisticsSummary, GlobalCardPage, GlobalCardPageCursor, ImportantCardQuery, NoteReferenceTarget, NoteTaskGroup, NoteTaskGroupPage, NowCandidate, NowCardPage, NowCardQuery, OverdueCardQuery, PermanentDeletionImpact, ProjectStatusCardQuery, ReferenceTargetLocation, ScheduleCardQuery, SearchFilterSettings, SearchPage, SearchPageCursor, SearchResult, SearchResultType, StoredNoteDocument, TagCardQuery, TaskStatisticsSummary } from '../../shared/types'
 import { parseNoteBlockDocument } from '../../shared/utils/noteBlocks'
 import { normalizeVisitHistory } from './visitHistory'
 
@@ -520,7 +520,17 @@ function loadWorkspaceShellState(): StoredState {
       in_progress: rawTagFilter.in_progress === true, done: rawTagFilter.done === true,
       abandoned: rawTagFilter.abandoned === true, deleted: false
     } : legacyTagStatus ? { ...legacyTagFilter, deleted: false } : { ...DEFAULT_PAGE_FILTER_SETTINGS.tagFilter }
+    const sidebarIds = ['boards', 'inbox', 'now', 'overdue', 'habits', 'tags', 'statistics'] as const
+    const storedSidebarOrder = Array.isArray(stored?.sidebarOrder)
+      ? stored.sidebarOrder.filter((id): id is typeof sidebarIds[number] => sidebarIds.includes(id as typeof sidebarIds[number]))
+      : []
+    const sidebarOrder = [...new Set([...storedSidebarOrder, ...sidebarIds])]
+    const sidebarPinned = Array.isArray(stored?.sidebarPinned)
+      ? [...new Set(stored.sidebarPinned.filter((id): id is typeof sidebarIds[number] => sidebarIds.includes(id as typeof sidebarIds[number])))]
+      : [...DEFAULT_PAGE_FILTER_SETTINGS.sidebarPinned]
     pageFilterSettings = {
+      sidebarOrder,
+      sidebarPinned,
       projectFocusEnabled: stored?.projectFocusEnabled === true,
       projectFocusIds: normalizeIds(stored?.projectFocusIds),
       focusedProjectFilters: stored?.focusedProjectFilters && typeof stored.focusedProjectFilters === 'object'
@@ -535,6 +545,19 @@ function loadWorkspaceShellState(): StoredState {
           }))
         : {},
       collapsedCardIds: normalizeIds(stored?.collapsedCardIds).slice(0, 10000),
+      nowSkippedUntil: stored?.nowSkippedUntil && typeof stored.nowSkippedUntil === 'object'
+        ? Object.fromEntries(Object.entries(stored.nowSkippedUntil).flatMap(([cardId, until]) =>
+          cardId && typeof until === 'string' && Number.isFinite(new Date(until).getTime()) ? [[cardId, until]] : []).slice(0, 1000))
+        : {},
+      nowTodayDate: typeof stored?.nowTodayDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(stored.nowTodayDate)
+        ? stored.nowTodayDate : null,
+      nowTodayCardIds: normalizeIds(stored?.nowTodayCardIds).slice(0, 100),
+      nowPrimaryCardId: typeof stored?.nowPrimaryCardId === 'string' && stored.nowPrimaryCardId ? stored.nowPrimaryCardId : null,
+      nowPrimaryExpiresAt: typeof stored?.nowPrimaryExpiresAt === 'string' && Number.isFinite(new Date(stored.nowPrimaryExpiresAt).getTime())
+        ? stored.nowPrimaryExpiresAt
+        : null,
+      habitView: stored?.habitView === 'month' ? 'month' : 'week',
+      habitStatisticsRange: stored?.habitStatisticsRange === '7d' || stored?.habitStatisticsRange === '30d' || stored?.habitStatisticsRange === '90d' || stored?.habitStatisticsRange === '1y' ? stored.habitStatisticsRange : 'all',
       settingsLocation,
       scheduleTab,
       calendarView,
@@ -968,6 +991,7 @@ export function loadNoteTaskGroups(boardIdValue: unknown, nowValue: unknown): No
     JOIN branch ON branch.note_id = note.id
     JOIN cards entity ON entity.id = branch.id
     GROUP BY note.id, note.board_id, note.title, note.title_auto_generated, note.sort
+    HAVING COUNT(DISTINCT CASE WHEN entity.status NOT IN ('done','abandoned','deleted') THEN branch.id END) > 0
     ORDER BY note.sort, note.id
   `).all(boardIdValue, now) as Array<{
     note_id: string; board_id: string; title: string; title_auto_generated: number
@@ -1840,6 +1864,89 @@ export function loadPermanentDeletionImpact(typeValue: unknown, idValue: unknown
   }
 }
 
+export function searchFocusAllocationTargets(queryValue: unknown, projectIdsValue: unknown, limitValue: unknown, boardIdValue?: unknown, offsetValue?: unknown): FocusAllocationTarget[] {
+  if (typeof queryValue !== 'string' || !Array.isArray(projectIdsValue)
+    || !projectIdsValue.every((id) => typeof id === 'string')) throw new TypeError('Invalid focus allocation search')
+  if (boardIdValue != null && typeof boardIdValue !== 'string') throw new TypeError('Invalid focus allocation board')
+  const projectIds = [...new Set(projectIdsValue as string[])].slice(0, 1_000)
+  const limit = Math.min(200, Math.max(1, Math.floor(Number(limitValue) || 30)))
+  const offset = Math.max(0, Math.floor(Number(offsetValue) || 0))
+  const boardId = typeof boardIdValue === 'string' && boardIdValue ? boardIdValue : null
+  const needle = queryValue.trim()
+  const like = `%${needle.replace(/[\\%_]/g, '\\$&')}%`
+  const textFilter = needle ? "AND title LIKE ? ESCAPE '\\'" : ''
+  const projectFilter = projectIds.length ? `IN (${projectIds.map(() => '?').join(', ')})` : null
+  const target = currentDatabase()
+  const rows: FocusAllocationTarget[] = []
+  if (projectFilter && !boardId) rows.push(...target.prepare(`
+    SELECT id, 'project' AS type, title, title_auto_generated AS titleAutoGenerated,
+      id AS projectId, title AS projectTitle, NULL AS boardId, NULL AS boardTitle, updated_at AS updatedAt
+    FROM projects WHERE deleted_at IS NULL AND archived_at IS NULL AND id ${projectFilter} ${textFilter}
+    ORDER BY updated_at DESC, id LIMIT ?
+  `).all(...projectIds, ...(needle ? [like] : []), limit) as unknown as FocusAllocationTarget[])
+  if (projectFilter && !boardId) rows.push(...target.prepare(`
+    SELECT b.id, 'board' AS type, b.title, b.title_auto_generated AS titleAutoGenerated,
+      b.project_id AS projectId, p.title AS projectTitle, b.id AS boardId, b.title AS boardTitle, b.updated_at AS updatedAt
+    FROM boards b JOIN projects p ON p.id = b.project_id
+    WHERE b.id <> ? AND b.deleted_at IS NULL AND b.status NOT IN ('archived', 'deleted')
+      AND p.deleted_at IS NULL AND p.archived_at IS NULL AND b.project_id ${projectFilter} ${needle ? "AND b.title LIKE ? ESCAPE '\\'" : ''}
+    ORDER BY b.updated_at DESC, b.id LIMIT ?
+  `).all(INBOX_BOARD_ID, ...projectIds, ...(needle ? [like] : []), limit) as unknown as FocusAllocationTarget[])
+  rows.push(...target.prepare(`
+    SELECT c.id, 'card' AS type, c.title, c.title_auto_generated AS titleAutoGenerated,
+      NULLIF(b.project_id, '') AS projectId, p.title AS projectTitle, c.board_id AS boardId, b.title AS boardTitle, c.updated_at AS updatedAt
+    FROM cards c JOIN boards b ON b.id = c.board_id LEFT JOIN projects p ON p.id = b.project_id
+    WHERE c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.status <> 'deleted'
+      AND (
+        (c.generated_by_rule_id IS NULL AND c.repeat_instance = 0)
+        OR (
+          (c.generated_by_rule_id IS NOT NULL OR c.repeat_instance = 1)
+          AND c.status = 'in_progress'
+          AND NOT EXISTS (
+            SELECT 1 FROM cards earlier
+            WHERE COALESCE(earlier.generated_by_rule_id,
+                    CASE WHEN earlier.repeat_instance = 1 THEN earlier.parent_id END)
+                = COALESCE(c.generated_by_rule_id,
+                    CASE WHEN c.repeat_instance = 1 THEN c.parent_id END)
+              AND earlier.id <> c.id
+              AND earlier.deleted_at IS NULL AND earlier.lifecycle_status = 'normal'
+              AND earlier.note_archived_at IS NULL AND earlier.status = 'in_progress'
+              AND (
+                COALESCE(earlier.trigger_at, earlier.due_at, earlier.created_at)
+                  < COALESCE(c.trigger_at, c.due_at, c.created_at)
+                OR (
+                  COALESCE(earlier.trigger_at, earlier.due_at, earlier.created_at)
+                    = COALESCE(c.trigger_at, c.due_at, c.created_at)
+                  AND earlier.id < c.id
+                )
+              )
+          )
+        )
+      )
+      AND COALESCE(c.card_type, CASE WHEN c.is_directory = 1 THEN 'directory' WHEN c.repeat_enabled = 1 THEN 'recurrence_rule'
+        WHEN c.kind = 'note' THEN 'note' ELSE 'task' END) = 'task'
+      AND b.deleted_at IS NULL AND b.status NOT IN ('archived', 'deleted')
+      AND (b.project_id = '' ${projectFilter ? `OR (b.project_id ${projectFilter} AND p.deleted_at IS NULL AND p.archived_at IS NULL)` : ''})
+      ${boardId ? 'AND c.board_id = ?' : ''}
+      ${needle ? "AND c.title LIKE ? ESCAPE '\\'" : ''}
+    ORDER BY c.updated_at DESC, c.id LIMIT ? OFFSET ?
+  `).all(...(projectFilter ? projectIds : []), ...(boardId ? [boardId] : []), ...(needle ? [like] : []), limit, boardId ? offset : 0) as unknown as FocusAllocationTarget[])
+  const normalized = rows.map((row) => ({ ...row, titleAutoGenerated: Boolean(row.titleAutoGenerated) }))
+  if (!needle) {
+    // The empty query also powers the hierarchical assignment selectors. Keep
+    // containers ahead of cards so a project with many recent tasks cannot
+    // crowd its kanbans out of the bounded response.
+    const typeOrder: Record<FocusAllocationTarget['type'], number> = { project: 0, board: 1, card: 2 }
+    return normalized
+      .sort((left, right) => typeOrder[left.type] - typeOrder[right.type]
+        || right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id))
+      .slice(0, limit)
+  }
+  return normalized
+    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.type.localeCompare(right.type) || left.id.localeCompare(right.id))
+    .slice(0, limit)
+}
+
 export function loadFocusStatistics(projectIdsValue: unknown, todayStartValue: unknown, weekStartValue: unknown, monthStartValue: unknown, yearStartValue: unknown): FocusStatisticsSummary {
   if (!Array.isArray(projectIdsValue) || !projectIdsValue.every((id) => typeof id === 'string')) throw new TypeError('Invalid statistics project ids')
   if ([todayStartValue, weekStartValue, monthStartValue, yearStartValue].some((value) => typeof value !== 'string' || !Number.isFinite(new Date(value as string).getTime()))) throw new TypeError('Invalid statistics period')
@@ -1877,6 +1984,19 @@ export function loadFocusStatistics(projectIdsValue: unknown, todayStartValue: u
     monthMinutes: Number(row.month_minutes) || 0,
     yearPomodoros: Number(row.year_pomodoros) || 0,
     yearMinutes: Number(row.year_minutes) || 0
+  }
+}
+
+export function loadGlobalFocusStatistics(): import('../../shared/types').GlobalFocusStatistics {
+  const row = currentDatabase().prepare(`
+    SELECT COALESCE(SUM(minutes), 0) AS total_minutes,
+      COALESCE(SUM(pomodoros), 0) AS total_pomodoros
+    FROM focus_records
+    WHERE target_type = 'global'
+  `).get() as { total_minutes: number; total_pomodoros: number }
+  return {
+    totalMinutes: Math.max(0, Number(row.total_minutes) || 0),
+    totalPomodoros: Math.max(0, Number(row.total_pomodoros) || 0)
   }
 }
 
@@ -1997,7 +2117,13 @@ const globalTaskWaitingExpression = `(c.card_type = 'task' AND (c.available_at I
       AND EXISTS (SELECT 1 FROM cards preceding WHERE preceding.parent_id = c.parent_id
         AND preceding.card_type = 'task' AND preceding.deleted_at IS NULL AND preceding.lifecycle_status = 'normal'
         AND preceding.note_archived_at IS NULL AND preceding.status NOT IN ('staged', 'done', 'abandoned', 'deleted')
-        AND (preceding.sort < c.sort OR (preceding.sort = c.sort AND preceding.created_at < c.created_at)))
+        AND (CASE WHEN parent.repeat_enabled = 1 OR c.repeat_instance = 1 THEN
+          COALESCE(preceding.due_at, '9999-12-31T23:59:59.999Z') < COALESCE(c.due_at, '9999-12-31T23:59:59.999Z')
+          OR (COALESCE(preceding.due_at, '9999-12-31T23:59:59.999Z') = COALESCE(c.due_at, '9999-12-31T23:59:59.999Z')
+            AND (preceding.sort < c.sort OR (preceding.sort = c.sort AND (preceding.created_at < c.created_at
+              OR (preceding.created_at = c.created_at AND preceding.id < c.id)))))
+        ELSE preceding.sort < c.sort OR (preceding.sort = c.sort AND (preceding.created_at < c.created_at
+          OR (preceding.created_at = c.created_at AND preceding.id < c.id))) END))
   ))
   OR EXISTS (SELECT 1 FROM card_dependencies dependency JOIN cards prerequisite ON prerequisite.id = dependency.prerequisite_card_id
     WHERE dependency.card_id = c.id AND prerequisite.status <> 'done')))`
@@ -2175,6 +2301,164 @@ export function loadImportantCards(queryValue: unknown, cursorValue: unknown, li
     cardCount: Number(row.card_count) || 0, rootCardCount: Number(row.root_card_count) || 0 }))
   const last = pageRows[pageRows.length - 1]
   return { cards, boards, total, nextCursor: hasMore ? { time: last.updated_at, id: last.id } : null }
+}
+
+/** A bounded, database-ranked review of unfinished work and recently edited notes.
+ * Each task belongs to exactly one suggestion queue so the page never repeats work. */
+export function loadNowCards(queryValue: unknown, limitValue: unknown): NowCardPage {
+  if (!queryValue || typeof queryValue !== 'object' || Array.isArray(queryValue)) throw new TypeError('Invalid now query')
+  const candidate = queryValue as Partial<NowCardQuery>
+  const projectIds = Array.isArray(candidate.projectIds)
+    ? [...new Set(candidate.projectIds.filter((id): id is string => typeof id === 'string' && Boolean(id)))].slice(0, 1_000)
+    : []
+  if (typeof candidate.now !== 'string' || !Number.isFinite(new Date(candidate.now).getTime())) throw new TypeError('Invalid now timestamp')
+  const focusCardId = typeof candidate.focusCardId === 'string' && candidate.focusCardId ? candidate.focusCardId : null
+  const todayCardIds = Array.isArray(candidate.todayCardIds)
+    ? [...new Set(candidate.todayCardIds.filter((id): id is string => typeof id === 'string' && Boolean(id)))].slice(0, 50)
+    : []
+  const skippedCardIds = Array.isArray(candidate.skippedCardIds)
+    ? [...new Set(candidate.skippedCardIds.filter((id): id is string => typeof id === 'string' && Boolean(id)))].slice(0, 1_000)
+    : []
+  const limit = Math.min(30, Math.max(1, Math.floor(Number(limitValue) || 24)))
+  const target = currentDatabase()
+  const projectPredicate = projectIds.length ? `AND (b.project_id = '' OR b.project_id IN (${projectIds.map(() => '?').join(', ')}))` : ''
+  const skippedPredicate = skippedCardIds.length ? `AND c.id NOT IN (${skippedCardIds.map(() => '?').join(', ')})` : ''
+  const eligibleSql = `
+    FROM cards c JOIN boards b ON b.id = c.board_id LEFT JOIN projects p ON p.id = b.project_id
+    LEFT JOIN (
+      SELECT target_id, MAX(completed_at) AS recently_focused_at
+      FROM focus_records WHERE target_type = 'card' GROUP BY target_id
+    ) recent_focus ON recent_focus.target_id = c.id
+    WHERE c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL
+      AND c.status IN ('staged', 'in_progress') AND c.card_type = 'task' AND b.status = 'active'
+      ${visibleCardAncestryPredicate}
+      AND NOT ${globalTaskWaitingExpression}
+      AND (b.project_id = '' OR (p.archived_at IS NULL AND p.deleted_at IS NULL)) ${projectPredicate}
+  `
+  const eligibilityParams = [candidate.now, candidate.now, ...projectIds]
+  const perQueueLimit = 6
+  const rows = target.prepare(`
+    WITH eligible AS (
+      SELECT c.id, c.due_at, c.flagged, c.status, c.updated_at, recent_focus.recently_focused_at,
+        CASE WHEN c.id = ? THEN 1 ELSE 0 END AS current_focus,
+        CASE WHEN c.due_at IS NOT NULL AND julianday(c.due_at) - julianday(?) <= 3 THEN 1 ELSE 0 END AS urgent,
+        julianday(?) - julianday(c.updated_at) AS idle_days
+      ${eligibleSql} ${skippedPredicate}
+    ), categorized AS (
+      SELECT *, CASE
+        WHEN current_focus = 1 OR recently_focused_at IS NOT NULL THEN 'focused_unfinished'
+        WHEN flagged = 1 AND urgent = 1 THEN 'quadrant_1'
+        WHEN flagged = 1 THEN 'quadrant_2'
+        WHEN urgent = 1 THEN 'quadrant_3'
+        WHEN idle_days >= 7 THEN 'backlog'
+        ELSE NULL
+      END AS queue FROM eligible
+    ), suggestions AS (
+      SELECT * FROM categorized WHERE queue IS NOT NULL
+    ), ranked AS (
+      SELECT *, COUNT(*) OVER () AS total_count,
+        ROW_NUMBER() OVER (PARTITION BY queue, CASE
+          WHEN queue = 'quadrant_1' AND julianday(due_at) < julianday(?) THEN 'long_overdue'
+          WHEN queue = 'quadrant_1' THEN 'due_soon'
+          ELSE queue END ORDER BY
+          CASE WHEN queue = 'focused_unfinished' THEN recently_focused_at END DESC,
+          CASE WHEN queue IN ('quadrant_1', 'quadrant_3') THEN due_at END,
+          CASE WHEN queue = 'backlog' THEN updated_at END,
+          updated_at DESC, id) AS queue_rank
+      FROM suggestions
+    )
+    SELECT id, queue, recently_focused_at, total_count FROM ranked
+    WHERE queue_rank <= CASE WHEN queue = 'quadrant_1' THEN ? ELSE ? END
+    ORDER BY CASE queue
+      WHEN 'focused_unfinished' THEN 1 WHEN 'quadrant_1' THEN 2 WHEN 'quadrant_2' THEN 3
+      WHEN 'quadrant_3' THEN 4 WHEN 'backlog' THEN 5 ELSE 6 END, queue_rank
+    LIMIT ?
+  `).all(focusCardId, candidate.now, candidate.now, ...eligibilityParams, ...skippedCardIds, candidate.now, Math.max(1, Math.floor(perQueueLimit / 2)), perQueueLimit, limit) as Array<{
+    id: string
+    queue: NowCandidate['queue']
+    recently_focused_at: string | null
+    total_count: number
+  }>
+  const total = Number(rows[0]?.total_count) || 0
+
+  const recentNoteRows = target.prepare(`
+    SELECT c.id FROM cards c
+    JOIN note_documents document ON document.note_id = c.id
+    JOIN boards b ON b.id = c.board_id
+    LEFT JOIN projects p ON p.id = b.project_id
+    WHERE c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL
+      AND c.status <> 'deleted' AND c.card_type = 'note' AND b.status = 'active'
+      ${visibleCardAncestryPredicate}
+      AND (b.project_id = '' OR (p.archived_at IS NULL AND p.deleted_at IS NULL)) ${projectPredicate}
+    ORDER BY document.updated_at DESC, c.id LIMIT 3
+  `).all(...projectIds) as Array<{ id: string }>
+  const recentNoteIds = recentNoteRows.map((row) => row.id)
+
+  let persistedTodayIds: string[] = []
+  if (todayCardIds.length) {
+    const todayPlaceholders = todayCardIds.map(() => '?').join(', ')
+    const persistedRows = target.prepare(`
+      SELECT c.id ${eligibleSql} AND c.id IN (${todayPlaceholders})
+    `).all(...eligibilityParams, ...todayCardIds) as Array<{ id: string }>
+    const persisted = new Set(persistedRows.map((row) => row.id))
+    persistedTodayIds = todayCardIds.filter((id) => persisted.has(id))
+  }
+
+  const ids = [...new Set([...rows.map((row) => row.id), ...persistedTodayIds, ...recentNoteIds])]
+  if (!ids.length) return { cards: [], boards: [], candidates: [], recentNoteIds: [], total, nextCursor: null }
+  const placeholders = ids.map(() => '?').join(', ')
+  const cardRows = target.prepare(`
+    SELECT c.*, (SELECT COUNT(*) FROM cards child WHERE child.parent_id = c.id
+      AND child.deleted_at IS NULL AND child.lifecycle_status = 'normal'
+      AND child.status <> 'deleted' AND child.note_archived_at IS NULL) AS direct_child_count
+    FROM cards c WHERE c.id IN (${placeholders})
+  `).all(...ids) as unknown as Array<CardRow & { direct_child_count: number }>
+  const byId = new Map(cardRows.map((row) => [row.id, row]))
+  const tagIdsByCard = new Map<string, string[]>()
+  for (const row of target.prepare(`SELECT card_id, tag_id FROM card_tags WHERE card_id IN (${placeholders})`).all(...ids) as Array<{ card_id: string; tag_id: string }>) {
+    tagIdsByCard.set(row.card_id, [...(tagIdsByCard.get(row.card_id) || []), row.tag_id])
+  }
+  const cards = ids.flatMap((id) => { const row = byId.get(id); return row ? [storedCardFromRow(row, tagIdsByCard.get(id) || [])] : [] }) as GlobalCardPage['cards']
+  const unblocksById = new Map<string, number>()
+  for (const row of target.prepare(`SELECT dependency.prerequisite_card_id AS id, COUNT(*) AS count
+    FROM card_dependencies dependency JOIN cards dependent ON dependent.id = dependency.card_id
+    WHERE dependency.prerequisite_card_id IN (${placeholders}) AND dependent.status NOT IN ('done', 'deleted')
+      AND dependent.lifecycle_status = 'normal' AND dependent.deleted_at IS NULL
+    GROUP BY dependency.prerequisite_card_id`).all(...ids) as Array<{ id: string; count: number }>) unblocksById.set(row.id, Number(row.count) || 0)
+  const recentFocusById = new Map<string, string>()
+  for (const row of target.prepare(`SELECT target_id AS id, MAX(completed_at) AS completed_at FROM focus_records
+    WHERE target_type = 'card' AND target_id IN (${placeholders}) GROUP BY target_id`).all(...ids) as Array<{ id: string; completed_at: string }>) {
+    if (row.completed_at) recentFocusById.set(row.id, row.completed_at)
+  }
+  const cardById = new Map(cards.map((card) => [card.id, card]))
+  const nowTime = new Date(candidate.now).getTime()
+  const candidates: NowCandidate[] = rows.flatMap((row) => {
+    const card = cardById.get(row.id)
+    if (!card) return []
+    const due = card.dueAt ? new Date(card.dueAt).getTime() : Number.NaN
+    const remaining = due - nowTime
+    const recentlyFocusedAt = recentFocusById.get(card.id) || row.recently_focused_at || null
+    const unblocksTaskCount = unblocksById.get(card.id) || 0
+    const signals: NowCandidate['signals'] = []
+    if (focusCardId === card.id) signals.push('focused')
+    if (Number.isFinite(due) && remaining < 0) signals.push('overdue')
+    else if (Number.isFinite(due) && remaining <= 24 * 60 * 60 * 1000) signals.push('due_24h')
+    else if (Number.isFinite(due) && remaining <= 3 * 24 * 60 * 60 * 1000) signals.push('due_3d')
+    if (card.flagged) signals.push('flagged')
+    if (recentlyFocusedAt && focusCardId !== card.id) signals.push('recent_focus')
+    if (card.status === 'in_progress') signals.push('in_progress')
+    if (unblocksTaskCount) signals.push('unblocks_tasks')
+    if (row.queue === 'backlog') signals.push('backlog')
+    if (!signals.length) signals.push('ready')
+    return [{ cardId: card.id, queue: row.queue, signals, unblocksTaskCount, recentlyFocusedAt }]
+  })
+  const boardIds = [...new Set(cards.map((card) => card.boardId))]
+  const boardRows = boardIds.length ? target.prepare(`SELECT b.*, COALESCE(m.active_card_count, 0) AS card_count, COALESCE(m.active_root_count, 0) AS root_card_count FROM boards b LEFT JOIN board_card_metrics m ON m.board_id = b.id WHERE b.id IN (${boardIds.map(() => '?').join(', ')})`).all(...boardIds) as unknown as Array<BoardRow & { card_count: number; root_card_count: number }> : []
+  const boards: BoardShell[] = boardRows.map((row) => ({ id: row.id, projectId: row.project_id, status: row.status === 'archived' || row.status === 'deleted' ? row.status : 'active', statusChangedAt: row.status_changed_at || null,
+    title: row.title, titleAutoGenerated: Boolean(row.title_auto_generated), color: row.color, sort: row.sort, height: row.height, executionMode: row.execution_mode === 'serial' ? 'serial' : 'parallel',
+    focusMinutes: Number(row.focus_minutes) || 0, pomodoroCount: Number(row.pomodoro_count) || 0, filter: { waiting: Boolean(row.filter_pending), staged: Boolean(row.filter_staged), in_progress: Boolean(row.filter_in_progress), done: Boolean(row.filter_done), abandoned: Boolean(row.filter_abandoned), deleted: Boolean(row.filter_deleted) },
+    cardCount: Number(row.card_count) || 0, rootCardCount: Number(row.root_card_count) || 0 }))
+  return { cards, boards, candidates, recentNoteIds, total, nextCursor: null }
 }
 
 export function loadScheduleCards(queryValue: unknown, cursorValue: unknown, limitValue: unknown): GlobalCardPage {

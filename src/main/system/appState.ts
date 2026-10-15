@@ -23,7 +23,7 @@ export function setAppLanguage(value: 'zh-CN' | 'en'): void { appLanguage = valu
 
 export interface StatusBarFocus {
   cardId: string
-  targetType?: 'card' | 'board' | 'project'
+  targetType?: 'card' | 'board' | 'project' | 'global'
   startedAt: number
   endsAt: number
   remainingMs: number

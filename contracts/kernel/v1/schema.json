@@ -19,6 +19,7 @@
     { "id": "listScheduleCards", "method": "POST", "path": "/v1/schedule/cards/query", "mobile": "schedule.cards.list" },
     { "id": "listOverdueCards", "method": "POST", "path": "/v1/overdue/cards/query", "mobile": "overdue.cards.list" },
     { "id": "listImportantCards", "method": "POST", "path": "/v1/important/cards/query", "mobile": "important.cards.list" },
+    { "id": "listNowCards", "method": "POST", "path": "/v1/now/cards/query", "mobile": "now.cards.list" },
     { "id": "listTagCards", "method": "POST", "path": "/v1/tags/cards/query", "mobile": "tags.cards.list" },
     { "id": "countTagCards", "method": "POST", "path": "/v1/tags/cards/count", "mobile": "tags.cards.count" },
     { "id": "listTags", "method": "GET", "path": "/v1/tags", "mobile": "tags.list" },
@@ -126,12 +127,13 @@
       }
     },
     "HabitWithStats": {
-      "type": "object", "required": ["id", "title", "kind", "targetValue", "unit", "color", "weekdays", "monthDays", "startDate", "endDate", "projectId", "archivedAt", "createdAt", "updatedAt", "recordVersion", "syncRevision", "currentStreak", "longestStreak", "completionRate30"], "properties": {
+      "type": "object", "required": ["id", "title", "kind", "targetValue", "unit", "color", "weekdays", "monthDays", "startDate", "endDate", "projectId", "archivedAt", "createdAt", "updatedAt", "recordVersion", "syncRevision", "currentStreak", "longestStreak", "completionRate30", "statisticsPlannedDays", "statisticsCompletedDays", "statisticsCompletionRate", "statisticsTotalValue", "statisticsAverageValue"], "properties": {
         "id": { "type": "string" }, "title": { "type": "string" }, "kind": { "type": "string", "enum": ["boolean", "count", "duration"] },
         "targetValue": { "type": "number" }, "unit": { "type": "string" }, "color": { "type": "string" }, "weekdays": { "type": "array", "items": { "type": "integer" } }, "monthDays": { "type": "array", "items": { "type": "integer" } },
         "startDate": { "type": "string" }, "endDate": { "type": ["string", "null"] }, "projectId": { "type": ["string", "null"] }, "archivedAt": { "type": ["string", "null"] }, "deletedAt": { "type": ["string", "null"] },
         "createdAt": { "type": "string" }, "updatedAt": { "type": "string" }, "recordVersion": { "type": "integer" }, "syncRevision": { "type": "integer" },
-        "currentStreak": { "type": "integer" }, "longestStreak": { "type": "integer" }, "completionRate30": { "type": "number" }
+        "currentStreak": { "type": "integer" }, "longestStreak": { "type": "integer" }, "completionRate30": { "type": "number" },
+        "statisticsPlannedDays": { "type": "integer" }, "statisticsCompletedDays": { "type": "integer" }, "statisticsCompletionRate": { "type": "number" }, "statisticsTotalValue": { "type": "number" }, "statisticsAverageValue": { "type": "number" }
       }
     },
     "HabitCheckin": {
@@ -317,11 +319,44 @@
         "cursor": { "anyOf": [{ "$ref": "#/$defs/GlobalCardPageCursor" }, { "type": "null" }] }, "limit": { "type": "integer" }
       }
     },
+    "NowCardQuery": {
+      "type": "object", "required": ["projectIds", "now", "todayCardIds", "limit"],
+      "properties": {
+        "projectIds": { "type": "array", "items": { "type": "string" } },
+        "now": { "type": "string" }, "focusCardId": { "type": ["string", "null"] },
+        "todayCardIds": { "type": "array", "items": { "type": "string" } },
+        "skippedCardIds": { "type": "array", "items": { "type": "string" } },
+        "limit": { "type": "integer" }
+      }
+    },
+    "NowCandidate": {
+      "type": "object", "required": ["cardId", "queue", "signals", "unblocksTaskCount", "recentlyFocusedAt"],
+      "properties": {
+        "cardId": { "type": "string" },
+        "queue": { "type": "string", "enum": ["focused_unfinished", "quadrant_1", "quadrant_2", "quadrant_3", "backlog"] },
+        "signals": { "type": "array", "items": { "type": "string", "enum": ["overdue", "due_24h", "due_3d", "flagged", "focused", "recent_focus", "in_progress", "unblocks_tasks", "backlog", "ready"] } },
+        "unblocksTaskCount": { "type": "integer" }, "recentlyFocusedAt": { "type": ["string", "null"] }
+      }
+    },
+    "NowCardPage": {
+      "type": "object", "required": ["cards", "boards", "candidates", "recentNoteIds", "total", "nextCursor"],
+      "properties": {
+        "cards": { "type": "array", "items": { "$ref": "#/$defs/BoardCard" } },
+        "boards": { "type": "array", "items": { "$ref": "#/$defs/KanbanShell" } },
+        "candidates": { "type": "array", "items": { "$ref": "#/$defs/NowCandidate" } },
+        "recentNoteIds": { "type": "array", "items": { "type": "string" } },
+        "total": { "type": "integer" },
+        "nextCursor": { "anyOf": [{ "$ref": "#/$defs/GlobalCardPageCursor" }, { "type": "null" }] }
+      }
+    },
     "TagCardQuery": {
       "type": "object", "required": ["tagIds", "projectIds", "statuses", "now", "cursor", "limit"],
       "properties": {
         "tagIds": { "type": "array", "items": { "type": "string" } }, "projectIds": { "type": "array", "items": { "type": "string" } },
+        "tagGroups": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
+        "excludedTagGroups": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
         "statuses": { "type": "array", "items": { "type": "string", "enum": ["waiting", "staged", "in_progress", "done", "abandoned"] } },
+        "matchAll": { "type": "boolean" },
         "now": { "type": "string" }, "cursor": { "anyOf": [{ "$ref": "#/$defs/GlobalCardPageCursor" }, { "type": "null" }] }, "limit": { "type": "integer" }
       }
     },

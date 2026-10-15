@@ -121,3 +121,38 @@ func createFixture(t *testing.T, filename string) {
 		t.Fatal(err)
 	}
 }
+
+func TestWritableOpenMigratesLegacyCardColumnsForNativeClients(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "legacy-cards.sqlite")
+	createFixture(t, filename)
+	db, err := sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`DROP TABLE cards;
+		CREATE TABLE cards(id TEXT PRIMARY KEY,board_id TEXT NOT NULL,parent_id TEXT,title TEXT NOT NULL DEFAULT '',
+			content TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'in_progress',flagged INTEGER NOT NULL DEFAULT 0,
+			due_at TEXT,trigger_at TEXT,available_at TEXT,repeat_enabled INTEGER NOT NULL DEFAULT 0,
+			sort REAL NOT NULL DEFAULT 0,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,deleted_at TEXT);
+		INSERT INTO cards VALUES('legacy-card','kanban-a',NULL,'Legacy','','in_progress',0,NULL,NULL,NULL,0,1,
+			'2026-01-01T08:00:00Z','2026-01-01T08:00:00Z',NULL);
+		CREATE TABLE card_tags(card_id TEXT NOT NULL,tag_id TEXT NOT NULL);
+		CREATE TABLE card_dependencies(card_id TEXT NOT NULL,prerequisite_card_id TEXT NOT NULL);`)
+	_ = db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository, err := OpenReadWrite(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	page, err := repository.ListRootCards(CardPageRequest{KanbanID: "kanban-a", Limit: 10,
+		Query: &CardPageQuery{Statuses: []string{"in_progress"}, CardTypes: []string{"task"}, Now: "2026-01-02T00:00:00Z"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Cards) != 1 || page.Cards[0].ID != "legacy-card" || page.Cards[0].CardType != "task" || page.Cards[0].RecordVersion != 1 {
+		t.Fatalf("legacy card was not normalized: %#v", page)
+	}
+}

@@ -8,9 +8,11 @@ export const syncService = {
   configureProvider: (configuration: SyncProviderSettings): Promise<SyncConnectionInfo> => {
     switch (configuration.provider) {
       case 's3': return window.api.configureS3Sync(configuration.settings)
+      case 'icloud': return window.api.configureICloudSync()
     }
   },
   configureS3: (settings: S3SyncSettings): Promise<SyncConnectionInfo> => window.api.configureS3Sync(settings),
+  configureICloud: (): Promise<SyncConnectionInfo> => window.api.configureICloudSync(),
   remoteWorkspaces: (): Promise<RemoteSyncWorkspace[]> => window.api.listRemoteSyncWorkspaces(),
   importRemoteWorkspace: (workspaceId: string): Promise<string> => window.api.importRemoteSyncWorkspace(workspaceId),
   deleteRemoteWorkspace: (workspaceId: string): Promise<boolean> => window.api.deleteRemoteSyncWorkspace(workspaceId),

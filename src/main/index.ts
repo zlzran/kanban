@@ -4,6 +4,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { randomUUID } from 'node:crypto'
 import { app, dialog, nativeImage, net, protocol } from 'electron'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
 import {
@@ -26,6 +27,7 @@ import {
   buildDockFocusAction,
   createStatusBarIcon,
   setDockFocusMenu,
+  showFocusCompletionNotification,
   syncStatusBarFocus,
   updateFocusSurfaces
 } from './system/focusBar'
@@ -38,12 +40,14 @@ import {
 import { mainWindow, setAppLanguage, setAppQuitting, setCurrentInboxShortcut, setFocusDisplaySettings, setStatusBarTimer, setStatusBarFocus, setStatusBarTray, statusBarFocus, statusBarTray, statusBarTimer, type StatusBarFocus } from './system/appState'
 import { registerIpcHandlers } from './ipc/register'
 import { initializePurchaseManager, refreshPurchaseEntitlement } from './system/purchaseManager'
-import { configureS3Sync, deleteRemoteSyncWorkspace, disconnectSyncConnection, disposeSyncRuntime, importRemoteSyncWorkspace, initializeSyncRuntime, listRemoteSyncWorkspaces, loadSyncConnectionInfo, loadSyncRuntimeState, loadWorkspaceSyncSettings, noteSyncBackgroundTransition, noteSyncForegroundTransition, refreshConfiguredSyncTransport, requestSyncNow, setWorkspaceSyncEnabled, suspendSyncTransport } from './sync/runtime'
+import { configureICloudSync, configureS3Sync, deleteRemoteSyncWorkspace, disconnectSyncConnection, disposeSyncRuntime, importRemoteSyncWorkspace, initializeSyncRuntime, listRemoteSyncWorkspaces, loadSyncConnectionInfo, loadSyncRuntimeState, loadWorkspaceSyncSettings, noteSyncBackgroundTransition, noteSyncForegroundTransition, refreshConfiguredSyncTransport, requestSyncNow, setWorkspaceSyncEnabled, suspendSyncTransport } from './sync/runtime'
 import { runKernelShadowRead } from './kernel/shadowRead'
 import { KernelWriteRuntime } from './kernel/kernelWriteRuntime'
 import { refreshReminderScheduler, startReminderScheduler, stopReminderScheduler } from './system/reminderScheduler'
+import { initializeMacReminderNotifications } from './system/macReminderNotifications'
 
 app.setName('Vistask')
+if (process.platform === 'darwin') initializeMacReminderNotifications()
 protocol.registerSchemesAsPrivileged([{
   scheme: 'vistask-attachment',
   privileges: { standard: true, secure: true, supportFetchAPI: true }
@@ -143,21 +147,23 @@ app.whenReady().then(async () => {
   let performDockAction: (action: 'pause' | 'resume') => void
   const completeFocus = (focus: StatusBarFocus): void => {
     const completedAt = new Date(focus.endsAt).toISOString()
+    const recordId = randomUUID()
+    showFocusCompletionNotification(showWindow)
     const target = mainWindow
-    if (target && !target.isDestroyed() && !target.webContents.isLoadingMainFrame()) {
-      target.webContents.send('focus:completed', { ...focus, completedAt })
+    const completion = { cardId: focus.cardId, targetType: focus.targetType || 'card' as const,
+      endsAt: focus.endsAt, durationMs: focus.durationMs, completedAt, recordId }
+    const notifyRenderer = (): void => {
+      if (target && !target.isDestroyed() && !target.webContents.isLoadingMainFrame()) {
+        target.webContents.send('focus:completed', { ...focus, completedAt, recordId })
+      }
+    }
+    if (!kernelWriter) {
+      if (completeFocusSession(completion)) notifyRenderer()
       return
     }
-    if (kernelWriter) {
-      void kernelWriter.completeFocusSession({
-        cardId: focus.cardId, targetType: focus.targetType || 'card', endsAt: focus.endsAt,
-        durationMs: focus.durationMs, completedAt
-      }).then((applied) => {
-        if (!applied) completeFocusSession({ ...focus, completedAt })
-      }).catch(() => completeFocusSession({ ...focus, completedAt }))
-      return
-    }
-    completeFocusSession({ ...focus, completedAt })
+    void kernelWriter.completeFocusSession(completion).then((applied) => {
+      if (applied || completeFocusSession(completion)) notifyRenderer()
+    }).catch(() => { if (completeFocusSession(completion)) notifyRenderer() })
   }
   const refreshFocusSurfaces = (): void => {
     updateFocusSurfaces(dockStatusBarIcon, appIconPath, performDockAction, showWindow, completeFocus)
@@ -221,6 +227,7 @@ app.whenReady().then(async () => {
     suspendSyncTransport,
     loadSyncConnection: loadSyncConnectionInfo,
     configureS3Sync,
+    configureICloudSync,
     listRemoteSyncWorkspaces,
     importRemoteSyncWorkspace,
     deleteRemoteSyncWorkspace,
@@ -232,6 +239,10 @@ app.whenReady().then(async () => {
     ...(kernelWriter ? { kernelWriter } : {})
   })
   initializeSyncRuntime((changes) => {
+    if (changes.some((change) => change.entityType === 'card' || change.entityType === 'board'
+      || change.entityType === 'project' || change.entityType === 'reminder_settings')) {
+      refreshReminderScheduler()
+    }
     const target = mainWindow
     if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return
     target.webContents.send('workspace:entities-changed', changes)
@@ -248,6 +259,10 @@ app.whenReady().then(async () => {
     const send = (): void => target.webContents.send('reminder:open-card', cardId)
     if (target.webContents.isLoadingMainFrame()) target.webContents.once('did-finish-load', send)
     else send()
+  }, () => {
+    const target = mainWindow
+    if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return
+    target.webContents.send('reminder:activity-changed')
   })
   scheduleKernelRecurrenceForegroundCheck()
   scheduleKernelRecurrenceMinuteCheck()
@@ -285,6 +300,10 @@ app.whenReady().then(async () => {
     foregroundSettlingUntil = Date.now() + 300
     noteSyncForegroundTransition()
     scheduleKernelRecurrenceForegroundCheck()
+    // Notification actions can be performed while the app is backgrounded or
+    // closed. Drain them as soon as the app returns, and refill macOS's bounded
+    // pending-notification queue after any reminders that fired meanwhile.
+    refreshReminderScheduler()
     if (purchaseFocusRefreshTimer) clearTimeout(purchaseFocusRefreshTimer)
     // StoreKit verification is not needed to paint a returning window. Delay
     // it until the foreground transition and immediate user input have settled.
@@ -306,6 +325,7 @@ app.whenReady().then(async () => {
 
   app.on('activate', () => {
     if (!mainWindow || mainWindow.isDestroyed()) createMainWindow(appIconPath)
+    refreshReminderScheduler()
   })
 }).catch((error) => {
   console.error('Failed to initialize application storage', error)

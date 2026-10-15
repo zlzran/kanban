@@ -31,7 +31,7 @@ export interface NotesOutlineFolds {
   expandedNoteIds: string[]
 }
 
-export type AppView = 'boards' | 'inbox' | 'flagged' | 'overdue' | 'habits' | 'tags' | 'statistics' | 'settings'
+export type AppView = 'boards' | 'inbox' | 'now' | 'flagged' | 'overdue' | 'habits' | 'tags' | 'statistics' | 'settings'
 
 export interface VisitHistoryDestination {
   key: string
@@ -53,11 +53,22 @@ export interface VisitHistoryDestination {
 }
 
 export interface PageFilterSettings {
+  sidebarOrder: SidebarItemId[]
+  sidebarPinned: SidebarItemId[]
   projectFocusEnabled: boolean
   projectFocusIds: string[]
   focusedProjectFilters: Record<string, string[]>
   pageFocusTargets: Record<string, PageFocusTarget>
   collapsedCardIds: string[]
+  /** Card ids suppressed from Now until the stored ISO timestamp. */
+  nowSkippedUntil: Record<string, string>
+  /** User-curated daily commitment list. The date is local calendar time. */
+  nowTodayDate: string | null
+  nowTodayCardIds: string[]
+  nowPrimaryCardId: string | null
+  nowPrimaryExpiresAt: string | null
+  habitView: 'week' | 'month'
+  habitStatisticsRange: import('./habit').HabitStatisticsRange
   settingsLocation: {
     tab: 'data' | 'display' | 'shortcuts' | 'card' | 'system'
     dataTab?: 'archived' | 'deleted'
@@ -90,6 +101,8 @@ export interface PageFilterSettings {
   search: SearchFilterSettings
 }
 
+export type SidebarItemId = 'boards' | 'inbox' | 'now' | 'overdue' | 'habits' | 'tags' | 'statistics'
+
 export interface BoardState {
   version: 1
   /** Projects whose kanbans/cards remain in SQLite until an archive-aware surface needs them. */
@@ -117,6 +130,7 @@ export interface BoardState {
   lastView:
     | 'boards'
     | 'inbox'
+    | 'now'
     | 'flagged'
     | 'overdue'
     | 'habits'
@@ -143,6 +157,16 @@ export interface BoardState {
   }
   /** Workspace-local navigation history, newest first. */
   visitHistory?: VisitHistoryDestination[]
+}
+
+export interface ProjectPrivacyState {
+  configured: boolean
+  unlocked: boolean
+  privateProjectIds: string[]
+}
+
+export interface ProjectPrivacySetupResult extends ProjectPrivacyState {
+  recoveryCode: string
 }
 
 export interface WorkspaceSummary {
@@ -203,7 +227,7 @@ export interface ElectronApi {
     settings: { dockTimerEnabled: boolean; statusBarTimerEnabled: boolean }
   ) => Promise<boolean>
   onFocusTick: (callback: (timestamp: number) => void) => () => void
-  onFocusCompleted: (callback: (focus: NonNullable<BoardState['focus']> & { completedAt: string }) => void) => () => void
+  onFocusCompleted: (callback: (focus: NonNullable<BoardState['focus']> & { completedAt: string; recordId: string }) => void) => () => void
   onDockFocusAction: (callback: (action: 'pause' | 'resume') => void) => () => void
   startShortcutCapture: () => Promise<boolean>
   cancelShortcutCapture: () => Promise<boolean>
@@ -212,12 +236,14 @@ export interface ElectronApi {
   closeQuickInbox: () => Promise<boolean>
   onQuickInboxAdded: (callback: (card: import('./card').BoardCard) => void) => () => void
   onReminderOpenCard: (callback: (cardId: string) => void) => () => void
+  onReminderActivityChanged: (callback: () => void) => () => void
   onEntitiesChanged: (callback: (changes: RemoteEntityChange[]) => void) => () => void
   onSyncStateChanged: (callback: (state: import('./sync').SyncRuntimeState) => void) => () => void
   getSyncRuntimeState: () => Promise<import('./sync').SyncRuntimeState>
   loadSyncStatus: () => Promise<import('./sync').SyncStatusSummary>
   getSyncConnection: () => Promise<import('./sync').SyncConnectionInfo>
   configureS3Sync: (settings: import('./sync').S3SyncSettings) => Promise<import('./sync').SyncConnectionInfo>
+  configureICloudSync: () => Promise<import('./sync').SyncConnectionInfo>
   listRemoteSyncWorkspaces: () => Promise<import('./sync').RemoteSyncWorkspace[]>
   importRemoteSyncWorkspace: (workspaceId: string) => Promise<string>
   deleteRemoteSyncWorkspace: (workspaceId: string) => Promise<boolean>
@@ -247,11 +273,18 @@ export interface ElectronApi {
   loadDataManagementPage: (lifecycle: 'archived' | 'deleted', limit: number, locate?: { type: 'project' | 'board' | 'card' | 'tag'; id: string } | null) => Promise<import('./search').DataManagementPage>
   loadPermanentDeletionImpact: (type: 'project' | 'board' | 'card' | 'habit' | 'tag', id: string) => Promise<import('./search').PermanentDeletionImpact>
   loadFocusStatistics: (projectIds: string[], todayStart: string, weekStart: string, monthStart: string, yearStart: string) => Promise<import('./search').FocusStatisticsSummary>
+  loadGlobalFocusStatistics: () => Promise<import('./search').GlobalFocusStatistics>
   loadTaskStatistics: (projectIds: string[], now: string, todayStart: string, weekStart: string, monthStart: string, yearStart: string) => Promise<import('./search').TaskStatisticsSummary>
   loadHabitStatistics: (projectIds: string[], todayStart: string, weekStart: string, monthStart: string, yearStart: string) => Promise<import('./search').HabitStatisticsSummary>
   loadCardReminderSettings: (cardId: string) => Promise<import('./reminder').CardReminderSpec[]>
+  loadReminderActivity: (limit?: number) => Promise<import('./reminder').ReminderActivityPage>
+  markReminderActivityRead: () => Promise<number>
+  clearReminderActivity: () => Promise<number>
+  getReminderSystemStatus: () => Promise<import('./reminder').ReminderSystemStatus>
+  requestReminderPermission: () => Promise<import('./reminder').ReminderSystemStatus>
+  openReminderSystemSettings: () => Promise<boolean>
   saveCardReminderSettings: (cardId: string, specs: import('./reminder').CardReminderSpec[]) => Promise<import('./reminder').CardReminderSpec[]>
-  loadHabitPage: (start: string, end: string, projectIds?: string[]) => Promise<import('./habit').HabitPage>
+  loadHabitPage: (start: string, end: string, projectIds?: string[], statisticsRange?: import('./habit').HabitStatisticsRange, statisticsEnd?: string) => Promise<import('./habit').HabitPage>
   createHabit: (input: import('./habit').HabitInput) => Promise<import('./habit').Habit>
   updateHabit: (id: string, input: import('./habit').HabitInput) => Promise<import('./habit').Habit>
   archiveHabit: (id: string) => Promise<boolean>
@@ -259,6 +292,7 @@ export interface ElectronApi {
   setHabitCheckin: (habitId: string, date: string, value: number, note?: string) => Promise<import('./habit').HabitCheckin>
   loadOverdueCards: (query: import('./search').OverdueCardQuery, cursor?: import('./search').GlobalCardPageCursor | null, limit?: number) => Promise<import('./search').GlobalCardPage>
   loadImportantCards: (query: import('./search').ImportantCardQuery, cursor?: import('./search').GlobalCardPageCursor | null, limit?: number) => Promise<import('./search').GlobalCardPage>
+  loadNowCards: (query: import('./search').NowCardQuery, limit?: number) => Promise<import('./search').NowCardPage>
   loadScheduleCards: (query: import('./search').ScheduleCardQuery, cursor?: import('./search').GlobalCardPageCursor | null, limit?: number) => Promise<import('./search').GlobalCardPage>
   loadTagCards: (query: import('./search').TagCardQuery, cursor?: import('./search').GlobalCardPageCursor | null, limit?: number) => Promise<import('./search').GlobalCardPage>
   loadTagCardCount: (query: import('./search').TagCardQuery) => Promise<number>
@@ -271,6 +305,14 @@ export interface ElectronApi {
   patchInboxSettings: (patch: Partial<BoardState['inboxSettings']>) => Promise<boolean>
   patchImportantSettings: (patch: Partial<BoardState['importantSettings']>) => Promise<boolean>
   patchAppSetting: (key: 'board_display_settings' | 'theme_settings' | 'shortcuts' | 'focus_settings' | 'schedule_settings' | 'note_task_destination' | 'assignment_destinations', patch: Record<string, unknown>) => Promise<boolean>
+  getProjectPrivacyState: () => Promise<ProjectPrivacyState>
+  setupProjectPrivacy: (password: string) => Promise<ProjectPrivacySetupResult>
+  unlockProjectPrivacy: (password: string) => Promise<ProjectPrivacyState>
+  lockProjectPrivacy: () => Promise<ProjectPrivacyState>
+  recoverProjectPrivacy: (recoveryCode: string, newPassword: string) => Promise<ProjectPrivacySetupResult>
+  rotateProjectPrivacyRecoveryCode: (password: string) => Promise<ProjectPrivacySetupResult>
+  changeProjectPrivacyPassword: (currentPassword: string, newPassword: string) => Promise<ProjectPrivacyState>
+  setProjectPrivate: (projectId: string, isPrivate: boolean) => Promise<ProjectPrivacyState>
   createProject: (project: import('./project').Project) => Promise<boolean>
   patchProject: (projectId: string, patch: import('./project').ProjectMutationPatch) => Promise<boolean>
   createTag: (tag: import('./tag').CardTag) => Promise<boolean>
@@ -313,6 +355,8 @@ export interface ElectronApi {
   expandRecurrenceRule: (cardId: string, at: string) => Promise<import('./card').BoardCard[] | null>
   deleteCards: (cardIds: string[]) => Promise<boolean>
   recordFocusCredit: (record: import('./card').FocusRecord) => Promise<boolean>
+  searchFocusAllocationTargets: (query: string, projectIds: string[], limit?: number, boardId?: string | null, offset?: number) => Promise<import('./card').FocusAllocationTarget[]>
+  assignGlobalFocusRecord: (recordId: string, targetType: 'project' | 'board' | 'card', targetId: string) => Promise<import('./card').FocusRecord>
   saveCardPositions: (positions: Array<{ id: string; boardId: string; parentId: string | null; sort: number }>) => Promise<boolean>
   getDatabaseInfo: () => Promise<DatabaseInfo>
   chooseWorkspaceLocation: () => Promise<string | null>
@@ -321,6 +365,7 @@ export interface ElectronApi {
   renameWorkspace: (id: string, name: string) => Promise<DatabaseInfo>
   deleteWorkspace: (id: string) => Promise<DatabaseSwitchResult>
   importWorkspace: () => Promise<DatabaseSwitchResult | null>
+  exportWorkspaceBackup: () => Promise<boolean>
   revealDatabase: () => Promise<boolean>
   getPurchaseStatus: () => Promise<PurchaseStatus>
   purchasePro: () => Promise<PurchaseStatus>

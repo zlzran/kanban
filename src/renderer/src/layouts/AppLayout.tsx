@@ -1,13 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { SyncOutlined } from '@ant-design/icons'
 import { formatLocalized, localize } from '../contexts/LanguageContext'
-import { CloudSyncIcon, FootprintIcon, ProjectFocusIcon, SearchIcon } from '../components/icons/AppIcons'
+import { CardActionIcon, CloudSyncIcon, FootprintIcon, PrivacyLockIcon, ProjectFocusIcon, ReminderBellIcon, SearchIcon } from '../components/icons/AppIcons'
 import { formatShortcut, shortcutMatches } from '../utils/shortcuts'
 import { ProjectBar, ProjectInfoBar } from '../features/projects/ProjectComponents'
 import { AppSidebar, FocusPanel, type AppView, type VisitHistoryEntry } from './AppSidebar'
-import { formatDuration as _formatDuration } from '../../../shared/utils'
+import { formatDuration as _formatDuration, formatFocusDecimal } from '../../../shared/utils'
 import type { BoardLayoutTuning } from '../features/settings/BoardLayoutTuner'
+import type { ProjectPrivacyState, ReminderActivityPage, SidebarItemId } from '../../../shared/types'
 import { syncService } from '../platform/electronSyncService'
 import { showAppAlert } from '../components/feedback/AppDialogPopover'
 
@@ -38,12 +38,17 @@ export interface AppLayoutProps {
   activeTags: CardTag[]
   tagViewSettings?: ProjectTagViewSettings
   focus: BoardState['focus']
-  focusTargetLabel: string
   inAppFocusBannerEnabled: boolean
-  shortcuts: Pick<BoardState['shortcuts'], 'boards' | 'inboxView' | 'important' | 'plan' | 'tags' | 'settings' | 'projectFocus' | 'syncWorkspace'>
+  globalFocusStatistics: { totalMinutes: number; totalPomodoros: number }
+  focusHeading: string
+  focusTargetTitle: string | null
+  shortcuts: Pick<BoardState['shortcuts'], 'boards' | 'inboxView' | 'important' | 'habits' | 'plan' | 'tags' | 'settings' | 'projectTabs' | 'projectFocus' | 'syncWorkspace' | 'globalFocus'>
   searchShortcut: string
   visitHistoryShortcut: string
   onViewChange: (view: AppView) => void
+  sidebarOrder: SidebarItemId[]
+  sidebarPinned: SidebarItemId[]
+  onSidebarLayoutChange: (order: SidebarItemId[], pinned: SidebarItemId[]) => void
   visitHistory: VisitHistoryEntry[]
   onVisitHistoryEntry: (key: string) => void
   projectFocusEnabled: boolean
@@ -60,11 +65,15 @@ export interface AppLayoutProps {
   onRenameRequest: (projectId: string) => void
   onArchiveProject: (projectId: string) => void
   onDeleteProject: (projectId: string) => void
+  projectPrivacy: ProjectPrivacyState
+  onProjectPrivacyChange: (state: ProjectPrivacyState) => void
   onStartProjectFocus: (projectId: string) => void
+  onStartGlobalFocus: () => void
   onToggleFocusRun: () => void
   onStopFocus: () => void
   onLocateFocusCard?: () => void
   onOpenSearch: () => void
+  onOpenReminderCard: (cardId: string) => void
   onFocusTargetPointerDown: (event: React.PointerEvent<HTMLElement>) => void
   children: React.ReactNode
   overlays?: React.ReactNode
@@ -76,13 +85,23 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
     activeProjects, focusProjects, activeProjectId, requestedProjectRenameId,
     selectedProject, visibleProjectCardCount, projectFocusMinutes, projectPomodoroCount, visibleBoards,
     activeTags, tagViewSettings,
-    focus, focusTargetLabel, inAppFocusBannerEnabled, shortcuts, searchShortcut, visitHistoryShortcut,
-    onViewChange, visitHistory, onVisitHistoryEntry, projectFocusEnabled, projectFocusIds, onProjectFocusChange,
+    focus, inAppFocusBannerEnabled, globalFocusStatistics, focusHeading, focusTargetTitle, shortcuts, searchShortcut, visitHistoryShortcut,
+    onViewChange, sidebarOrder, sidebarPinned, onSidebarLayoutChange, visitHistory, onVisitHistoryEntry, projectFocusEnabled, projectFocusIds, onProjectFocusChange,
     onSelectActiveProject, onAddProject, onRenameProject, onProjectRenameComplete, onReorderProjects,
-    onRenameRequestHandled, onTagViewChange, onViewPinValidationFailure, onRenameRequest, onArchiveProject, onDeleteProject, onStartProjectFocus,
-    onToggleFocusRun, onStopFocus, onLocateFocusCard, onOpenSearch, onFocusTargetPointerDown,
+    onRenameRequestHandled, onTagViewChange, onViewPinValidationFailure, onRenameRequest, onArchiveProject, onDeleteProject, projectPrivacy, onProjectPrivacyChange, onStartProjectFocus, onStartGlobalFocus,
+    onToggleFocusRun, onStopFocus, onLocateFocusCard, onOpenSearch, onOpenReminderCard, onFocusTargetPointerDown,
     children, overlays
   } = props
+  const [privacyDialog, setPrivacyDialog] = useState<{ mode: 'setup' | 'unlock' | 'manage'; anchor: DOMRect; pendingProject?: { id: string; isPrivate: boolean } } | null>(null)
+
+  const requestProjectPrivacy = (projectId: string, isPrivate: boolean, anchor: DOMRect): void => {
+    if (!projectPrivacy.configured) { setPrivacyDialog({ mode: 'setup', anchor, pendingProject: { id: projectId, isPrivate } }); return }
+    if (!projectPrivacy.unlocked) { setPrivacyDialog({ mode: 'unlock', anchor, pendingProject: { id: projectId, isPrivate } }); return }
+    void window.api.setProjectPrivate(projectId, isPrivate).then(onProjectPrivacyChange).catch(() => showAppAlert({
+      title: localize('无法更新隐私项目', 'Could not update private project'),
+      message: localize('请重新解锁隐私空间后再试。', 'Unlock private space and try again.')
+    }))
+  }
 
   return (
     <div
@@ -101,7 +120,8 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
         } : {})
       } as React.CSSProperties}
     >
-      <AppSidebar view={view} shortcuts={shortcuts} onViewChange={onViewChange} />
+      <AppSidebar view={view} shortcuts={shortcuts} sidebarOrder={sidebarOrder} sidebarPinned={sidebarPinned}
+        onViewChange={onViewChange} onSidebarLayoutChange={onSidebarLayoutChange} />
       <main className={`workspace page-workspace ${view}-workspace`} onPointerDownCapture={onFocusTargetPointerDown}>
         <div className={`page-frame ${view}-page-frame`}>
           {view === 'boards' && (
@@ -109,6 +129,7 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
               <ProjectBar
                 projects={activeProjects}
                 activeProjectId={activeProjectId}
+                projectTabsShortcut={shortcuts.projectTabs}
                 requestedRenameId={requestedProjectRenameId}
                 onRenameRequestHandled={onRenameRequestHandled}
                 onSelect={onSelectActiveProject}
@@ -132,6 +153,8 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
                 onRenameRequest={onRenameRequest}
                 onArchive={onArchiveProject}
                 onDelete={onDeleteProject}
+                privateProjectIds={new Set(projectPrivacy.privateProjectIds)}
+                onTogglePrivate={requestProjectPrivacy}
                 onStartFocus={onStartProjectFocus}
               />
             </>
@@ -141,13 +164,14 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
             <div className="page-focus-region">
               <FocusPanel
                 running={focus.running}
-                title={focusTargetLabel}
+                heading={focusHeading}
+                title={focusTargetTitle}
                 endsAt={focus.endsAt}
                 pausedRemainingMs={focus.remainingMs}
                 formatDuration={_formatDuration}
                 onToggleRun={onToggleFocusRun}
                 onStop={onStopFocus}
-                onLocate={focus?.targetType !== 'board' && focus?.targetType !== 'project' ? onLocateFocusCard : undefined}
+                onLocate={(focus?.targetType || 'card') === 'card' ? onLocateFocusCard : undefined}
               />
             </div>
           )}
@@ -156,7 +180,10 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
       <BottomBar entries={visitHistory} onOpenEntry={onVisitHistoryEntry} projects={focusProjects}
         projectFocusEnabled={projectFocusEnabled} projectFocusIds={projectFocusIds} onProjectFocusChange={onProjectFocusChange}
         visitHistoryShortcut={visitHistoryShortcut} projectFocusShortcut={shortcuts.projectFocus}
-        syncWorkspaceShortcut={shortcuts.syncWorkspace} />
+        syncWorkspaceShortcut={shortcuts.syncWorkspace} globalFocusShortcut={shortcuts.globalFocus} projectPrivacy={projectPrivacy} focus={focus}
+        globalFocusStatistics={globalFocusStatistics} onStartGlobalFocus={onStartGlobalFocus} onToggleFocusRun={onToggleFocusRun}
+        onOpenReminderCard={onOpenReminderCard}
+        onOpenPrivacy={(anchor) => setPrivacyDialog({ mode: projectPrivacy.configured ? projectPrivacy.unlocked ? 'manage' : 'unlock' : 'setup', anchor })} />
       <button
         type="button"
         className="global-search-trigger"
@@ -168,12 +195,21 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
         <SearchIcon />
       </button>
       {overlays}
+      {privacyDialog && <PrivacyPopover mode={privacyDialog.mode} anchor={privacyDialog.anchor}
+        onStateChange={async (next, recoveryCode) => {
+          onProjectPrivacyChange(next)
+          if (privacyDialog.pendingProject) {
+            const updated = await window.api.setProjectPrivate(privacyDialog.pendingProject.id, privacyDialog.pendingProject.isPrivate)
+            onProjectPrivacyChange(updated)
+          }
+          if (!recoveryCode) setPrivacyDialog(null)
+        }} onClose={() => setPrivacyDialog(null)} />}
     </div>
   )
 }
 
 function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projectFocusIds, onProjectFocusChange,
-  visitHistoryShortcut, projectFocusShortcut, syncWorkspaceShortcut }: {
+  visitHistoryShortcut, projectFocusShortcut, syncWorkspaceShortcut, globalFocusShortcut, projectPrivacy, focus, globalFocusStatistics, onStartGlobalFocus, onToggleFocusRun, onOpenReminderCard, onOpenPrivacy }: {
   entries: VisitHistoryEntry[]
   onOpenEntry: (key: string) => void
   projects: Project[]
@@ -183,17 +219,38 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
   visitHistoryShortcut: string
   projectFocusShortcut: string
   syncWorkspaceShortcut: string
+  globalFocusShortcut: string
+  projectPrivacy: ProjectPrivacyState
+  focus: BoardState['focus']
+  globalFocusStatistics: { totalMinutes: number; totalPomodoros: number }
+  onStartGlobalFocus: () => void
+  onToggleFocusRun: () => void
+  onOpenReminderCard: (cardId: string) => void
+  onOpenPrivacy: (anchor: DOMRect) => void
 }): React.JSX.Element {
   const twoColumnProjects = navigator.platform.toLowerCase().includes('mac') && projects.length > 8
   const [open, setOpen] = useState(false)
   const [focusOpen, setFocusOpen] = useState(false)
+  const [reminderOpen, setReminderOpen] = useState(false)
+  const [reminderActivity, setReminderActivity] = useState<ReminderActivityPage>({ items: [], unreadCount: 0 })
+  const [clock, setClock] = useState(Date.now())
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'success' | 'failed'>('idle')
+
+  useLayoutEffect(() => {
+    if (focus?.targetType !== 'global' || !focus.running) return
+    setClock(Date.now())
+    const timer = window.setInterval(() => setClock(Date.now()), 1_000)
+    return () => window.clearInterval(timer)
+  }, [focus?.endsAt, focus?.running, focus?.targetType])
   const buttonRef = useRef<HTMLButtonElement | null>(null)
   const focusButtonRef = useRef<HTMLButtonElement | null>(null)
+  const reminderButtonRef = useRef<HTMLButtonElement | null>(null)
   const popoverRef = useRef<HTMLElement | null>(null)
   const focusPopoverRef = useRef<HTMLElement | null>(null)
+  const reminderPopoverRef = useRef<HTMLElement | null>(null)
   const [position, setPosition] = useState({ left: 78, bottom: 38 })
   const [focusPosition, setFocusPosition] = useState({ left: 112, bottom: 38 })
+  const [reminderPosition, setReminderPosition] = useState({ left: 146, bottom: 38 })
 
   useLayoutEffect(() => {
     if (!open || !buttonRef.current) return
@@ -205,6 +262,21 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
     const rect = focusButtonRef.current.getBoundingClientRect()
     setFocusPosition({ left: rect.left, bottom: Math.max(8, window.innerHeight - rect.top + 7) })
   }, [focusOpen])
+  useLayoutEffect(() => {
+    if (!reminderOpen || !reminderButtonRef.current) return
+    const rect = reminderButtonRef.current.getBoundingClientRect()
+    setReminderPosition({ left: rect.left, bottom: Math.max(8, window.innerHeight - rect.top + 7) })
+  }, [reminderOpen])
+
+  const refreshReminderActivity = (): void => {
+    void window.api.loadReminderActivity(50).then(setReminderActivity)
+      .catch((error) => console.error('加载提醒记录失败', error))
+  }
+
+  useEffect(() => {
+    refreshReminderActivity()
+    return window.api.onReminderActivityChanged(refreshReminderActivity)
+  }, [])
 
   useEffect(() => {
     let eventReceived = false
@@ -224,9 +296,10 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
       const path = event.composedPath()
       if (!path.includes(buttonRef.current as EventTarget) && !path.includes(popoverRef.current as EventTarget)) setOpen(false)
       if (!path.includes(focusButtonRef.current as EventTarget) && !path.includes(focusPopoverRef.current as EventTarget)) setFocusOpen(false)
+      if (!path.includes(reminderButtonRef.current as EventTarget) && !path.includes(reminderPopoverRef.current as EventTarget)) setReminderOpen(false)
     }
     const closeOnEscape = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') { setOpen(false); setFocusOpen(false) }
+      if (event.key === 'Escape') { setOpen(false); setFocusOpen(false); setReminderOpen(false) }
     }
     window.addEventListener('pointerdown', closeOutside, true)
     window.addEventListener('keydown', closeOnEscape, true)
@@ -265,24 +338,30 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
 
   useEffect(() => {
     const handleBottomBarShortcut = (event: KeyboardEvent): void => {
-      const target = event.target
-      const isEditing = target instanceof HTMLElement
-        && (target.isContentEditable || target.closest('input, textarea, select, [contenteditable="true"]') !== null)
-      if (isEditing) return
       if (shortcutMatches(event, projectFocusShortcut)) {
         event.preventDefault()
         setFocusOpen((current) => !current)
         setOpen(false)
+        setReminderOpen(false)
         return
       }
+      const target = event.target
+      const isEditing = target instanceof HTMLElement
+        && (target.isContentEditable || target.closest('input, textarea, select, [contenteditable="true"]') !== null)
+      if (isEditing) return
       if (shortcutMatches(event, syncWorkspaceShortcut)) {
         event.preventDefault()
         void syncCurrentWorkspace()
+        return
+      }
+      if (shortcutMatches(event, globalFocusShortcut)) {
+        event.preventDefault()
+        onStartGlobalFocus()
       }
     }
-    window.addEventListener('keydown', handleBottomBarShortcut)
-    return () => window.removeEventListener('keydown', handleBottomBarShortcut)
-  }, [projectFocusShortcut, syncState, syncWorkspaceShortcut])
+    window.addEventListener('keydown', handleBottomBarShortcut, true)
+    return () => window.removeEventListener('keydown', handleBottomBarShortcut, true)
+  }, [globalFocusShortcut, onStartGlobalFocus, projectFocusShortcut, syncState, syncWorkspaceShortcut])
 
   useEffect(() => {
     const syncAfterNetworkRecovery = (): void => {
@@ -292,7 +371,12 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
         const [connection, settings] = await Promise.all([syncService.connection(), syncService.workspaceSettings()])
         if (!connection.configured || !settings.some((setting) => setting.workspaceId === info.workspaceId && setting.enabled)) return
         setSyncState('syncing')
-        try { await syncService.runNow() } catch { setSyncState('failed') }
+        try {
+          if (!await syncService.runNow()) throw new Error('Sync runtime is unavailable')
+          setSyncState('success')
+        } catch {
+          setSyncState('failed')
+        }
       })().catch(() => setSyncState('failed'))
     }
     window.addEventListener('online', syncAfterNetworkRecovery)
@@ -302,9 +386,15 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
     : syncState === 'success' ? localize('当前空间同步成功', 'Current workspace synced')
       : syncState === 'failed' ? localize('同步失败，点击重试', 'Sync failed; click to retry')
         : localize('立即同步当前空间', 'Sync current workspace now')
-
+  const globalFocusActionTitle = focus?.targetType === 'global'
+    ? focus.running ? localize('暂停全局推进', 'Pause global focus') : localize('继续全局推进', 'Continue global focus')
+    : localize('开始全局推进', 'Start global focus')
+  const globalFocusTitle = `${globalFocusActionTitle} · ${formatShortcut(globalFocusShortcut)}\n${formatLocalized('总时长 {minutes} 分钟 · 番茄数 {pomodoros}', 'Total {minutes} min · {pomodoros} pomodoros', {
+    minutes: formatFocusDecimal(globalFocusStatistics.totalMinutes),
+    pomodoros: formatFocusDecimal(globalFocusStatistics.totalPomodoros)
+  })}`
   useEffect(() => {
-    const close = (): void => { setOpen(false); setFocusOpen(false) }
+    const close = (): void => { setOpen(false); setFocusOpen(false); setReminderOpen(false) }
     window.addEventListener('cardex:dismiss-bottom-popovers', close)
     return () => window.removeEventListener('cardex:dismiss-bottom-popovers', close)
   }, [])
@@ -318,19 +408,20 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
       event.preventDefault()
       setOpen((current) => !current)
       setFocusOpen(false)
+      setReminderOpen(false)
     }
     window.addEventListener('keydown', toggleHistory)
     return () => window.removeEventListener('keydown', toggleHistory)
   }, [visitHistoryShortcut])
 
   useEffect(() => {
-    document.documentElement.classList.toggle('bottom-popover-open', open || focusOpen)
+    document.documentElement.classList.toggle('bottom-popover-open', open || focusOpen || reminderOpen)
     return () => document.documentElement.classList.remove('bottom-popover-open')
-  }, [focusOpen, open])
+  }, [focusOpen, open, reminderOpen])
 
   return <div className="app-bottom-bar">
     <button ref={buttonRef} type="button" className={open ? 'bottom-bar-history-button active' : 'bottom-bar-history-button'}
-      onClick={() => { setOpen((current) => !current); setFocusOpen(false) }}
+      onClick={() => { setOpen((current) => !current); setFocusOpen(false); setReminderOpen(false) }}
       title={formatLocalized('足迹 · {shortcut}', 'Visit history · {shortcut}', { shortcut: formatShortcut(visitHistoryShortcut) })}
       aria-label={formatLocalized('足迹 · {shortcut}', 'Visit history · {shortcut}', { shortcut: formatShortcut(visitHistoryShortcut) })}
       aria-expanded={open}>
@@ -338,17 +429,48 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
     </button>
     <button ref={focusButtonRef} type="button"
       className={projectFocusEnabled || focusOpen ? 'bottom-bar-project-focus-button active' : 'bottom-bar-project-focus-button'}
-      onClick={() => { setFocusOpen((current) => !current); setOpen(false) }}
+      onClick={() => { setFocusOpen((current) => !current); setOpen(false); setReminderOpen(false) }}
       title={formatLocalized('聚焦 · {shortcut}', 'Focus · {shortcut}', { shortcut: formatShortcut(projectFocusShortcut) })}
       aria-label={formatLocalized('聚焦 · {shortcut}', 'Focus · {shortcut}', { shortcut: formatShortcut(projectFocusShortcut) })} aria-expanded={focusOpen}>
       <ProjectFocusIcon />
       {projectFocusEnabled && <span>{projectFocusIds.size}</span>}
     </button>
+    <button ref={reminderButtonRef} type="button"
+      className={reminderOpen ? 'bottom-bar-reminder-button active' : 'bottom-bar-reminder-button'}
+      onClick={() => {
+        const next = !reminderOpen
+        setReminderOpen(next); setOpen(false); setFocusOpen(false)
+        if (next) {
+          void window.api.markReminderActivityRead().then(() => {
+            return window.api.loadReminderActivity(50)
+          }).then(setReminderActivity).catch(() => {
+            setReminderActivity((current) => ({ ...current, unreadCount: 0,
+              items: current.items.map((item) => ({ ...item, read: true })) }))
+          })
+        }
+      }} title={localize('提醒中心', 'Reminder center')} aria-label={localize('提醒中心', 'Reminder center')}
+      aria-expanded={reminderOpen}>
+      <ReminderBellIcon />
+      {reminderActivity.unreadCount > 0 && <span className="bottom-bar-reminder-count">
+        {reminderActivity.unreadCount > 99 ? '99+' : reminderActivity.unreadCount}
+      </span>}
+    </button>
     <button type="button" className={`bottom-bar-sync-button ${syncState}`} disabled={syncState === 'syncing'}
       onClick={() => void syncCurrentWorkspace()}
       title={`${syncTitle} · ${formatShortcut(syncWorkspaceShortcut)}`}
       aria-label={`${syncTitle} · ${formatShortcut(syncWorkspaceShortcut)}`} aria-live="polite">
-      {syncState === 'syncing' ? <SyncOutlined className="bottom-bar-sync-repeat-icon" /> : <CloudSyncIcon state={syncState} />}
+      <CloudSyncIcon state={syncState} />
+    </button>
+    <button type="button" className={`bottom-bar-global-focus-button${focus?.targetType === 'global' ? ' active' : ''}`}
+      onClick={focus?.targetType === 'global' ? onToggleFocusRun : onStartGlobalFocus}
+      title={globalFocusTitle} aria-label={globalFocusTitle}>
+      <CardActionIcon name="focus" />
+      {focus?.targetType === 'global' && <span className="bottom-bar-global-focus-time">{_formatDuration(focus.running ? Math.max(0, focus.endsAt - clock) : focus.remainingMs)}</span>}
+    </button>
+    <button type="button" className={`bottom-bar-privacy-button${projectPrivacy.unlocked ? ' active' : ''}`}
+      onClick={(event) => onOpenPrivacy(event.currentTarget.getBoundingClientRect())} title={projectPrivacy.unlocked ? localize('管理隐私空间', 'Manage private space') : localize('解锁隐私空间', 'Unlock private space')}
+      aria-label={projectPrivacy.unlocked ? localize('管理隐私空间', 'Manage private space') : localize('解锁隐私空间', 'Unlock private space')}>
+      <PrivacyLockIcon unlocked={projectPrivacy.unlocked} />
     </button>
     {open && createPortal(<section ref={popoverRef} className="visit-history-popover app-floating-menu app-floating-menu-portal"
       style={position} role="menu" aria-label={localize('最近访问', 'Recently visited')}>
@@ -360,12 +482,35 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
           setOpen(false)
         }}><span>{entry.label}</span></button>)}
     </section>, document.body)}
+    {reminderOpen && createPortal(<section ref={reminderPopoverRef} className="reminder-center-popover app-floating-menu app-floating-menu-portal"
+      style={reminderPosition} aria-label={localize('提醒中心', 'Reminder center')}>
+      <header><strong>{localize('提醒中心', 'Reminder center')}</strong>
+        {reminderActivity.items.length > 0 && <button type="button" onClick={() => {
+          void window.api.clearReminderActivity().then(() => setReminderActivity({ items: [], unreadCount: 0 }))
+        }}>{localize('清空', 'Clear')}</button>}
+      </header>
+      {reminderActivity.items.length === 0
+        ? <span className="reminder-center-empty">{localize('暂无提醒记录', 'No reminder activity')}</span>
+        : <div className="reminder-center-list">{reminderActivity.items.map((item) => {
+          const status = item.kind === 'missed' ? localize('已错过', 'Missed')
+            : item.kind === 'snoozed' ? localize('稍后提醒', 'Snoozed') : localize('已投递', 'Delivered')
+          const anchor = item.anchor === 'start' ? localize('开始', 'Start') : localize('截止', 'Due')
+          const displayedAt = item.kind === 'snoozed' ? item.occurredAt : item.scheduledAt
+          return <button type="button" key={item.id} onClick={() => { onOpenReminderCard(item.cardId); setReminderOpen(false) }}>
+            <span className={`reminder-center-status ${item.kind}`}>{status}</span>
+            <strong>{item.title || localize('未命名卡片', 'Untitled card')}</strong>
+            <small>{anchor} · {new Date(displayedAt).toLocaleString()}</small>
+          </button>
+        })}</div>}
+    </section>, document.body)}
     {focusOpen && createPortal(<section ref={focusPopoverRef} className={`project-focus-popover app-floating-menu app-floating-menu-portal${twoColumnProjects ? ' two-columns' : ''}`}
       style={focusPosition} role="menu" aria-label={localize('聚焦', 'Focus')}>
-      <header><strong>{localize('聚焦', 'Focus')}</strong></header>
-      <button type="button" className="project-focus-all" onClick={() => onProjectFocusChange(false, new Set())}>
-        {localize('取消聚焦', 'Clear focus')}
-      </button>
+      <header>
+        <strong>{localize('聚焦', 'Focus')}</strong>
+        <button type="button" className="project-focus-all" onClick={() => onProjectFocusChange(false, new Set())}>
+          {localize('取消聚焦', 'Clear focus')}
+        </button>
+      </header>
       <div className={`project-focus-options${twoColumnProjects ? ' two-columns' : ''}`}>{projects.map((project) => <label key={project.id}>
         <input type="checkbox" checked={projectFocusIds.has(project.id)} onChange={() => {
           const next = new Set(projectFocusIds)
@@ -378,6 +523,182 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
       </label>)}</div>
     </section>, document.body)}
   </div>
+}
+
+function PrivacyPopover({ mode: initialMode, anchor, onStateChange, onClose }: {
+  mode: 'setup' | 'unlock' | 'manage'
+  anchor: DOMRect
+  onStateChange: (state: ProjectPrivacyState, recoveryCode?: string) => Promise<void>
+  onClose: () => void
+}): React.JSX.Element {
+  const popoverRef = useRef<HTMLElement | null>(null)
+  const [position, setPosition] = useState({ left: Math.max(8, anchor.left), top: Math.max(8, anchor.bottom + 7) })
+  const [mode, setMode] = useState<'setup' | 'unlock' | 'manage' | 'recover' | 'rotate-recovery' | 'change-password'>(initialMode)
+  const [password, setPassword] = useState('')
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [confirmation, setConfirmation] = useState('')
+  const [recoveryInput, setRecoveryInput] = useState('')
+  const [shownRecoveryCode, setShownRecoveryCode] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const recoveryConfirmationRequired = shownRecoveryCode !== null
+  const passwordModal = recoveryConfirmationRequired || mode !== 'manage'
+
+  useLayoutEffect(() => {
+    const popover = popoverRef.current
+    if (!popover) return
+    const rect = popover.getBoundingClientRect()
+    const left = Math.min(window.innerWidth - rect.width - 8, Math.max(8, anchor.right - rect.width))
+    const below = anchor.bottom + 7
+    const top = below + rect.height <= window.innerHeight - 8
+      ? below
+      : Math.max(8, anchor.top - rect.height - 7)
+    setPosition({ left, top })
+  }, [anchor, mode, shownRecoveryCode])
+
+  useEffect(() => {
+    if (passwordModal) return
+    const closeOutside = (event: PointerEvent): void => {
+      if (!popoverRef.current?.contains(event.target as Node) && !shownRecoveryCode) onClose()
+    }
+    const closeOnEscape = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && !shownRecoveryCode) onClose()
+    }
+    document.addEventListener('pointerdown', closeOutside, true)
+    window.addEventListener('keydown', closeOnEscape, true)
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside, true)
+      window.removeEventListener('keydown', closeOnEscape, true)
+    }
+  }, [onClose, passwordModal, shownRecoveryCode])
+
+  useEffect(() => {
+    if (!recoveryConfirmationRequired) return
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    popoverRef.current?.focus()
+    return () => previouslyFocused?.focus()
+  }, [recoveryConfirmationRequired])
+
+  const run = async (): Promise<void> => {
+    setError('')
+    if ((mode === 'setup' || mode === 'recover' || mode === 'change-password') && password !== confirmation) {
+      setError(localize('两次输入的密码不一致', 'The passwords do not match'))
+      return
+    }
+    if ((mode === 'setup' || mode === 'recover' || mode === 'change-password') && password.length < 8) {
+      setError(localize('密码至少需要 8 个字符', 'Password must contain at least 8 characters'))
+      return
+    }
+    setBusy(true)
+    try {
+      if (mode === 'setup') {
+        const result = await window.api.setupProjectPrivacy(password)
+        setShownRecoveryCode(result.recoveryCode)
+        await onStateChange(result, result.recoveryCode)
+      } else if (mode === 'unlock') {
+        await onStateChange(await window.api.unlockProjectPrivacy(password))
+      } else if (mode === 'recover') {
+        const result = await window.api.recoverProjectPrivacy(recoveryInput, password)
+        setShownRecoveryCode(result.recoveryCode)
+        await onStateChange(result, result.recoveryCode)
+      } else if (mode === 'rotate-recovery') {
+        const result = await window.api.rotateProjectPrivacyRecoveryCode(password)
+        setShownRecoveryCode(result.recoveryCode)
+        await onStateChange(result, result.recoveryCode)
+      } else if (mode === 'change-password') {
+        await onStateChange(await window.api.changeProjectPrivacyPassword(currentPassword, password))
+      }
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : String(caught || '')
+      const invalidPassword = message.includes('INVALID_PASSWORD')
+      const invalidRecoveryCode = message.includes('INVALID_RECOVERY_CODE')
+      const unavailable = message.includes('is not a function') || message.includes('No handler registered') || message.includes('not registered')
+      setError(unavailable ? localize('隐私服务尚未更新，请完全退出并重新打开应用后再试', 'The privacy service has not been updated. Quit and reopen the app, then try again.')
+        : invalidPassword ? localize('当前密码不正确', 'The current password is incorrect')
+          : invalidRecoveryCode ? localize('恢复码无效或已使用', 'Recovery code is invalid or has already been used')
+            : localize('隐私操作未能完成，请重试', 'The privacy operation could not be completed. Try again.'))
+    } finally { setBusy(false) }
+  }
+
+  const saveRecoveryCode = (): void => {
+    if (!shownRecoveryCode) return
+    const url = URL.createObjectURL(new Blob([shownRecoveryCode], { type: 'text/plain;charset=utf-8' }))
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = 'vistask-private-space-recovery-code.txt'
+    anchor.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 0)
+  }
+
+  const panel = <section ref={popoverRef}
+      className={passwordModal ? 'board-settings-modal privacy-dialog' : 'privacy-dialog app-floating-menu app-floating-menu-portal'}
+      style={passwordModal ? undefined : position} role="dialog" aria-modal={passwordModal}
+      tabIndex={recoveryConfirmationRequired ? -1 : undefined}
+      aria-labelledby={mode === 'manage' ? undefined : 'privacy-dialog-title'} aria-label={mode === 'manage' ? localize('隐私空间', 'Private space') : undefined}
+      onPointerDown={(event) => event.stopPropagation()}>
+      {mode !== 'manage' && <header><h2 id="privacy-dialog-title">{shownRecoveryCode ? localize('保存恢复码', 'Save recovery code')
+        : mode === 'setup' ? localize('设置隐私空间', 'Set up private space')
+          : mode === 'unlock' ? localize('解锁隐私空间', 'Unlock private space')
+            : mode === 'recover' ? localize('使用恢复码重置密码', 'Reset password with recovery code')
+              : mode === 'rotate-recovery' ? localize('生成恢复码', 'Generate recovery code')
+                : mode === 'change-password' ? localize('更改隐私密码', 'Change privacy password')
+              : localize('隐私空间', 'Private space')}</h2>
+        {!shownRecoveryCode && <button type="button" className="icon-button privacy-dialog-close" onClick={onClose} aria-label={localize('关闭', 'Close')}>×</button>}
+      </header>}
+      <div className="modal-body privacy-dialog-body">{shownRecoveryCode ? <>
+        <p>{mode === 'setup'
+          ? localize('恢复码仅可使用一次，请保存下方恢复码。', 'Recovery codes are single-use. Save the code below.')
+          : localize('恢复码仅可使用一次。原恢复码已失效，请保存下方新恢复码。', 'Recovery codes are single-use. The previous code is now invalid; save the new code below.')}</p>
+        <div className="privacy-risk-notice" role="alert">
+          <strong>{localize('请妥善保存', 'Store it safely')}</strong>
+          <span>{localize('关闭后无法再次查看；密码和恢复码同时丢失将无法解锁隐私项目。', 'It cannot be viewed again after closing. Losing both the password and recovery code prevents unlocking private projects.')}</span>
+        </div>
+        <code className="privacy-recovery-code">{shownRecoveryCode}</code>
+        <div className="privacy-dialog-actions">
+          <button type="button" className="secondary-button" onClick={() => void navigator.clipboard.writeText(shownRecoveryCode)}>{localize('复制', 'Copy')}</button>
+          <button type="button" className="secondary-button" onClick={saveRecoveryCode}>{localize('保存为文本', 'Save as text')}</button>
+          <button type="button" className="primary-button" onClick={onClose}>{localize('我已保存', 'I saved it')}</button>
+        </div>
+      </> : mode === 'manage' ? <>
+        <div className="privacy-management-menu" role="menu">
+          <button type="button" role="menuitem" className="board-menu-action" onClick={async () => { await onStateChange(await window.api.lockProjectPrivacy()); onClose() }}>{localize('锁定', 'Lock')}</button>
+          <button type="button" role="menuitem" className="board-menu-action" onClick={() => { setMode('rotate-recovery'); setPassword(''); setError('') }}>{localize('生成恢复码', 'Generate recovery code')}</button>
+          <button type="button" role="menuitem" className="board-menu-action" onClick={() => { setMode('change-password'); setPassword(''); setCurrentPassword(''); setConfirmation(''); setError('') }}>{localize('更改密码', 'Change password')}</button>
+          <button type="button" role="menuitem" className="board-menu-action" onClick={() => void showAppAlert({
+            title: localize('自动锁定设置', 'Automatic lock settings'),
+            message: localize('入口已添加，自动锁定的触发条件和时间规则将在后续确定。', 'The entry is ready. Automatic-lock triggers and timing rules will be decided later.')
+          })}>{localize('自动锁定设置', 'Automatic lock settings')}</button>
+        </div>
+      </> : <>
+        {mode === 'setup' && <>
+          <p>{localize('此功能只在应用内隐藏项目，不会加密 SQLite 文件。密码和恢复码原文都不会保存。', 'This hides projects inside the app only; it does not encrypt the SQLite file. Plaintext passwords and recovery codes are never stored.')}</p>
+          <div className="privacy-risk-notice" role="alert">
+            <strong>{localize('忘记密码可能导致无法解锁', 'A forgotten password may prevent unlocking')}</strong>
+            <span>{localize('忘记密码后只能使用恢复码重置。如果恢复码也丢失，应用无法验证身份，也无法在应用内恢复访问。请在继续前确认你能安全保存恢复码。', 'A forgotten password can only be reset with the recovery code. If that code is also lost, the app cannot verify identity or restore access inside the app. Continue only if you can store the recovery code safely.')}</span>
+          </div>
+        </>}
+        {mode === 'rotate-recovery' && <p>{localize('生成新恢复码前需要验证当前密码。生成成功后，旧恢复码立即失效。', 'Verify the current password before generating a new recovery code. The old code is invalidated immediately after generation succeeds.')}</p>}
+        {mode === 'recover' && <input type="text" value={recoveryInput} autoFocus placeholder={localize('恢复码', 'Recovery code')} onChange={(event) => setRecoveryInput(event.target.value)} />}
+        {mode === 'change-password' && <input type="password" value={currentPassword} autoFocus placeholder={localize('当前密码', 'Current password')} onChange={(event) => setCurrentPassword(event.target.value)} />}
+        <input type="password" value={password} autoFocus={mode !== 'recover' && mode !== 'change-password'} placeholder={mode === 'unlock' || mode === 'rotate-recovery' ? localize('当前密码', 'Current password') : localize('新密码（至少 8 个字符）', 'New password (at least 8 characters)')} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && (mode === 'unlock' || mode === 'rotate-recovery')) void run() }} />
+        {(mode === 'setup' || mode === 'recover' || mode === 'change-password') && <input type="password" value={confirmation} placeholder={localize('再次输入新密码', 'Enter new password again')} onChange={(event) => setConfirmation(event.target.value)} />}
+        {error && <p className="privacy-dialog-error" role="alert">{error}</p>}
+        <div className="privacy-dialog-actions">
+          {mode === 'unlock' && <button type="button" className="secondary-button" onClick={() => { setMode('recover'); setPassword(''); setError('') }}>{localize('忘记密码', 'Forgot password')}</button>}
+          {mode === 'recover' && <button type="button" className="secondary-button" onClick={() => { setMode('unlock'); setError('') }}>{localize('返回', 'Back')}</button>}
+          <button type="button" className="primary-button" disabled={busy} onClick={() => void run()}>{busy ? localize('正在验证…', 'Verifying…') : mode === 'unlock' ? localize('解锁', 'Unlock') : localize('确认', 'Confirm')}</button>
+        </div>
+      </>}</div>
+    </section>
+  return createPortal(passwordModal
+    ? <div className="modal-backdrop privacy-password-backdrop" onPointerDown={(event) => {
+      if (event.target === event.currentTarget && !recoveryConfirmationRequired) onClose()
+    }} onKeyDown={(event) => {
+      if (!recoveryConfirmationRequired) return
+      if (event.key === 'Escape') event.preventDefault()
+      event.stopPropagation()
+    }}>{panel}</div>
+    : panel, document.body)
 }
 
 export default AppLayout

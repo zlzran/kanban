@@ -341,6 +341,16 @@ func (repository *Repository) ApplyStagedCoreSync(limit int) (SyncApplyResult, e
 	}
 	defer tx.Rollback()
 	for _, item := range items {
+		// Older clients emitted the synthetic global-focus target as a card patch.
+		// It is not a persisted card and therefore must not remain in the dependency
+		// retry queue forever.
+		if item.entityType == "card" && item.entityID == "__global_focus__" {
+			if _, err = tx.Exec(`UPDATE sync_inbox SET applied_at=?,apply_error=? WHERE change_id=?`, time.Now().UTC().Format(time.RFC3339Nano), "ignored_legacy_global_focus_patch", item.changeID); err != nil {
+				return result, err
+			}
+			result.Applied++
+			continue
+		}
 		change, conflict, applyErr := applyCoreRemoteChange(tx, item.changeID, item.revision, item.entityType, item.entityID, item.operation, item.payloadJSON, item.deviceID, item.changedAt)
 		if applyErr != nil {
 			if errors.Is(applyErr, errSyncDependency) {

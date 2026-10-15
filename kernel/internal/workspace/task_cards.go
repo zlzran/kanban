@@ -805,6 +805,16 @@ func (repository *Repository) CreateTaskCards(commandID string, cards []Card) (C
 		return CardBatchMutationResult{}, err
 	}
 	defer tx.Rollback()
+	seenBoards := map[string]bool{}
+	for _, card := range cards {
+		if seenBoards[card.BoardID] {
+			continue
+		}
+		seenBoards[card.BoardID] = true
+		if err := ensureSpecialInboxKanban(tx, card.BoardID); err != nil {
+			return CardBatchMutationResult{}, err
+		}
+	}
 	var stored string
 	if err = tx.QueryRow(`SELECT response_json FROM kernel_commands WHERE command_id=?`, commandID).Scan(&stored); err == nil {
 		var result CardBatchMutationResult
@@ -893,6 +903,35 @@ func (repository *Repository) CreateTaskCards(commandID string, cards []Card) (C
 		return CardBatchMutationResult{}, err
 	}
 	return result, nil
+}
+
+func ensureSpecialInboxKanban(tx *sql.Tx, boardID string) error {
+	projectID := ""
+	if boardID == "__cardex_inbox__" {
+		// The system inbox deliberately has no project owner.
+	} else if strings.HasPrefix(boardID, projectInboxPrefix) {
+		projectID = strings.TrimPrefix(boardID, projectInboxPrefix)
+		if projectID == "" {
+			return ErrInvalidTaskCard
+		}
+		var exists int
+		if err := tx.QueryRow(`SELECT 1 FROM projects WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL`, projectID).Scan(&exists); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrInvalidTaskCard
+			}
+			return err
+		}
+	} else {
+		return nil
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := tx.Exec(`INSERT OR IGNORE INTO boards
+		(id,project_id,status,status_changed_at,title,title_auto_generated,color,sort,height,execution_mode,
+		focus_minutes,pomodoro_count,filter_pending,filter_staged,filter_in_progress,filter_done,
+		filter_abandoned,filter_deleted,record_version,sync_revision,created_at,updated_at,deleted_at)
+		VALUES (?,?,'active',NULL,'__CARDEX_INBOX__',1,'#aeb1b9',-1,NULL,'parallel',0,0,1,0,1,0,0,0,1,0,?,?,NULL)`,
+		boardID, projectID, now, now)
+	return err
 }
 
 func isOrdinaryTask(card Card) bool {

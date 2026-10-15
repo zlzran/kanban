@@ -21,6 +21,8 @@ type InboxRow = {
 
 class RemoteDependencyError extends Error {}
 
+const LEGACY_GLOBAL_FOCUS_CARD_ID = '__global_focus__'
+
 const ENTITY = {
   project: { table: 'projects', key: 'id' },
   board: { table: 'boards', key: 'id' },
@@ -697,6 +699,15 @@ export function applyStagedRemoteChanges(target: DatabaseSync, limit: number): {
   try {
     for (const row of rows) {
       try {
+        // Older clients emitted the synthetic global-focus target as a card patch.
+        // It can never resolve to a real card, so retaining it as a dependency
+        // retry would keep the workspace in a permanent "syncing" state.
+        if (row.entity_type === 'card' && row.entity_id === LEGACY_GLOBAL_FOCUS_CARD_ID) {
+          target.prepare('UPDATE sync_inbox SET applied_at=?, apply_error=? WHERE change_id=?')
+            .run(new Date().toISOString(), 'ignored_legacy_global_focus_patch', row.change_id)
+          applied += 1
+          continue
+        }
         const payload = objectFromJson(row.payload_json)
         const context = entityChangeContext(target, row, payload)
         const result = applyOne(target, row)

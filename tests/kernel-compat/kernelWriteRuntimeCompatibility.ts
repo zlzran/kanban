@@ -296,7 +296,7 @@ async function main(): Promise<void> {
     const completionCountBefore = databases.get(activePath)!.prepare('SELECT COUNT(*) AS count FROM focus_records')
       .get() as { count: number }
     assert.equal(await runtime.completeFocusSession({
-      cardId: 'task-child', targetType: 'card', endsAt: completionEndsAt,
+      recordId: 'focus-auto-complete', cardId: 'task-child', targetType: 'card', endsAt: completionEndsAt,
       durationMs: 600000, completedAt: '2026-01-02T10:10:00.000Z'
     }), true)
     const clearedFocus = databases.get(activePath)!.prepare("SELECT value_json FROM app_state WHERE key='focus'")
@@ -305,6 +305,8 @@ async function main(): Promise<void> {
     const completionCountAfter = databases.get(activePath)!.prepare('SELECT COUNT(*) AS count FROM focus_records')
       .get() as { count: number }
     assert.equal(Number(completionCountAfter.count), Number(completionCountBefore.count) + 1)
+    assert.equal(Number((databases.get(activePath)!.prepare('SELECT COUNT(*) AS count FROM focus_records WHERE id=?')
+      .get('focus-auto-complete') as { count: number }).count), 1)
     await assert.rejects(runtime.createTaskCards([{ ...generatedInstance, id: 'duplicate-instance' }]))
     assert.equal(runtime.canCreateTaskCards([{ ...generatedInstance, id: 'invalid-instance', generatedByRuleId: 'other' }]), false)
     assert.equal(runtime.canReorderTaskCards([

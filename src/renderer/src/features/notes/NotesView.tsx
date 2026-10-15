@@ -35,7 +35,6 @@ export interface NotesViewProps {
   onAddNote: (boardId: string, parentId?: string | null) => string
   onAddDirectory: (boardId: string, parentId?: string | null) => string
   onUpdateNote: (noteId: string, patch: Partial<BoardCard>) => Promise<boolean>
-  onConvertSelection: (text: string, boardId: string) => void
   onCreateBoundTask: (title: string, content: string, boardId: string, parentId: string | null, noteId: string, blockId: string) => BoardCard | null
   onMoveBoundTask: (taskId: string, boardId: string, parentId: string | null) => void
   onOpenVersionHistory: (noteId: string) => void
@@ -44,7 +43,7 @@ export interface NotesViewProps {
   onReorderBoard: (draggedId: string, targetId: string) => void
 }
 
-export function NotesView({ boards, projects, hasMoreCardsByBoardId, onLoadMoreCards, onLoadMoreChildren, selectedNoteId: controlledSelectedId, onSelectNote, autoEditBoardId, autoEditCardId, onAddBoard, hideEmptyContainers, onToggleHideEmptyContainers, onRenameBoard, onAutoEditBoardComplete, onAutoEditCardComplete, openBoardMenuId, onToggleBoardMenu, onBatchAddNotes, onRequestRenameBoard, onSetBoardStatus, onSetBoardExecutionMode, onSetBoardProject, onAddNote, onAddDirectory, onUpdateNote, onConvertSelection, onCreateBoundTask, onMoveBoundTask, onOpenVersionHistory, onManageNote, onMoveNote, onReorderBoard }: NotesViewProps): React.JSX.Element {
+export function NotesView({ boards, projects, hasMoreCardsByBoardId, onLoadMoreCards, onLoadMoreChildren, selectedNoteId: controlledSelectedId, onSelectNote, autoEditBoardId, autoEditCardId, onAddBoard, hideEmptyContainers, onToggleHideEmptyContainers, onRenameBoard, onAutoEditBoardComplete, onAutoEditCardComplete, openBoardMenuId, onToggleBoardMenu, onBatchAddNotes, onRequestRenameBoard, onSetBoardStatus, onSetBoardExecutionMode, onSetBoardProject, onAddNote, onAddDirectory, onUpdateNote, onCreateBoundTask, onMoveBoundTask, onOpenVersionHistory, onManageNote, onMoveNote, onReorderBoard }: NotesViewProps): React.JSX.Element {
   const notes = useMemo(() => boards.flatMap((board) => board.cards), [boards])
   // Empty containers created during this Notes-view visit stay discoverable
   // after inline editing/selection moves elsewhere. These exemptions are
@@ -109,7 +108,9 @@ export function NotesView({ boards, projects, hasMoreCardsByBoardId, onLoadMoreC
   }, [autoEditBoardId, boards, childrenByNoteId, controlledSelectedId, createdNoteIds, hasMoreCardsByBoardId, hideEmptyContainers, visibleEmptyBoardIds])
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(controlledSelectedId || notes[0]?.id || null)
   const selectedId = controlledSelectedId === undefined ? localSelectedId : controlledSelectedId
-  const selectedNote = notes.find((note) => note.id === selectedId && note.kind === 'note') || null
+  const selectedCard = selectedId ? notesById.get(selectedId) || null : null
+  const selectedDirectory = selectedCard && (selectedCard.cardType === 'directory' || selectedCard.isDirectory) ? selectedCard : null
+  const selectedNote = selectedCard && !selectedDirectory && (selectedCard.cardType === 'note' || selectedCard.kind === 'note') ? selectedCard : null
   const nearestDirectoryId = useMemo(() => {
     if (!selectedId) return null
     let current = notesById.get(selectedId)
@@ -259,13 +260,13 @@ export function NotesView({ boards, projects, hasMoreCardsByBoardId, onLoadMoreC
   }, [visibleBoards, collapsedBoardIds, collapsedNoteIds])
 
   useEffect(() => {
-    if (selectedNote) {
-      if (selectedNote.boardId !== selectedBoardId) setSelectedBoardId(selectedNote.boardId)
-      if (collapsedBoardIdsRef.current.has(selectedNote.boardId)) {
+    if (selectedCard) {
+      if (selectedCard.boardId !== selectedBoardId) setSelectedBoardId(selectedCard.boardId)
+      if (collapsedBoardIdsRef.current.has(selectedCard.boardId)) {
         setCollapsedBoardIds((current) => {
-          if (!current.has(selectedNote.boardId)) return current
+          if (!current.has(selectedCard.boardId)) return current
           const next = new Set(current)
-          next.delete(selectedNote.boardId)
+          next.delete(selectedCard.boardId)
           collapsedBoardIdsRef.current = next
           persistOutlineFolds(next, collapsedNoteIdsRef.current)
           return next
@@ -276,7 +277,14 @@ export function NotesView({ boards, projects, hasMoreCardsByBoardId, onLoadMoreC
     const selectedVisibleBoard = visibleBoards.find((board) => board.id === selectedBoardId)
     const fallbackBoard = selectedVisibleBoard || visibleBoards[0] || null
     if (fallbackBoard?.id !== selectedBoardId) setSelectedBoardId(fallbackBoard?.id || null)
-  }, [onSelectNote, selectedBoardId, selectedNote, visibleBoards])
+  }, [onSelectNote, selectedBoardId, selectedCard, visibleBoards])
+
+  useEffect(() => {
+    if (!selectedDirectory || (selectedDirectory.directChildCount || 0) <= 0
+      || childrenByNoteId.has(selectedDirectory.id) || loadingExpandedNoteIdsRef.current.has(selectedDirectory.id)) return
+    loadingExpandedNoteIdsRef.current.add(selectedDirectory.id)
+    onLoadMoreChildren(selectedDirectory.id, undefined, () => loadingExpandedNoteIdsRef.current.delete(selectedDirectory.id))
+  }, [childrenByNoteId, onLoadMoreChildren, selectedDirectory])
 
   useEffect(() => {
     setTitleDraft(selectedNote?.title || '')
@@ -340,7 +348,41 @@ export function NotesView({ boards, projects, hasMoreCardsByBoardId, onLoadMoreC
     return result
   }, [collapsedNoteIds, visibleBoards])
 
+  const rightPaneItems = useMemo(() => {
+    if (!selectedBoard) return []
+    const cards = selectedBoard.cards
+    const cardsById = new Map(cards.map((card) => [card.id, card]))
+    const children = new Map<string, BoardCard[]>()
+    const roots: BoardCard[] = []
+    for (const card of cards) {
+      if (card.parentId && cardsById.has(card.parentId)) {
+        const siblings = children.get(card.parentId) || []
+        siblings.push(card)
+        children.set(card.parentId, siblings)
+      } else roots.push(card)
+    }
+    roots.sort((left, right) => left.sort - right.sort)
+    for (const siblings of children.values()) siblings.sort((left, right) => left.sort - right.sort)
+    const result: Array<{ note: BoardCard; depth: number }> = []
+    const visited = new Set<string>()
+    const walk = (card: BoardCard, depth: number): void => {
+      if (visited.has(card.id)) return
+      visited.add(card.id)
+      result.push({ note: card, depth })
+      if (collapsedNoteIds.has(card.id)) return
+      for (const child of children.get(card.id) || []) walk(child, depth + 1)
+    }
+    if (selectedDirectory) {
+      for (const child of children.get(selectedDirectory.id) || []) walk(child, 0)
+    } else {
+      for (const root of roots) walk(root, 0)
+      for (const card of cards) if (!visited.has(card.id)) walk(card, 0)
+    }
+    return result
+  }, [collapsedNoteIds, selectedBoard, selectedDirectory])
+
   const selectNote = (note: BoardCard): void => {
+    setSelectedBoardId(note.boardId)
     setLocalSelectedId(note.id)
     onSelectNote?.(note.id)
   }
@@ -675,7 +717,6 @@ export function NotesView({ boards, projects, hasMoreCardsByBoardId, onLoadMoreC
         <NoteEditorHost key={selectedNote.id} noteId={selectedNote.id}
           boundTaskRootParentId={nearestDirectoryId}
           onOpenVersionHistory={() => onOpenVersionHistory(selectedNote.id)}
-          onConvertSelection={(text) => onConvertSelection(text, selectedNote.boardId)}
           onCreateBoundTask={(title, content, blockId, parentTaskId) => onCreateBoundTask(
             title, content, selectedNote.boardId, parentTaskId || nearestDirectoryId, selectedNote.id, blockId
           )}
@@ -683,24 +724,42 @@ export function NotesView({ boards, projects, hasMoreCardsByBoardId, onLoadMoreC
             taskId, selectedNote.boardId, parentTaskId || nearestDirectoryId
           )} />
       </article> : selectedBoard ? <section className="note-board-card-list">
-        <header><input className="note-board-title-input" value={rightBoardTitle}
-          onChange={(event) => setRightBoardTitle(event.target.value)}
-          onBlur={() => {
-            const title = rightBoardTitle.trim()
-            if (title && (title !== selectedBoard.title || selectedBoard.titleAutoGenerated)) onRenameBoard(selectedBoard.id, title)
-            else setRightBoardTitle(localizeGeneratedName(selectedBoard.title, selectedBoard.titleAutoGenerated))
-          }}
-          onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }}
-          aria-label={localize('看板名称', 'Kanban name')} />
-        <small>{boardStatistics[selectedBoard.id]?.noteCardCount
-          ?? selectedBoard.cards.filter((card) => card.cardType === 'note' || card.kind === 'note').length}</small></header>
-        <div>
-          {(orderedNotesByBoard.get(selectedBoard.id) || []).map((note) => <button type="button" key={note.id}
-            style={{ paddingLeft: `${14 + Math.min(noteDepths.get(note.id) || 0, 6) * 9}px` }} onClick={() => selectNote(note)}>
-            <span>{localizeGeneratedName(note.title || '未命名', note.titleAutoGenerated || !note.title)}</span>
-            {childrenByNoteId.has(note.id) && <small>{childrenByNoteId.get(note.id)!.length}</small>}
-          </button>)}
-          {!selectedBoard.cards.length && <p>{localize('暂无卡片', 'No cards')}</p>}
+        <header>{selectedDirectory
+          ? <div className="note-container-heading"><FolderOutlined /><strong>{localizeGeneratedName(selectedDirectory.title || '未命名', selectedDirectory.titleAutoGenerated || !selectedDirectory.title)}</strong></div>
+          : <input className="note-board-title-input" value={rightBoardTitle}
+            onChange={(event) => setRightBoardTitle(event.target.value)}
+            onBlur={() => {
+              const title = rightBoardTitle.trim()
+              if (title && (title !== selectedBoard.title || selectedBoard.titleAutoGenerated)) onRenameBoard(selectedBoard.id, title)
+              else setRightBoardTitle(localizeGeneratedName(selectedBoard.title, selectedBoard.titleAutoGenerated))
+            }}
+            onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }}
+            aria-label={localize('看板名称', 'Kanban name')} />}
+          <small>{selectedDirectory
+            ? Math.max(selectedDirectory.directChildCount || 0, childrenByNoteId.get(selectedDirectory.id)?.length || 0)
+            : boardStatistics[selectedBoard.id]?.noteCardCount
+              ?? selectedBoard.cards.filter((card) => card.cardType === 'note' || card.kind === 'note').length}</small></header>
+        <div className="note-container-outline">
+          {rightPaneItems.map(({ note, depth }) => {
+            const loadedChildCount = childrenByNoteId.get(note.id)?.length || 0
+            const hasChildren = Math.max(note.directChildCount || 0, loadedChildCount) > 0
+            const isCollapsed = collapsedNoteIds.has(note.id)
+              || (hasChildren && loadedChildCount === 0 && !expandedNoteIds.has(note.id))
+            const visibleDepth = Math.min(depth, 8)
+            return <div key={note.id} className="notes-title-row" style={{ '--note-indent': `${visibleDepth * 18}px` } as React.CSSProperties}>
+              {hasChildren
+                ? <button type="button" className={`notes-tree-toggle${isCollapsed ? '' : ' expanded'}`}
+                  onClick={() => toggleNote(note)} aria-label={isCollapsed ? localize('展开子级', 'Expand children') : localize('折叠子级', 'Collapse children')}><RightOutlined /></button>
+                : <span className="notes-tree-toggle-spacer" />}
+              <button type="button" className="notes-title-select" onClick={() => selectNote(note)}>
+                {note.cardType === 'directory' || note.isDirectory
+                  ? <FolderOutlined className="notes-title-icon" />
+                  : <FileTextOutlined className="notes-title-icon" />}
+                <span>{localizeGeneratedName(note.title || '未命名', note.titleAutoGenerated || !note.title)}</span>
+              </button>
+            </div>
+          })}
+          {rightPaneItems.length === 0 && <p>{localize('暂无笔记或目录', 'No notes or directories')}</p>}
         </div>
       </section> : <div className="note-editor-empty">
         <FileTextOutlined /><strong>{localize('选择一个看板', 'Select a kanban')}</strong><span>{localize('从左侧选择看板查看卡片', 'Select a kanban on the left to view its cards')}</span>

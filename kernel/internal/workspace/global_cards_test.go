@@ -95,7 +95,9 @@ func TestImportantAndTagPagesUseBoundedGlobalQueries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec(`UPDATE cards SET flagged=1,updated_at='2026-01-03T09:00:00Z' WHERE id='root-1'`)
+	_, err = db.Exec(`UPDATE cards SET flagged=1,updated_at='2026-01-03T09:00:00Z' WHERE id='root-1';
+		INSERT INTO card_tags VALUES ('root-1','tag-b');
+		INSERT INTO card_tags VALUES ('root-2','tag-a');`)
 	_ = db.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -121,8 +123,158 @@ func TestImportantAndTagPagesUseBoundedGlobalQueries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if count != 1 || len(tagPage.Cards) != 1 || tagPage.Cards[0].ID != "root-1" {
+	if count != 2 || len(tagPage.Cards) != 2 {
 		t.Fatalf("unexpected tag result: page=%#v count=%d", tagPage, count)
+	}
+	allPage, err := repository.LoadTagCards(TagCardQuery{TagIDs: []string{"tag-a", "tag-b"},
+		ProjectIDs: []string{"project-a"}, Statuses: []string{"waiting", "in_progress"}, MatchAll: true,
+		Now: "2026-01-03T12:00:00Z", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allCount, err := repository.CountTagCards(TagCardQuery{TagIDs: []string{"tag-a", "tag-b"},
+		ProjectIDs: []string{"project-a"}, Statuses: []string{"waiting", "in_progress"}, MatchAll: true,
+		Now: "2026-01-03T12:00:00Z", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allCount != 1 || len(allPage.Cards) != 1 || allPage.Cards[0].ID != "root-1" {
+		t.Fatalf("match-all tag query returned the wrong cards: %#v", allPage)
+	}
+	groupPage, err := repository.LoadTagCards(TagCardQuery{TagGroups: [][]string{{"tag-a", "tag-a-child"}, {"tag-b"}},
+		ProjectIDs: []string{"project-a"}, Statuses: []string{"waiting", "in_progress"},
+		Now: "2026-01-03T12:00:00Z", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groupPage.Cards) != 1 || groupPage.Cards[0].ID != "root-1" {
+		t.Fatalf("tag groups must use OR within a dimension and AND between dimensions: %#v", groupPage)
+	}
+	excludedPage, err := repository.LoadTagCards(TagCardQuery{ExcludedTagGroups: [][]string{{"tag-a", "tag-b"}},
+		ProjectIDs: []string{"project-a"}, Statuses: []string{"waiting", "in_progress"},
+		Now: "2026-01-03T12:00:00Z", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(excludedPage.Cards) != 1 || excludedPage.Cards[0].ID != "child-1" {
+		t.Fatalf("excluded tag groups must preserve cards without a category value: %#v", excludedPage)
+	}
+}
+
+func TestNowCardsUseSharedRecommendationRulesAndPreserveTodayChoices(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "now.sqlite")
+	createCardFixture(t, filename)
+	db, err := sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`UPDATE boards SET execution_mode='parallel' WHERE id='kanban-a';
+		UPDATE cards SET flagged=1,due_at='2026-01-03T13:00:00Z',updated_at='2026-01-03T08:00:00Z' WHERE id='root-1';
+		UPDATE cards SET updated_at='2025-12-20T08:00:00Z' WHERE id='root-3';
+		CREATE TABLE focus_records(id TEXT PRIMARY KEY,target_type TEXT NOT NULL,target_id TEXT NOT NULL,
+			started_at TEXT NOT NULL,completed_at TEXT NOT NULL,focus_minutes REAL NOT NULL,pomodoro_count REAL NOT NULL,
+			created_at TEXT NOT NULL,record_version INTEGER NOT NULL DEFAULT 1,sync_revision INTEGER NOT NULL DEFAULT 0);
+		INSERT INTO focus_records VALUES('focus-1','card','root-2','2026-01-02T09:00:00Z','2026-01-02T09:25:00Z',25,1,'2026-01-02T09:25:00Z',1,0);
+		CREATE TABLE note_documents(note_id TEXT PRIMARY KEY,updated_at TEXT NOT NULL);
+		INSERT INTO cards(id,board_id,title,kind,card_type,content_mode,status,execution_status,sort,created_at,updated_at)
+			VALUES('root-4','kanban-a','Stale in progress','task','task','task','in_progress','in_progress',8,'2025-12-19T00:00:00Z','2025-12-20T07:00:00Z');
+		INSERT INTO cards(id,board_id,title,kind,card_type,content_mode,status,execution_status,sort,created_at,updated_at)
+			VALUES('note-1','kanban-a','Recent note','note','note','note','in_progress','in_progress',9,'2026-01-01T00:00:00Z','2026-01-03T11:00:00Z');
+		INSERT INTO note_documents VALUES('note-1','2026-01-03T11:00:00Z');`)
+	_ = db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository, err := OpenReadOnly(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	page, err := repository.LoadNowCards(NowCardQuery{ProjectIDs: []string{"project-a"}, Now: "2026-01-03T12:00:00Z",
+		TodayCardIDs: []string{"root-2"}, Limit: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 4 || len(page.Candidates) != 4 || len(page.RecentNoteIDs) != 1 || page.RecentNoteIDs[0] != "note-1" {
+		t.Fatalf("unexpected now page: %#v", page)
+	}
+	byID := map[string]NowCandidate{}
+	for _, candidate := range page.Candidates {
+		byID[candidate.CardID] = candidate
+	}
+	if byID["root-1"].Queue != "quadrant_1" || byID["root-2"].Queue != "focused_unfinished" ||
+		byID["root-3"].Queue != "backlog" || byID["root-4"].Queue != "backlog" {
+		t.Fatalf("unexpected now queues: %#v", byID)
+	}
+	cardIDs := map[string]bool{}
+	for _, card := range page.Cards {
+		cardIDs[card.ID] = true
+	}
+	if !cardIDs["root-2"] || !cardIDs["note-1"] {
+		t.Fatalf("today/recent rows were not retained: %#v", cardIDs)
+	}
+}
+
+func TestNowCardsBalanceUrgentImportantDueSoonAndLongOverdue(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "now-balanced-urgent.sqlite")
+	createCardFixture(t, filename)
+	db, err := sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`UPDATE boards SET execution_mode='parallel' WHERE id='kanban-a';
+		UPDATE cards SET status='done',execution_status='done' WHERE board_id='kanban-a';
+		CREATE TABLE focus_records(id TEXT PRIMARY KEY,target_type TEXT NOT NULL,target_id TEXT NOT NULL,
+			started_at TEXT NOT NULL,completed_at TEXT NOT NULL,focus_minutes REAL NOT NULL,pomodoro_count REAL NOT NULL,
+			created_at TEXT NOT NULL,record_version INTEGER NOT NULL DEFAULT 1,sync_revision INTEGER NOT NULL DEFAULT 0);
+		CREATE TABLE note_documents(note_id TEXT PRIMARY KEY,updated_at TEXT NOT NULL);
+		INSERT INTO cards(id,board_id,title,kind,card_type,content_mode,status,execution_status,flagged,due_at,sort,created_at,updated_at) VALUES
+			('overdue-1','kanban-a','Oldest overdue','task','task','task','in_progress','in_progress',1,'2025-12-01T12:00:00Z',10,'2025-12-01T00:00:00Z','2026-01-03T10:00:00Z'),
+			('overdue-2','kanban-a','Older overdue','task','task','task','in_progress','in_progress',1,'2025-12-20T12:00:00Z',11,'2025-12-01T00:00:00Z','2026-01-03T10:00:00Z'),
+			('overdue-3','kanban-a','Recent overdue','task','task','task','in_progress','in_progress',1,'2026-01-03T11:00:00Z',12,'2025-12-01T00:00:00Z','2026-01-03T10:00:00Z'),
+			('overdue-4','kanban-a','Latest overdue','task','task','task','in_progress','in_progress',1,'2026-01-03T11:30:00Z',16,'2025-12-01T00:00:00Z','2026-01-03T10:00:00Z'),
+			('due-1','kanban-a','Due first','task','task','task','in_progress','in_progress',1,'2026-01-03T13:00:00Z',13,'2025-12-01T00:00:00Z','2026-01-03T10:00:00Z'),
+			('due-2','kanban-a','Due second','task','task','task','in_progress','in_progress',1,'2026-01-04T12:00:00Z',14,'2025-12-01T00:00:00Z','2026-01-03T10:00:00Z'),
+			('due-3','kanban-a','Due third','task','task','task','in_progress','in_progress',1,'2026-01-05T12:00:00Z',15,'2025-12-01T00:00:00Z','2026-01-03T10:00:00Z'),
+			('due-4','kanban-a','Due fourth','task','task','task','in_progress','in_progress',1,'2026-01-06T12:00:00Z',17,'2025-12-01T00:00:00Z','2026-01-03T10:00:00Z');`)
+	_ = db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository, err := OpenReadOnly(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	page, err := repository.LoadNowCards(NowCardQuery{ProjectIDs: []string{"project-a"}, Now: "2026-01-03T12:00:00Z", Limit: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 8 || len(page.Candidates) != 6 {
+		t.Fatalf("urgent-important queue must expose three candidates from each bucket: %#v", page)
+	}
+	selected := map[string]bool{}
+	for _, candidate := range page.Candidates {
+		selected[candidate.CardID] = true
+	}
+	if !selected["overdue-1"] || !selected["overdue-2"] || !selected["overdue-3"] || selected["overdue-4"] ||
+		!selected["due-1"] || !selected["due-2"] || !selected["due-3"] || selected["due-4"] {
+		t.Fatalf("urgent-important queue selected the wrong balance: %#v", selected)
+	}
+	skippedPage, err := repository.LoadNowCards(NowCardQuery{ProjectIDs: []string{"project-a"}, Now: "2026-01-03T12:00:00Z",
+		SkippedCardIDs: []string{"overdue-1", "due-1"}, Limit: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if skippedPage.Total != 6 || len(skippedPage.Candidates) != 6 {
+		t.Fatalf("skipping must refill both balanced queues: %#v", skippedPage)
+	}
+	refilled := map[string]bool{}
+	for _, candidate := range skippedPage.Candidates {
+		refilled[candidate.CardID] = true
+	}
+	if refilled["overdue-1"] || refilled["due-1"] || !refilled["overdue-4"] || !refilled["due-4"] {
+		t.Fatalf("skipped candidates were not replaced: %#v", refilled)
 	}
 }
 
@@ -174,5 +326,33 @@ func TestProjectStatusCardsPreserveDerivedCountsAndStablePagination(t *testing.T
 	}
 	if waiting.Total != 1 || len(waiting.Cards) != 1 || waiting.Cards[0].ID != "root-2" || waiting.StatusCounts["waiting"] != 1 {
 		t.Fatalf("unexpected waiting status page: %#v", waiting)
+	}
+}
+
+func TestProjectStatusCardsCanQueryActiveNotes(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "project-notes.sqlite")
+	createCardFixture(t, filename)
+	db, err := sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`UPDATE cards SET card_type='note',kind='note',content_mode='blocks_v1' WHERE id='root-1'`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	repository, err := OpenReadOnly(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := repository.LoadProjectStatusCards(ProjectStatusCardQuery{
+		ProjectID: "project-a", Now: "2026-01-03T12:00:00Z", CardTypes: []string{"note"}, Limit: 10,
+	})
+	repository.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 1 || len(page.Cards) != 1 || page.Cards[0].ID != "root-1" {
+		t.Fatalf("active note query returned the wrong cards: %#v", page)
 	}
 }

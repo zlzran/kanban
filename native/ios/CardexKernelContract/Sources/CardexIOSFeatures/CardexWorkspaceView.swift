@@ -4,6 +4,7 @@ import CardexKernelContract
 import SwiftUI
 #if os(iOS)
 import WebKit
+import UIKit
 
 
 private struct CardexRefreshFromCloudKey: EnvironmentKey {
@@ -32,17 +33,18 @@ private struct NoteHistoryTarget: Identifiable {
 
 public struct CardexWorkspaceView: View {
   private enum AppSection: String, Hashable {
-    case inbox, projects, planning, search
+    case now, inbox, projects, planning, search
     case important, habits, tags, statistics, settings
   }
-  private enum ProjectSurface: String, CaseIterable {
-    case tasks, status, notes
+  private enum ProjectSurface: Equatable {
+    case tasks, status, notes, custom(String)
 
-    var title: String {
+    func title(customViews: [IOSProjectTagView]) -> String {
       switch self {
       case .tasks: return "任务视图"
       case .status: return "状态视图"
       case .notes: return "笔记视图"
+      case .custom(let id): return customViews.first(where: { $0.id == id })?.title ?? "Tag 视图"
       }
     }
 
@@ -51,11 +53,53 @@ public struct CardexWorkspaceView: View {
       case .tasks: return "rectangle.3.group"
       case .status: return "square.grid.2x2"
       case .notes: return "note.text"
+      case .custom: return "tag"
+      }
+    }
+
+    var persistedValue: String {
+      switch self {
+      case .tasks: return "tasks"
+      case .status: return "status"
+      case .notes: return "notes"
+      case .custom(let id): return "custom:\(id)"
+      }
+    }
+
+    var workspaceViewId: String? {
+      switch self {
+      case .tasks: return nil
+      case .status: return "__status_view__"
+      case .notes: return "__notes_view__"
+      case .custom(let id): return id
+      }
+    }
+  }
+  private enum SettingsSection: String, CaseIterable, Identifiable {
+    case data, display, shortcuts, cards, system
+    var id: String { rawValue }
+    var title: String {
+      switch self {
+      case .data: return "数据"
+      case .display: return "显示"
+      case .shortcuts: return "快捷键"
+      case .cards: return "卡片"
+      case .system: return "系统"
+      }
+    }
+    var symbol: String {
+      switch self {
+      case .data: return "externaldrive"
+      case .display: return "display"
+      case .shortcuts: return "keyboard"
+      case .cards: return "rectangle.on.rectangle"
+      case .system: return "gearshape"
       }
     }
   }
   @ObservedObject private var model: CardexWorkspaceModel
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+  @Environment(\.openURL) private var openURL
   private let syncing: Bool
   private let isPro: Bool
   private let purchasePrice: String?
@@ -75,13 +119,22 @@ public struct CardexWorkspaceView: View {
   @State private var selectedCard: BoardCard?
   @AppStorage("cardex.ios.selected-section") private var appSection: AppSection = .projects
   @State private var showingMoreMenu = false
+  @State private var showingSectionMenu = false
   @State private var showingProjectPicker = false
+  @State private var lastPrimarySection: AppSection = .projects
+  @State private var planningMode: PlanningListMode = .today
+  @State private var settingsSection: SettingsSection = .data
   @State private var compactProjectSurface: ProjectSurface = .tasks
+  @State private var showingTagViewManager = false
   @State private var showingVisitHistory = false
+  @State private var showingReminderCenter = false
   @State private var inboxCards: [BoardCard] = []
   @State private var inboxCursor: CardPageCursor?
   @State private var importantCards: [BoardCard] = []
   @State private var importantCursor: GlobalCardPageCursor?
+  @State private var nowPage: NowCardPage?
+  @State private var nowPreferences = IOSNowPreferences()
+  @State private var loadingNow = false
   @State private var loadingCollectionPage = false
   @AppStorage("cardex.ios.important.project-ids") private var importantProjectIdsValue = ""
   @AppStorage("cardex.ios.important.statuses") private var importantStatusesValue = "waiting,staged,in_progress,done,abandoned"
@@ -94,6 +147,7 @@ public struct CardexWorkspaceView: View {
   @State private var workspaceEditor: WorkspaceEditorTarget?
   @State private var projectPendingDeletion: Project?
   @State private var kanbanPendingDeletion: KanbanShell?
+  @State private var deletionImpact: DeletionImpact?
   @State private var projectBoardRefreshVersion = 0
   @State private var dataManagementTarget: DataManagementTarget?
   @State private var noteHistoryTarget: NoteHistoryTarget?
@@ -133,7 +187,7 @@ public struct CardexWorkspaceView: View {
       projectWorkspace
 #endif
     }
-    .environment(\.cardexRefreshFromCloud, refreshFromCloud)
+    .environment(\.cardexRefreshFromCloud, { await refreshFromCloud() })
     .safeAreaInset(edge: .top, spacing: 0) {
       if let state = model.focusState { FocusTimerBanner(model: model, state: state) }
     }
@@ -173,8 +227,20 @@ public struct CardexWorkspaceView: View {
       }
     }
     .sheet(isPresented: $showingMoreMenu) { moreMenu }
+    .sheet(isPresented: $showingSectionMenu) { sectionMenu }
     .sheet(isPresented: $showingVisitHistory) {
       VisitHistoryView(model: model, presented: $showingVisitHistory, open: openVisitHistoryEntry)
+    }
+    .sheet(isPresented: $showingReminderCenter) {
+      ReminderCenterView(model: model, presented: $showingReminderCenter) { activity in
+        showingReminderCenter = false
+        notificationCardId = activity.cardId
+      }
+    }
+    .sheet(isPresented: $showingTagViewManager) {
+      if let projectId = model.selectedProjectId {
+        ProjectTagViewManager(model: model, projectId: projectId, presented: $showingTagViewManager)
+      }
     }
     .sheet(item: $workspaceEditor) { target in
       WorkspaceEntityEditor(model: model, target: target,
@@ -213,6 +279,44 @@ public struct CardexWorkspaceView: View {
     })) {
       Button("好") { model.dismissError() }
     } message: { Text(model.errorMessage ?? "") }
+    .confirmationDialog(completionPromptTitle, isPresented: Binding(
+      get: { model.completionPrompt != nil },
+      set: { visible in
+        if !visible, model.completionPrompt != nil { model.resolveCompletionPrompt(confirmed: false) }
+      }), titleVisibility: .visible) {
+        if let prompt = model.completionPrompt {
+          switch prompt.kind {
+          case .unfinishedDescendants:
+            Button("仍然完成") { model.resolveCompletionPrompt(confirmed: true) }
+            Button("取消", role: .cancel) { model.resolveCompletionPrompt(confirmed: false) }
+          case .completeParent:
+            Button("完成父卡片") { model.resolveCompletionPrompt(confirmed: true) }
+            Button("保留父卡片", role: .cancel) { model.resolveCompletionPrompt(confirmed: false) }
+          }
+        }
+      } message: {
+        Text(completionPromptMessage)
+      }
+    .confirmationDialog("确认删除项目", isPresented: Binding(
+      get: { projectPendingDeletion != nil }, set: { if !$0 { clearPendingDeletion() } }),
+      titleVisibility: .visible) {
+        Button("删除", role: .destructive) {
+          guard let project = projectPendingDeletion else { return }
+          clearPendingDeletion()
+          Task { _ = await model.setProjectLifecycle(project, archived: false) }
+        }
+        Button("取消", role: .cancel) { clearPendingDeletion() }
+      } message: { Text(projectDeletionMessage) }
+    .confirmationDialog("确认删除看板", isPresented: Binding(
+      get: { kanbanPendingDeletion != nil }, set: { if !$0 { clearPendingDeletion() } }),
+      titleVisibility: .visible) {
+        Button("删除", role: .destructive) {
+          guard let kanban = kanbanPendingDeletion else { return }
+          clearPendingDeletion()
+          Task { _ = await model.setKanbanLifecycle(kanban, deleted: true) }
+        }
+        Button("取消", role: .cancel) { clearPendingDeletion() }
+      } message: { Text(kanbanDeletionMessage) }
     .onChange(of: appSection) { section in
       recordSectionVisit(section)
       if section == .settings { Task { syncStatus = await model.loadSyncStatus() } }
@@ -234,6 +338,62 @@ public struct CardexWorkspaceView: View {
     }
   }
 
+  private var completionPromptTitle: String {
+    switch model.completionPrompt?.kind {
+    case .unfinishedDescendants: return "仍有未完成的子卡片"
+    case .completeParent: return "子卡片已全部完成"
+    case nil: return "确认完成卡片"
+    }
+  }
+
+  private var completionPromptMessage: String {
+    guard let prompt = model.completionPrompt else { return "" }
+    switch prompt.kind {
+    case .unfinishedDescendants:
+      let title = prompt.cardTitle.isEmpty ? "未命名" : prompt.cardTitle
+      return "“\(title)”还有 \(prompt.unfinishedCount) 张未完成的后代卡片。完成父卡片后，这些后代会被隐藏并停止操作。"
+    case .completeParent:
+      let parent = (prompt.relatedTitle?.isEmpty == false ? prompt.relatedTitle : nil) ?? "未命名"
+      return "“\(prompt.cardTitle.isEmpty ? "未命名" : prompt.cardTitle)”完成后，“\(parent)”已经没有未完成的后代。是否同时完成父卡片？"
+    }
+  }
+
+  private var projectDeletionMessage: String {
+    guard let project = projectPendingDeletion else { return "" }
+    let title = project.title.isEmpty ? "未命名" : project.title
+    guard let impact = deletionImpact else {
+      return "“\(title)”及其内容会移到已删除，可在数据管理中恢复。"
+    }
+    return "“\(title)”包含 \(impact.boardCount) 个看板和 \(impact.uniqueCardCount) 张卡片。删除后可在数据管理中恢复。"
+  }
+
+  private var kanbanDeletionMessage: String {
+    guard let kanban = kanbanPendingDeletion else { return "" }
+    let title = kanban.displayTitle
+    guard let impact = deletionImpact else {
+      return "“\(title)”及其中的卡片会移到已删除，可在数据管理中恢复。"
+    }
+    return "“\(title)”包含 \(impact.uniqueCardCount) 张卡片。删除后可在数据管理中恢复。"
+  }
+
+  @MainActor private func prepareProjectDeletion(_ project: Project) async {
+    guard let impact = await model.loadDeletionImpact(type: "project", id: project.id) else { return }
+    deletionImpact = impact
+    projectPendingDeletion = project
+  }
+
+  @MainActor private func prepareKanbanDeletion(_ kanban: KanbanShell) async {
+    guard let impact = await model.loadDeletionImpact(type: "board", id: kanban.id) else { return }
+    deletionImpact = impact
+    kanbanPendingDeletion = kanban
+  }
+
+  private func clearPendingDeletion() {
+    projectPendingDeletion = nil
+    kanbanPendingDeletion = nil
+    deletionImpact = nil
+  }
+
   private var projectWorkspace: some View {
     NavigationSplitView {
       List(model.projects, id: \.id, selection: $model.selectedProjectId) { project in
@@ -246,7 +406,9 @@ public struct CardexWorkspaceView: View {
             }
             Button("重命名项目") { workspaceEditor = .renameProject(project) }
             Button("归档项目") { Task { _ = await model.setProjectLifecycle(project, archived: true) } }
-            Button("删除项目", role: .destructive) { projectPendingDeletion = project }
+            Button("删除项目", role: .destructive) {
+              Task { await prepareProjectDeletion(project) }
+            }
           } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
         }.tag(project.id)
       }
@@ -256,16 +418,6 @@ public struct CardexWorkspaceView: View {
           Button { workspaceEditor = .createProject } label: { Image(systemName: "plus") }
         }
       }
-      .confirmationDialog("确认删除项目", isPresented: Binding(
-        get: { projectPendingDeletion != nil }, set: { if !$0 { projectPendingDeletion = nil } }),
-        titleVisibility: .visible) {
-          Button("删除", role: .destructive) {
-            guard let project = projectPendingDeletion else { return }
-            projectPendingDeletion = nil
-            Task { _ = await model.setProjectLifecycle(project, archived: false) }
-          }
-          Button("取消", role: .cancel) { projectPendingDeletion = nil }
-        } message: { Text("项目及其内容会移到已删除，可在数据管理中恢复。") }
     } content: {
       List(selection: $model.selectedKanbanId) {
         if let projectId = model.selectedProjectId {
@@ -285,7 +437,7 @@ public struct CardexWorkspaceView: View {
           }
         }
         Section("看板") {
-          ForEach(model.kanbans, id: \.id) { kanban in
+          ForEach(visibleProjectKanbans, id: \.id) { kanban in
             HStack {
               Circle().fill(Color.cardex(hex: kanban.color)).frame(width: 8, height: 8)
               Text(kanban.displayTitle)
@@ -295,7 +447,9 @@ public struct CardexWorkspaceView: View {
                 Menu {
                   Button("重命名看板") { workspaceEditor = .renameKanban(kanban) }
                   Button("归档看板") { Task { _ = await model.setKanbanLifecycle(kanban, deleted: false) } }
-                  Button("删除看板", role: .destructive) { kanbanPendingDeletion = kanban }
+                  Button("删除看板", role: .destructive) {
+                    Task { await prepareKanbanDeletion(kanban) }
+                  }
                 } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
               }
             }
@@ -310,16 +464,6 @@ public struct CardexWorkspaceView: View {
             .disabled(model.selectedProjectId == nil)
         }
       }
-      .confirmationDialog("确认删除看板", isPresented: Binding(
-        get: { kanbanPendingDeletion != nil }, set: { if !$0 { kanbanPendingDeletion = nil } }),
-        titleVisibility: .visible) {
-          Button("删除", role: .destructive) {
-            guard let kanban = kanbanPendingDeletion else { return }
-            kanbanPendingDeletion = nil
-            Task { _ = await model.setKanbanLifecycle(kanban, deleted: true) }
-          }
-          Button("取消", role: .cancel) { kanbanPendingDeletion = nil }
-        } message: { Text("看板及其中的卡片会移到已删除，可在数据管理中恢复。") }
     } detail: {
       List {
         ForEach(model.cards, id: \.id) { card in
@@ -358,6 +502,28 @@ public struct CardexWorkspaceView: View {
       guard let id else { return }
       Task { await model.selectKanban(id) }
     }
+    .onChange(of: projectInboxVisible) { _ in ensureVisibleKanbanSelection() }
+    .onChange(of: model.kanbans.map(\.id)) { _ in ensureVisibleKanbanSelection() }
+  }
+
+  private var projectInboxVisible: Bool {
+    guard let projectId = model.selectedProjectId else { return true }
+    return model.projectTagViewSettings[projectId]?.projectInboxVisible != false
+  }
+
+  private var visibleProjectKanbans: [KanbanShell] {
+    projectInboxVisible ? model.kanbans
+      : model.kanbans.filter { !$0.id.hasPrefix("__cardex_project_inbox__:") }
+  }
+
+  private func ensureVisibleKanbanSelection() {
+    if let selected = model.selectedKanbanId,
+       visibleProjectKanbans.contains(where: { $0.id == selected }) { return }
+    if let first = visibleProjectKanbans.first {
+      Task { await model.selectKanban(first.id) }
+    } else {
+      model.clearKanbanSelection()
+    }
   }
 
 #if os(iOS)
@@ -367,12 +533,15 @@ public struct CardexWorkspaceView: View {
         compactSectionContent.frame(maxWidth: .infinity, maxHeight: .infinity)
         Divider()
         HStack(spacing: 0) {
+          bottomButton("现在", symbol: "sparkles", section: .now)
           bottomButton("收件箱", symbol: "tray", section: .inbox)
           bottomButton("项目", symbol: "rectangle.3.group", section: .projects)
           bottomButton("计划", symbol: "calendar", section: .planning)
-          bottomButton("搜索", symbol: "magnifyingglass", section: .search)
-          Button { showingMoreMenu = true } label: {
-            bottomLabel("更多", symbol: "ellipsis", selected: isOverflowSection)
+          Button {
+            if isOverflowSection { showingSectionMenu = true }
+            else { showingMoreMenu = true }
+          } label: {
+            bottomLabel(overflowSectionTitle, symbol: overflowSectionSymbol, selected: isOverflowSection)
           }.buttonStyle(.plain).frame(maxWidth: .infinity)
         }
         .padding(.top, 7)
@@ -392,6 +561,7 @@ public struct CardexWorkspaceView: View {
 
   @ViewBuilder private var compactSectionContent: some View {
     switch appSection {
+    case .now: nowPageView
     case .inbox:
       cardCollectionPage(title: "收件箱", cards: inboxCards, emptyMessage: "收件箱中没有卡片")
         .task { await reloadCardCollection(.inbox) }
@@ -461,6 +631,139 @@ public struct CardexWorkspaceView: View {
         await reloadCardCollection(title == "收件箱" ? .inbox : .important)
       }
     }
+  }
+
+  private var nowPageView: some View {
+    NavigationStack {
+      List {
+        Section {
+          let cards = nowTodayCards
+          if cards.isEmpty {
+            Text("从建议中选择今天真正要推进的事情。").foregroundStyle(.secondary)
+          } else {
+            ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
+              nowCardRow(card, todayIndex: index)
+            }
+          }
+        } header: {
+          HStack { Text("今天要做"); Spacer(); Text("\(nowTodayCards.count)").foregroundStyle(.secondary) }
+        }
+
+        ForEach(nowSuggestionGroups, id: \.queue) { group in
+          if !group.cards.isEmpty {
+            Section(group.title) {
+              ForEach(group.cards, id: \.id) { card in nowCardRow(card, todayIndex: nil) }
+            }
+          }
+        }
+
+        if !nowRecentNotes.isEmpty {
+          Section("最近编辑的笔记") {
+            ForEach(nowRecentNotes, id: \.id) { card in
+              Button { selectedCard = card } label: {
+                Label(card.title.isEmpty ? "未命名笔记" : card.title, systemImage: "note.text")
+                  .foregroundStyle(.primary)
+              }
+            }
+          }
+        }
+      }
+      .navigationTitle("现在")
+      .overlay { if loadingNow { ProgressView() } }
+      .refreshable { await refreshFromCloud(); await reloadNowPage() }
+      .task { if nowPage == nil { await reloadNowPage() } }
+    }
+  }
+
+  private var nowTodayCards: [BoardCard] {
+    guard nowPreferences.date == Self.todayKey else { return [] }
+    let cards = Dictionary(uniqueKeysWithValues: (nowPage?.cards ?? []).map { ($0.id, $0) })
+    return nowPreferences.cardIds.compactMap { cards[$0] }
+  }
+
+  private var nowRecentNotes: [BoardCard] {
+    let cards = Dictionary(uniqueKeysWithValues: (nowPage?.cards ?? []).map { ($0.id, $0) })
+    return (nowPage?.recentNoteIds ?? []).compactMap { cards[$0] }
+  }
+
+  private var nowSuggestionGroups: [(queue: String, title: String, cards: [BoardCard])] {
+    let cards = Dictionary(uniqueKeysWithValues: (nowPage?.cards ?? []).map { ($0.id, $0) })
+    let today = Set(nowPreferences.date == Self.todayKey ? nowPreferences.cardIds : [])
+    let skipped = nowPreferences.skippedUntil.filter { Self.isFutureTimestamp($0.value) }.keys
+    let hidden = today.union(skipped)
+    let candidates = nowPage?.candidates ?? []
+    let definitions = [("focused_unfinished", "继续推进"), ("quadrant_1", "重要且紧急"),
+      ("quadrant_2", "重要但不紧急"), ("quadrant_3", "临近截止"),
+      ("backlog", "待处理较久"), ("quadrant_4", "长期未处理")]
+    return definitions.map { queue, title in
+      (queue, title, candidates.filter { $0.queue == queue && !hidden.contains($0.cardId) }.compactMap { cards[$0.cardId] })
+    }
+  }
+
+  @ViewBuilder private func nowCardRow(_ card: BoardCard, todayIndex: Int?) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      CardexTaskRow(card: card, toggleCompletion: {
+        Task { await model.toggleCardCompletion(card.id, sourceCard: card); await reloadNowPage() }
+      })
+      HStack(spacing: 8) {
+        if todayIndex == nil {
+          Button("加入今天") { Task { await addNowCard(card.id) } }.buttonStyle(.borderedProminent)
+          Button("今天跳过") { Task { await skipNowCard(card.id) } }.buttonStyle(.bordered)
+        } else {
+          Button("移出今天") { Task { await removeNowCard(card.id) } }.buttonStyle(.bordered)
+        }
+        Spacer()
+        Button("专注") { Task { await model.startFocus(targetId: card.id, targetType: "card") } }
+          .buttonStyle(.bordered)
+      }.font(.caption)
+    }
+    .contentShape(Rectangle()).onTapGesture { selectedCard = card }
+  }
+
+  @MainActor private func reloadNowPage() async {
+    guard !loadingNow else { return }
+    loadingNow = true
+    defer { loadingNow = false }
+    nowPreferences = await model.loadNowPreferences()
+    if nowPreferences.date != Self.todayKey {
+      nowPreferences.date = Self.todayKey
+      nowPreferences.cardIds = []
+    }
+    nowPage = await model.loadNowPage(focusCardId: model.focusState?.targetType == "card" ? model.focusState?.cardId : nil,
+      todayCardIds: nowPreferences.cardIds)
+  }
+
+  @MainActor private func addNowCard(_ id: String) async {
+    nowPreferences.date = Self.todayKey
+    nowPreferences.cardIds.removeAll { $0 == id }
+    nowPreferences.cardIds.append(id)
+    _ = await model.saveNowPreferences(nowPreferences)
+    await reloadNowPage()
+  }
+
+  @MainActor private func removeNowCard(_ id: String) async {
+    nowPreferences.cardIds.removeAll { $0 == id }
+    _ = await model.saveNowPreferences(nowPreferences)
+    await reloadNowPage()
+  }
+
+  @MainActor private func skipNowCard(_ id: String) async {
+    let tomorrow = Calendar.current.date(byAdding: .day, value: 1,
+      to: Calendar.current.startOfDay(for: Date())) ?? Date().addingTimeInterval(86_400)
+    nowPreferences.skippedUntil[id] = ISO8601DateFormatter().string(from: tomorrow)
+    _ = await model.saveNowPreferences(nowPreferences)
+    await reloadNowPage()
+  }
+
+  private static var todayKey: String {
+    let formatter = DateFormatter(); formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = .current
+    formatter.dateFormat = "yyyy-MM-dd"; return formatter.string(from: Date())
+  }
+
+  private static func isFutureTimestamp(_ value: String) -> Bool {
+    guard let date = ISO8601DateFormatter().date(from: value) else { return false }
+    return date > Date()
   }
 
   private var searchPage: some View {
@@ -565,6 +868,8 @@ public struct CardexWorkspaceView: View {
 
   @MainActor private func refreshActiveCollection() async {
     switch appSection {
+    case .now:
+      await reloadNowPage()
     case .inbox:
       await reloadCardCollection(.inbox)
     case .important:
@@ -677,14 +982,18 @@ public struct CardexWorkspaceView: View {
   }
 
   private func bottomButton(_ title: String, symbol: String, section: AppSection) -> some View {
-    Button {
+    let selected = section == .now ? appSection == .now || appSection == .important : appSection == section
+    return Button {
       if section == .projects && appSection == .projects {
         showingProjectPicker = true
+      } else if selected && (section == .now || section == .planning) {
+        showingSectionMenu = true
       } else {
         appSection = section
+        lastPrimarySection = section
       }
     } label: {
-      bottomLabel(title, symbol: symbol, selected: appSection == section)
+      bottomLabel(title, symbol: symbol, selected: selected)
     }.buttonStyle(.plain).frame(maxWidth: .infinity)
   }
 
@@ -699,26 +1008,44 @@ public struct CardexWorkspaceView: View {
 
   private var isOverflowSection: Bool {
     switch appSection {
-    case .important, .habits, .tags, .statistics, .settings: return true
+    case .search, .habits, .tags, .statistics, .settings: return true
     default: return false
     }
   }
 
-  private var planningLanding: some View {
-    NavigationStack {
-      List {
-        NavigationLink { PlanningCardList(model: model, mode: .today) } label: { Label("今天", systemImage: "sun.max") }
-        NavigationLink { PlanningCardList(model: model, mode: .week) } label: { Label("本周", systemImage: "calendar.badge.clock") }
-        NavigationLink { PlanningCardList(model: model, mode: .month) } label: { Label("本月", systemImage: "calendar") }
-        NavigationLink { PlanningCardList(model: model, mode: .schedule) } label: { Label("日程", systemImage: "list.bullet.rectangle") }
-        NavigationLink { PlanningCardList(model: model, mode: .overdue) } label: { Label("过期", systemImage: "exclamationmark.circle") }
-      }.navigationTitle("计划")
+  private var overflowSectionTitle: String {
+    switch appSection {
+    case .search: return "搜索"
+    case .habits: return "习惯"
+    case .tags: return "Tag"
+    case .statistics: return "统计"
+    case .settings: return "设置"
+    default: return "更多"
     }
+  }
+
+  private var overflowSectionSymbol: String {
+    switch appSection {
+    case .search: return "magnifyingglass"
+    case .habits: return "checkmark.circle"
+    case .tags: return "tag"
+    case .statistics: return "chart.bar"
+    case .settings: return "gearshape"
+    default: return "ellipsis"
+    }
+  }
+
+  private var planningLanding: some View {
+    PlanningCardList(model: model, mode: planningMode)
   }
 
   private var compactProjectWorkspace: some View {
     NavigationStack {
-      compactProjectSurfaceContent
+      VStack(spacing: 0) {
+        compactProjectSurfaceSwitcher
+        Divider()
+        compactProjectSurfaceContent
+      }
       .navigationTitle(selectedProjectTitle)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
@@ -733,6 +1060,9 @@ public struct CardexWorkspaceView: View {
               }
               Button("重命名项目") { workspaceEditor = .renameProject(project) }
               Button("归档项目") { Task { _ = await model.setProjectLifecycle(project, archived: true) } }
+              Button("删除项目", role: .destructive) {
+                Task { await prepareProjectDeletion(project) }
+              }
             }
             Divider()
             Button("添加项目") { workspaceEditor = .createProject }
@@ -743,18 +1073,21 @@ public struct CardexWorkspaceView: View {
     }
     .onAppear { restoreCompactProjectSurface() }
     .onChange(of: model.selectedProjectId) { _ in restoreCompactProjectSurface() }
+    .onChange(of: compactPersistedActiveViewId) { _ in restoreCompactProjectSurface() }
     .onChange(of: model.selectedProjectHasNotes) { hasNotes in
       if !hasNotes, compactProjectSurface == .notes { selectCompactProjectSurface(.tasks) }
     }
+    .onChange(of: projectInboxVisible) { _ in ensureVisibleKanbanSelection() }
+    .onChange(of: model.kanbans.map(\.id)) { _ in ensureVisibleKanbanSelection() }
   }
 
   @ViewBuilder private var compactProjectSurfaceContent: some View {
     switch compactProjectSurface {
     case .tasks:
       VStack(spacing: 0) {
-        if !model.kanbans.isEmpty { compactKanbanSwitcher }
+        if !visibleProjectKanbans.isEmpty { compactKanbanSwitcher }
         Divider()
-        if model.kanbans.isEmpty {
+        if visibleProjectKanbans.isEmpty {
           VStack(spacing: 12) {
             Image(systemName: "rectangle.3.group").font(.system(size: 38)).foregroundStyle(.secondary)
             Text("没有看板").font(.title3.bold())
@@ -763,7 +1096,7 @@ public struct CardexWorkspaceView: View {
           }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
           TabView(selection: compactKanbanSelection) {
-            ForEach(model.kanbans, id: \.id) { kanban in
+            ForEach(visibleProjectKanbans, id: \.id) { kanban in
               IOSKanbanColumn(model: model, kanban: kanban,
                 refreshVersion: projectBoardRefreshVersion,
                 selectedCard: $selectedCard,
@@ -773,6 +1106,7 @@ public struct CardexWorkspaceView: View {
                 }, rename: { workspaceEditor = .renameKanban(kanban) },
                 batchAdd: { bulkAddKanbanId = kanban.id },
                 archive: { Task { _ = await model.setKanbanLifecycle(kanban, deleted: false) } },
+                delete: { Task { await prepareKanbanDeletion(kanban) } },
                 didMoveCard: { projectBoardRefreshVersion += 1 })
                 .padding(.horizontal, 10)
                 .padding(.vertical, 12)
@@ -791,7 +1125,64 @@ public struct CardexWorkspaceView: View {
       if let projectId = model.selectedProjectId, model.selectedProjectHasNotes {
         ProjectNotesView(model: model, projectId: projectId).id("notes:\(projectId)")
       } else { compactProjectPlaceholder }
+    case .custom(let viewId):
+      if let projectId = model.selectedProjectId,
+         let view = compactProjectTagViews.first(where: { $0.id == viewId }) {
+        ProjectCustomTagView(model: model, projectId: projectId, config: view)
+          .id("custom:\(projectId):\(viewId)")
+      } else { compactProjectPlaceholder }
     }
+  }
+
+  private var compactProjectTagViews: [IOSProjectTagView] {
+    guard let projectId = model.selectedProjectId else { return [] }
+    return model.projectTagViewSettings[projectId]?.views ?? []
+  }
+
+  private var compactProjectViewSettings: IOSProjectTagViewSettings? {
+    guard let projectId = model.selectedProjectId else { return nil }
+    return model.projectTagViewSettings[projectId]
+  }
+
+  private var compactProjectSurfaceSwitcher: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 7) {
+        if compactProjectViewSettings?.taskViewPinned != false || compactProjectSurface == .tasks {
+          compactSurfaceButton(.tasks)
+        }
+        if compactProjectViewSettings?.statusViewPinned != false || compactProjectSurface == .status {
+          compactSurfaceButton(.status)
+        }
+        if model.selectedProjectHasNotes &&
+           (compactProjectViewSettings?.notesViewPinned != false || compactProjectSurface == .notes) {
+          compactSurfaceButton(.notes)
+        }
+        ForEach(compactProjectTagViews.filter {
+          $0.pinned == true || compactProjectSurface == .custom($0.id)
+        }) { view in
+          compactSurfaceButton(.custom(view.id))
+        }
+      }
+      .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+    .background(.bar)
+  }
+
+  private func compactSurfaceButton(_ surface: ProjectSurface) -> some View {
+    Button { selectCompactProjectSurface(surface) } label: {
+      Label(surface.title(customViews: compactProjectTagViews), systemImage: surface.symbol)
+        .font(.subheadline.weight(compactProjectSurface == surface ? .semibold : .regular))
+        .foregroundStyle(compactProjectSurface == surface ? Color.accentColor : Color.secondary)
+        .lineLimit(1)
+        .padding(.horizontal, 10).frame(height: 32)
+        .background(compactProjectSurface == surface ? Color.accentColor.opacity(0.12) : .clear,
+          in: Capsule())
+    }.buttonStyle(.plain)
+  }
+
+  private var compactPersistedActiveViewId: String {
+    guard let projectId = model.selectedProjectId else { return "" }
+    return model.projectTagViewSettings[projectId]?.activeViewId ?? "__tasks_view__"
   }
 
   private var compactProjectSurfaceMenu: some View {
@@ -807,8 +1198,25 @@ public struct CardexWorkspaceView: View {
           Label("笔记视图", systemImage: compactProjectSurface == .notes ? "checkmark" : "note.text")
         }
       }
+      if !compactProjectTagViews.isEmpty {
+        Section("自定义视图") {
+          ForEach(compactProjectTagViews.sorted {
+            ($0.pinned == true ? 0 : 1, compactProjectTagViews.firstIndex(of: $0) ?? 0)
+              < ($1.pinned == true ? 0 : 1, compactProjectTagViews.firstIndex(of: $1) ?? 0)
+          }) { view in
+            Button { selectCompactProjectSurface(.custom(view.id)) } label: {
+              Label(view.title, systemImage: compactProjectSurface == .custom(view.id)
+                ? "checkmark" : view.pinned == true ? "pin.fill" : "tag")
+            }
+          }
+        }
+      }
+      Divider()
+      Button { showingTagViewManager = true } label: {
+        Label("视图管理", systemImage: "slider.horizontal.3")
+      }
     } label: {
-      Label(compactProjectSurface.title, systemImage: compactProjectSurface.symbol)
+      Label(compactProjectSurface.title(customViews: compactProjectTagViews), systemImage: compactProjectSurface.symbol)
         .labelStyle(.titleAndIcon).font(.subheadline.weight(.semibold))
     }
   }
@@ -826,7 +1234,9 @@ public struct CardexWorkspaceView: View {
   private func selectCompactProjectSurface(_ surface: ProjectSurface) {
     compactProjectSurface = surface
     guard let projectId = model.selectedProjectId else { return }
-    UserDefaults.standard.set(surface.rawValue, forKey: "cardex.ios.project-surface.\(projectId)")
+    UserDefaults.standard.set(surface.persistedValue, forKey: "cardex.ios.project-surface.\(projectId)")
+    Task { _ = await model.saveProjectActiveView(projectId: projectId,
+      activeViewId: surface.workspaceViewId) }
   }
 
   private func restoreCompactProjectSurface() {
@@ -834,8 +1244,18 @@ public struct CardexWorkspaceView: View {
       compactProjectSurface = .tasks
       return
     }
-    let raw = UserDefaults.standard.string(forKey: "cardex.ios.project-surface.\(projectId)")
-    let restored = raw.flatMap(ProjectSurface.init(rawValue:)) ?? .tasks
+    let workspaceViewId = model.projectTagViewSettings[projectId]?.activeViewId
+    let raw: String? = workspaceViewId == "__status_view__" ? "status"
+      : workspaceViewId == "__notes_view__" ? "notes"
+      : workspaceViewId.map { "custom:\($0)" }
+      ?? UserDefaults.standard.string(forKey: "cardex.ios.project-surface.\(projectId)")
+    let restored: ProjectSurface
+    if let raw, raw.hasPrefix("custom:") {
+      let id = String(raw.dropFirst(7))
+      restored = compactProjectTagViews.contains(where: { $0.id == id }) ? .custom(id) : .tasks
+    } else {
+      restored = raw == "status" ? .status : raw == "notes" ? .notes : .tasks
+    }
     compactProjectSurface = restored == .notes && !model.selectedProjectHasNotes ? .tasks : restored
   }
 
@@ -845,7 +1265,9 @@ public struct CardexWorkspaceView: View {
 
   private var compactKanbanSelection: Binding<String> {
     Binding(get: {
-      model.selectedKanbanId ?? model.kanbans.first?.id ?? ""
+      model.selectedKanbanId.flatMap { selected in
+        visibleProjectKanbans.contains(where: { $0.id == selected }) ? selected : nil
+      } ?? visibleProjectKanbans.first?.id ?? ""
     }, set: { id in
       guard !id.isEmpty, id != model.selectedKanbanId else { return }
       Task { await model.selectKanban(id) }
@@ -856,7 +1278,7 @@ public struct CardexWorkspaceView: View {
     ScrollViewReader { proxy in
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 8) {
-          ForEach(model.kanbans, id: \.id) { kanban in
+          ForEach(visibleProjectKanbans, id: \.id) { kanban in
             Button {
               Task { await model.selectKanban(kanban.id) }
             } label: {
@@ -902,16 +1324,84 @@ public struct CardexWorkspaceView: View {
     .background(.bar)
   }
 
+  private var sectionMenu: some View {
+    VStack(spacing: 14) {
+      Capsule().fill(Color.secondary.opacity(0.35)).frame(width: 36, height: 5).padding(.top, 9)
+      if appSection == .now || appSection == .important {
+        sectionMenuButton("现在", symbol: "sparkles", selected: appSection == .now) { appSection = .now }
+        sectionMenuButton("重要", symbol: "flag", selected: appSection == .important) { appSection = .important }
+      } else if appSection == .planning {
+        ForEach(PlanningListMode.allCases, id: \.self) { mode in
+          sectionMenuButton(mode.title, symbol: mode.symbol, selected: planningMode == mode) {
+            planningMode = mode
+          }
+        }
+      } else if appSection == .settings {
+        ForEach(SettingsSection.allCases) { section in
+          sectionMenuButton(section.title, symbol: section.symbol, selected: settingsSection == section) {
+            settingsSection = section
+          }
+        }
+        Divider()
+        sectionMenuButton("更多", symbol: "ellipsis", selected: false, action: returnToMore)
+      } else if isOverflowSection {
+        sectionMenuButton("更多", symbol: "ellipsis", selected: false, action: returnToMore)
+      }
+      Spacer(minLength: 8)
+    }
+    .padding(.horizontal, 18)
+    .presentationDetents([.height(appSection == .settings ? 440 : appSection == .planning ? 390 : 280)])
+    .presentationDragIndicator(.visible)
+  }
+
+  private func sectionMenuButton(_ title: String, symbol: String, selected: Bool,
+                                 action: @escaping () -> Void) -> some View {
+    Button {
+      action()
+      showingSectionMenu = false
+    } label: {
+      HStack(spacing: 12) {
+        Image(systemName: symbol).frame(width: 24)
+        Text(title)
+        Spacer()
+        if selected { Image(systemName: "checkmark").foregroundStyle(.tint) }
+      }
+      .padding(.horizontal, 14).frame(minHeight: 46)
+      .background(selected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.07),
+        in: RoundedRectangle(cornerRadius: 12))
+    }
+    .buttonStyle(.plain)
+  }
+
+  private func returnToMore() {
+    appSection = lastPrimarySection
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { showingMoreMenu = true }
+  }
+
   private var moreMenu: some View {
     VStack(spacing: 18) {
       Capsule().fill(Color.secondary.opacity(0.35)).frame(width: 36, height: 5).padding(.top, 9)
       LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 14)], spacing: 18) {
         Button {
           showingMoreMenu = false
+          showingReminderCenter = true
+        } label: {
+          ZStack(alignment: .topTrailing) {
+            overflowLabel(title: "提醒", symbol: "bell")
+            if model.unreadReminderCount > 0 {
+              Text(model.unreadReminderCount > 99 ? "99+" : String(model.unreadReminderCount))
+                .font(.caption2.bold()).foregroundStyle(.white)
+                .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18)
+                .background(Color.red, in: Capsule()).offset(x: 4, y: -4)
+            }
+          }
+        }.buttonStyle(.plain)
+        Button {
+          showingMoreMenu = false
           showingVisitHistory = true
         } label: { overflowLabel(title: "足迹", symbol: "shoeprints.fill") }
           .buttonStyle(.plain)
-        overflowButton(title: "重要", symbol: "flag", section: .important)
+        overflowButton(title: "搜索", symbol: "magnifyingglass", section: .search)
         overflowButton(title: "习惯", symbol: "checkmark.circle", section: .habits)
         overflowButton(title: "Tag", symbol: "tag", section: .tags)
         overflowButton(title: "统计", symbol: "chart.bar", section: .statistics)
@@ -920,13 +1410,14 @@ public struct CardexWorkspaceView: View {
       .padding(.horizontal, 20)
       Spacer(minLength: 12)
     }
-    .presentationDetents([.height(260)])
+    .presentationDetents([.height(340)])
     .presentationDragIndicator(.visible)
   }
 
   private var settingsPage: some View {
     NavigationStack {
       List {
+        if settingsSection == .data {
         Section("工作空间") {
           if let workspaceName, !workspaceName.isEmpty {
             LabeledContent("当前工作空间", value: workspaceName)
@@ -934,7 +1425,7 @@ public struct CardexWorkspaceView: View {
           Button(action: chooseWorkspace) { Label("切换工作空间", systemImage: "folder") }
           Button(action: synchronize) { Label(syncing ? "正在同步" : "立即同步", systemImage: "arrow.triangle.2.circlepath") }
             .disabled(syncing)
-          Button(action: openSyncSettings) { Label("同步设置", systemImage: "externaldrive.badge.icloud") }
+          Button(action: openSyncSettings) { Label("同步设置", systemImage: "externaldrive") }
           NavigationLink { DataManagementView(model: model) } label: {
             Label("数据管理", systemImage: "archivebox")
           }
@@ -962,6 +1453,20 @@ public struct CardexWorkspaceView: View {
             LabeledContent("未解决冲突", value: String(syncStatus.unresolvedConflictCount))
           }
         }
+        }
+        if settingsSection == .display {
+          Section("显示") {
+            Text("显示设置会按 Mac 端的同名项逐项适配到 iOS。")
+              .foregroundStyle(.secondary)
+          }
+        }
+        if settingsSection == .shortcuts {
+          Section("快捷键") {
+            Text("iOS 主要使用底边栏、手势和系统键盘快捷键；可配置项将与 Mac 端保持同名对应。")
+              .foregroundStyle(.secondary)
+          }
+        }
+        if settingsSection == .system {
         Section("专业版") {
           if isPro {
             Label("已解锁专业版", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
@@ -975,6 +1480,8 @@ public struct CardexWorkspaceView: View {
             Button("恢复购买", action: restorePurchases)
           }
         }
+        }
+        if settingsSection == .cards {
         Section("卡片") {
           NavigationLink {
             CardDefaultsSettingsView(model: model)
@@ -982,13 +1489,46 @@ public struct CardexWorkspaceView: View {
             Label("默认时间与重复任务", systemImage: "clock.badge.checkmark")
           }
         }
+        Section("提醒") {
+          LabeledContent("通知权限", value: reminderAuthorizationTitle)
+          if model.reminderAuthorization == "not_determined" {
+            Button("启用通知") { Task { await model.requestReminderAuthorization() } }
+          } else if model.reminderAuthorization == "denied" {
+            Button("前往系统设置") {
+              if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            }
+          } else {
+            Button("管理系统通知") {
+              if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            }
+          }
+          Text("提醒由 iOS 系统调度，退出应用后仍会按时送达。")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        }
+        if settingsSection == .system {
         Section {
           LabeledContent("数据内核", value: "Go Kernel")
           LabeledContent("同步方式", value: "S3")
         } header: { Text("关于") }
+        }
       }
-      .navigationTitle("设置")
-      .task { syncStatus = await model.loadSyncStatus() }
+      .navigationTitle(settingsSection.title)
+      .task {
+        syncStatus = await model.loadSyncStatus()
+        await model.reloadReminderAuthorization()
+      }
+    }
+  }
+
+  private var reminderAuthorizationTitle: String {
+    switch model.reminderAuthorization {
+    case "authorized": return "已允许"
+    case "provisional": return "静默允许"
+    case "ephemeral": return "临时允许"
+    case "denied": return "已关闭"
+    case "not_determined": return "尚未设置"
+    default: return "正在检查"
     }
   }
 
@@ -1010,7 +1550,7 @@ public struct CardexWorkspaceView: View {
   }
 
   private func recordSectionVisit(_ section: AppSection) {
-    let labels: [AppSection: String] = [.inbox: "收件箱", .projects: "项目", .planning: "计划",
+    let labels: [AppSection: String] = [.now: "现在", .inbox: "收件箱", .projects: "项目", .planning: "计划",
       .search: "搜索", .important: "重要", .habits: "习惯", .tags: "Tag",
       .statistics: "统计", .settings: "设置"]
     if section != .projects, let label = labels[section] {
@@ -1069,12 +1609,105 @@ public struct CardexWorkspaceView: View {
   }
 
   @ViewBuilder private var historyButtons: some View {
+    Button { showingReminderCenter = true } label: {
+      ZStack(alignment: .topTrailing) {
+        Image(systemName: "bell")
+        if model.unreadReminderCount > 0 {
+          Circle().fill(Color.red).frame(width: 7, height: 7).offset(x: 3, y: -2)
+        }
+      }
+    }.accessibilityLabel(model.unreadReminderCount > 0 ? "提醒，\(model.unreadReminderCount) 条未读" : "提醒")
     Button { Task { await model.undo() } } label: { Image(systemName: "arrow.uturn.backward") }
       .disabled(!model.canUndo)
       .accessibilityLabel("撤销")
     Button { Task { await model.redo() } } label: { Image(systemName: "arrow.uturn.forward") }
       .disabled(!model.canRedo)
       .accessibilityLabel("取消撤销")
+  }
+}
+
+private struct ReminderCenterView: View {
+  @ObservedObject var model: CardexWorkspaceModel
+  @Binding var presented: Bool
+  let open: (IOSReminderActivity) -> Void
+
+  var body: some View {
+    NavigationStack {
+      Group {
+        if model.reminderActivity.isEmpty {
+          VStack(spacing: 12) {
+            Image(systemName: "bell.slash").font(.system(size: 38)).foregroundStyle(.secondary)
+            Text("暂无提醒记录").font(.headline)
+            Text("已经送达、错过或稍后的提醒会显示在这里。")
+              .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+          }.padding(28).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+          List(model.reminderActivity) { item in
+            Button { open(item) } label: {
+              HStack(alignment: .top, spacing: 11) {
+                Image(systemName: symbol(item.kind)).foregroundStyle(color(item.kind)).frame(width: 22)
+                VStack(alignment: .leading, spacing: 4) {
+                  HStack(spacing: 6) {
+                    Text(item.title).foregroundStyle(.primary).lineLimit(1)
+                    if item.readAt == nil { Circle().fill(Color.accentColor).frame(width: 6, height: 6) }
+                  }
+                  Text(detail(item)).font(.caption).foregroundStyle(.secondary)
+                  if let date = Self.date(item.occurredAt) {
+                    Text(date, style: .relative).font(.caption2).foregroundStyle(.tertiary)
+                  }
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+              }.padding(.vertical, 2)
+            }.buttonStyle(.plain)
+          }
+        }
+      }
+      .navigationTitle("提醒")
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("关闭") { presented = false } }
+        if !model.reminderActivity.isEmpty {
+          ToolbarItem(placement: .primaryAction) {
+            Button("清空", role: .destructive) { Task { await model.clearReminderActivity() } }
+          }
+        }
+      }
+      .task {
+        await model.reloadReminderActivity()
+        await model.markReminderActivityRead()
+      }
+    }
+  }
+
+  private func symbol(_ kind: String) -> String {
+    switch kind {
+    case "missed": return "exclamationmark.circle"
+    case "snoozed": return "clock.arrow.circlepath"
+    default: return "bell"
+    }
+  }
+
+  private func color(_ kind: String) -> Color {
+    switch kind {
+    case "missed": return .orange
+    case "snoozed": return .blue
+    default: return .accentColor
+    }
+  }
+
+  private func detail(_ item: IOSReminderActivity) -> String {
+    let anchor = item.anchor == "start" ? "开始" : "截止"
+    switch item.kind {
+    case "missed": return "错过的\(anchor)提醒"
+    case "snoozed": return "已稍后 10 分钟"
+    default: return "\(anchor)提醒已送达"
+    }
+  }
+
+  private static func date(_ value: String) -> Date? {
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return fractional.date(from: value) ?? ISO8601DateFormatter().date(from: value)
   }
 }
 
@@ -1304,6 +1937,7 @@ private struct IOSKanbanColumn: View {
   let rename: () -> Void
   let batchAdd: () -> Void
   let archive: () -> Void
+  let delete: () -> Void
   let didMoveCard: () -> Void
   @State private var cards: [BoardCard] = []
   @State private var cursor: CardPageCursor?
@@ -1326,6 +1960,7 @@ private struct IOSKanbanColumn: View {
             if !kanban.id.hasPrefix("__cardex_project_inbox__:") {
               Button("重命名看板", action: rename)
               Button("归档看板", action: archive)
+              Button("删除看板", role: .destructive, action: delete)
             }
         } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
       }.padding(.horizontal, 13).frame(height: 48)
@@ -1604,37 +2239,6 @@ private struct WorkspaceEntityEditor: View {
       }
       saving = false
       if success { presented = false }
-    }
-  }
-}
-
-private enum PlanningListMode {
-  case today, week, month, schedule, overdue
-
-  var title: String {
-    switch self {
-    case .today: return "今天"
-    case .week: return "本周"
-    case .month: return "本月"
-    case .schedule: return "日程"
-    case .overdue: return "过期"
-    }
-  }
-
-  func range(anchor: Date = Date()) -> DateInterval? {
-    let calendar = Calendar.current
-    switch self {
-    case .today:
-      let start = calendar.startOfDay(for: anchor)
-      return DateInterval(start: start, end: calendar.date(byAdding: .day, value: 1, to: start) ?? anchor)
-    case .week:
-      guard let interval = calendar.dateInterval(of: .weekOfYear, for: anchor) else { return nil }
-      return interval
-    case .month:
-      guard let interval = calendar.dateInterval(of: .month, for: anchor) else { return nil }
-      return interval
-    case .schedule, .overdue:
-      return nil
     }
   }
 }
@@ -2009,7 +2613,7 @@ private struct PlanningCardList: View {
   private static let filterStatuses = [
     (id: "waiting", title: "等待中"), (id: "staged", title: "未开始"),
     (id: "in_progress", title: "进行中"), (id: "done", title: "已完成"),
-    (id: "abandoned", title: "已放弃")
+    (id: "abandoned", title: "已暂停")
   ]
   private var selectedProjectIds: [String] {
     let valid = Set(model.projects.map(\.id))
@@ -2299,6 +2903,573 @@ private struct PlanningDayGroup {
   let cards: [BoardCard]
 }
 
+private struct ProjectTagViewManager: View {
+  @ObservedObject var model: CardexWorkspaceModel
+  let projectId: String
+  @Binding var presented: Bool
+  @State private var tags: [Tag] = []
+  @State private var editingView: IOSProjectTagView?
+  @State private var editorPresented = false
+  @State private var pendingDelete: IOSProjectTagView?
+
+  private var views: [IOSProjectTagView] {
+    model.projectTagViewSettings[projectId]?.views ?? []
+  }
+
+  private var settings: IOSProjectTagViewSettings? {
+    model.projectTagViewSettings[projectId]
+  }
+
+  var body: some View {
+    NavigationStack {
+      List {
+        Section {
+          builtInPinToggle("任务视图", keyPath: \.taskViewPinned)
+          builtInPinToggle("状态视图", keyPath: \.statusViewPinned)
+          builtInPinToggle("笔记视图", keyPath: \.notesViewPinned)
+        } header: { Text("常驻视图") }
+          footer: { Text("常驻视图显示在项目顶部的快捷栏中；至少保留一个内置视图。") }
+        Section("项目收件箱") {
+          Toggle("显示项目收件箱", isOn: Binding(
+            get: { settings?.projectInboxVisible != false },
+            set: { visible in
+              Task { _ = await model.saveProjectInboxVisibility(
+                projectId: projectId, visible: visible) }
+            }
+          ))
+        }
+        if views.isEmpty {
+          VStack(spacing: 8) {
+            Image(systemName: "tag").font(.title2).foregroundStyle(.secondary)
+            Text("暂无自定义视图").font(.headline)
+            Text("使用具有子标签的标签作为分类，生成标签组合视图。")
+              .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+          }.frame(maxWidth: .infinity).padding(.vertical, 28)
+        }
+        ForEach(views) { view in
+          Button {
+            editingView = view
+            editorPresented = true
+          } label: {
+            HStack {
+              Image(systemName: "tag")
+              VStack(alignment: .leading, spacing: 3) {
+                Text(view.title).foregroundStyle(.primary)
+                Text("\(view.categoryTagIds.count) 个标签分类")
+                  .font(.caption).foregroundStyle(.secondary)
+              }
+              Spacer()
+              Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            }
+          }
+          .swipeActions {
+            Button(role: .destructive) { pendingDelete = view } label: {
+              Label("删除", systemImage: "trash")
+            }
+          }
+        }
+        .onMove(perform: moveViews)
+      }
+      .navigationTitle("视图管理")
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("关闭") { presented = false } }
+        ToolbarItem(placement: .secondaryAction) { EditButton() }
+        ToolbarItem(placement: .primaryAction) {
+          Button {
+            editingView = nil
+            editorPresented = true
+          } label: { Image(systemName: "plus") }
+        }
+      }
+      .task { tags = await model.loadTags() }
+      .sheet(isPresented: $editorPresented) {
+        ProjectTagViewEditor(tags: tags, value: editingView) { value in
+          var next = views
+          if let index = next.firstIndex(where: { $0.id == value.id }) { next[index] = value }
+          else { next.append(value) }
+          return await model.saveProjectTagViews(projectId: projectId, views: next)
+        }
+      }
+      .confirmationDialog("确认删除自定义视图", isPresented: Binding(
+        get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }
+      ), titleVisibility: .visible) {
+        Button("删除", role: .destructive) {
+          guard let target = pendingDelete else { return }
+          pendingDelete = nil
+          Task { _ = await model.saveProjectTagViews(projectId: projectId,
+            views: views.filter { $0.id != target.id }) }
+        }
+        Button("取消", role: .cancel) { pendingDelete = nil }
+      } message: {
+        Text("只删除视图配置，不会删除标签或卡片。")
+      }
+    }
+  }
+
+  private func moveViews(from offsets: IndexSet, to destination: Int) {
+    var next = views
+    next.move(fromOffsets: offsets, toOffset: destination)
+    Task { _ = await model.saveProjectTagViews(projectId: projectId, views: next) }
+  }
+
+  private func builtInPinToggle(
+    _ title: String, keyPath: KeyPath<IOSProjectTagViewSettings, Bool?>
+  ) -> some View {
+    let task = settings?.taskViewPinned ?? true
+    let status = settings?.statusViewPinned ?? true
+    let notes = settings?.notesViewPinned ?? true
+    let current = settings?[keyPath: keyPath] ?? true
+    return Toggle(title, isOn: Binding(
+      get: { current },
+      set: { enabled in
+        let nextTask = keyPath == \.taskViewPinned ? enabled : task
+        let nextStatus = keyPath == \.statusViewPinned ? enabled : status
+        let nextNotes = keyPath == \.notesViewPinned ? enabled : notes
+        guard nextTask || nextStatus || nextNotes else { return }
+        Task { _ = await model.saveProjectViewPins(projectId: projectId,
+          task: nextTask, status: nextStatus, notes: nextNotes) }
+      }
+    ))
+  }
+}
+
+private struct ProjectTagViewEditor: View {
+  @Environment(\.dismiss) private var dismiss
+  let tags: [Tag]
+  let value: IOSProjectTagView?
+  let save: (IOSProjectTagView) async -> Bool
+  @State private var title: String
+  @State private var categoryIds: [String]
+  @State private var statuses: Set<String>
+  @State private var statusMappings: [String: String]
+  @State private var pinned: Bool
+  @State private var saving = false
+
+  init(tags: [Tag], value: IOSProjectTagView?,
+       save: @escaping (IOSProjectTagView) async -> Bool) {
+    self.tags = tags
+    self.value = value
+    self.save = save
+    _title = State(initialValue: value?.title ?? "新标签视图")
+    _categoryIds = State(initialValue: value?.categoryTagIds ?? [])
+    _statuses = State(initialValue: value == nil
+      ? Set(["waiting", "staged", "in_progress", "done", "abandoned"])
+      : Set((value?.statuses ?? [:]).compactMap { $0.value ? $0.key : nil }))
+    _statusMappings = State(initialValue: value?.statusMappings ?? [:])
+    _pinned = State(initialValue: value?.pinned ?? false)
+  }
+
+  private var categories: [Tag] {
+    let parentIds = Set(tags.compactMap(\.parentId))
+    return tags.filter { parentIds.contains($0.id) }
+      .sorted { $0.sort == $1.sort ? $0.createdAt < $1.createdAt : $0.sort < $1.sort }
+  }
+
+  private let statusOptions: [(String, String)] = [
+    ("waiting", "等待中"), ("staged", "未开始"), ("in_progress", "进行中"),
+    ("done", "已完成"), ("abandoned", "已暂停")
+  ]
+
+  private struct MappingCombination: Identifiable {
+    let id: String
+    let title: String
+  }
+
+  private var mappingCombinations: [MappingCombination] {
+    let dimensions: [(category: Tag, values: [Tag?])] = categoryIds.compactMap { categoryId in
+      guard let category = tags.first(where: { $0.id == categoryId }) else { return nil }
+      let values = tags.filter { $0.parentId == categoryId }
+        .sorted { $0.sort == $1.sort ? $0.createdAt < $1.createdAt : $0.sort < $1.sort }
+      guard !values.isEmpty else { return nil }
+      return (category, [nil] + values.map(Optional.some))
+    }
+    guard dimensions.count == categoryIds.count else { return [] }
+    let seed: [[Tag?]] = [[]]
+    let combinations = dimensions.reduce(seed) { partial, dimension in
+      Array(partial.flatMap { current in dimension.values.map { current + [$0] } }.prefix(120))
+    }
+    return combinations.map { values in
+      MappingCombination(id: values.map { $0?.id ?? "unassigned" }.joined(separator: "|"),
+        title: values.enumerated().map { index, value in
+          value?.title ?? "无\(dimensions[index].category.title)标签"
+        }.joined(separator: " · "))
+    }
+  }
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section("视图名称") { TextField("视图名称", text: $title) }
+        Section { Toggle("置顶视图", isOn: $pinned) }
+        Section {
+          if categories.isEmpty { Text("暂无包含子标签的标签分类").foregroundStyle(.secondary) }
+          ForEach(categories, id: \.id) { category in
+            Toggle(isOn: Binding(
+              get: { categoryIds.contains(category.id) },
+              set: { enabled in
+                if enabled, !categoryIds.contains(category.id) { categoryIds.append(category.id) }
+                else if !enabled { categoryIds.removeAll { $0 == category.id } }
+              }
+            )) {
+              HStack {
+                Text(category.title)
+                if let index = categoryIds.firstIndex(of: category.id) {
+                  Text("\(index + 1)").font(.caption2).foregroundStyle(.secondary)
+                }
+              }
+            }
+          }
+        } header: { Text("标签分类（可多选）") }
+          footer: { Text("选择顺序决定组合顺序；更深层的标签归入直属标签项。") }
+        Section("卡片状态") {
+          ForEach(statusOptions, id: \.0) { key, label in
+            Toggle(label, isOn: Binding(
+              get: { statuses.contains(key) },
+              set: { enabled in
+                if enabled { statuses.insert(key) } else { statuses.remove(key) }
+              }
+            ))
+          }
+        }
+        if !mappingCombinations.isEmpty {
+          Section {
+            ForEach(mappingCombinations) { combination in
+              Picker(combination.title, selection: Binding(
+                get: { statusMappings[combination.id] ?? "" },
+                set: { value in
+                  if value.isEmpty { statusMappings.removeValue(forKey: combination.id) }
+                  else { statusMappings[combination.id] = value }
+                }
+              )) {
+                Text("不联动").tag("")
+                Text("未开始").tag("staged")
+                Text("进行中").tag("in_progress")
+                Text("已完成").tag("done")
+                Text("已暂停").tag("abandoned")
+              }
+            }
+          } header: { Text("标签变化 · 自动设置状态") }
+            footer: { Text("只在此视图中主动移动卡片并改变标签组合时生效。") }
+        }
+      }
+      .navigationTitle(value == nil ? "新建自定义视图" : "编辑自定义视图")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("保存") { Task { await persist() } }
+            .disabled(saving || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              || categoryIds.isEmpty || statuses.isEmpty)
+        }
+      }
+      .overlay { if saving { ProgressView() } }
+    }
+  }
+
+  @MainActor private func persist() async {
+    saving = true
+    defer { saving = false }
+    let statusValues = Dictionary(uniqueKeysWithValues: statusOptions.map { ($0.0, statuses.contains($0.0)) })
+      .merging(["deleted": false]) { current, _ in current }
+    let validCombinationIds = Set(mappingCombinations.map(\.id))
+    let validMappings = statusMappings.filter { validCombinationIds.contains($0.key) }
+    let updated = IOSProjectTagView(id: value?.id ?? UUID().uuidString.lowercased(),
+      title: title.trimmingCharacters(in: .whitespacesAndNewlines), titleAutoGenerated: false,
+      pinned: pinned, categoryTagIds: categoryIds, statuses: statusValues,
+      mergeRepeats: false, statusMappings: validMappings,
+      boardHeights: value?.categoryTagIds == categoryIds ? value?.boardHeights : [:],
+      boardOrder: value?.categoryTagIds == categoryIds ? value?.boardOrder : [])
+    if await save(updated) { dismiss() }
+  }
+}
+
+private struct ProjectCustomTagView: View {
+  private struct Dimension {
+    let category: Tag
+    let values: [Tag?]
+    let allValueIds: [String]
+    let descendantIdsByValue: [String: [String]]
+  }
+
+  private struct Combination: Identifiable {
+    let values: [Tag?]
+    let dimensions: [Dimension]
+    var id: String { values.map { $0?.id ?? "unassigned" }.joined(separator: "|") }
+    var title: String {
+      values.enumerated().map { index, value in
+        value?.title ?? "无\(dimensions[index].category.title)标签"
+      }.joined(separator: " · ")
+    }
+    var tagGroups: [[String]] {
+      values.enumerated().compactMap { index, value in
+        value.flatMap { dimensions[index].descendantIdsByValue[$0.id] }
+      }
+    }
+    var excludedTagGroups: [[String]] {
+      values.enumerated().compactMap { index, value in value == nil ? dimensions[index].allValueIds : nil }
+    }
+
+  }
+
+  @Environment(\.cardexRefreshFromCloud) private var refreshFromCloud
+  @ObservedObject var model: CardexWorkspaceModel
+  let projectId: String
+  let config: IOSProjectTagView
+  @State private var tags: [Tag] = []
+  @State private var selectedCombinationId = ""
+  @State private var cards: [BoardCard] = []
+  @State private var cursor: GlobalCardPageCursor?
+  @State private var loading = false
+  @State private var loadingMore = false
+  @State private var selectedCard: BoardCard?
+  @State private var movingCard: BoardCard?
+  @State private var showingAddCard = false
+
+  private var combinations: [Combination] {
+    let dimensions = tagDimensions
+    guard !dimensions.isEmpty, dimensions.allSatisfy({ $0.values.count > 1 }) else { return [] }
+    let generated = dimensions.reduce([Combination(values: [], dimensions: dimensions)]) { partial, dimension in
+      Array(partial.flatMap { item in
+        dimension.values.map { Combination(values: item.values + [$0], dimensions: dimensions) }
+      }.prefix(120))
+    }
+    let order = Dictionary(uniqueKeysWithValues: (config.boardOrder ?? []).enumerated().map { ($0.element, $0.offset) })
+    return generated.enumerated().sorted { left, right in
+      let leftOrder = order[virtualKanbanId(for: left.element)] ?? Int.max
+      let rightOrder = order[virtualKanbanId(for: right.element)] ?? Int.max
+      return leftOrder == rightOrder ? left.offset < right.offset : leftOrder < rightOrder
+    }.map(\.element)
+  }
+
+  private func virtualKanbanId(for combination: Combination) -> String {
+    if combination.values.count == 1 {
+      return "__tag_view__:\(projectId):\(combination.id)"
+    }
+    let encoded = combination.values.map { value in
+      (value?.id ?? "unassigned").addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "unassigned"
+    }.joined(separator: "|")
+    return "__tag_view__:\(projectId):combo:\(encoded)"
+  }
+
+  private var tagDimensions: [Dimension] {
+    config.categoryTagIds.compactMap { categoryId in
+      guard let category = tags.first(where: { $0.id == categoryId }) else { return nil }
+      let values = tags.filter { $0.parentId == categoryId }
+        .sorted { $0.sort == $1.sort ? $0.createdAt < $1.createdAt : $0.sort < $1.sort }
+      let descendants = Dictionary(uniqueKeysWithValues: values.map { ($0.id, descendantTagIds(rootId: $0.id)) })
+      let allValueIds = values.flatMap { descendants[$0.id] ?? [$0.id] }
+      return Dimension(category: category, values: [nil] + values.map(Optional.some),
+        allValueIds: Array(Set(allValueIds)), descendantIdsByValue: descendants)
+    }
+  }
+
+  private func descendantTagIds(rootId: String) -> [String] {
+    var result: [String] = []
+    var pending = [rootId]
+    while let next = pending.popLast() {
+      guard !result.contains(next) else { continue }
+      result.append(next)
+      pending.append(contentsOf: tags.filter { $0.parentId == next }.map(\.id))
+    }
+    return result
+  }
+
+  private var selectedCombination: Combination? {
+    combinations.first(where: { $0.id == selectedCombinationId }) ?? combinations.first
+  }
+
+  private var statuses: [String] {
+    let order = ["waiting", "staged", "in_progress", "done", "abandoned"]
+    let selected = order.filter { config.statuses[$0] != false }
+    return selected.isEmpty ? order : selected
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      if !combinations.isEmpty { combinationSwitcher }
+      Divider()
+      List {
+        if cards.isEmpty && !loading {
+          Text(combinations.isEmpty ? "该视图的标签类别没有可用子标签" : "这个标签组合中没有卡片")
+            .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center)
+        }
+        ForEach(cards, id: \.id) { card in
+          CardexTaskRow(card: card, toggleCompletion: {
+            Task { await model.toggleCardCompletion(card.id, sourceCard: card); await reload() }
+          })
+          .contentShape(Rectangle()).onTapGesture { selectedCard = card }
+          .cardManagementMenu(card: card, edit: { selectedCard = card },
+            toggleCompletion: { Task {
+              await model.toggleCardCompletion(card.id, sourceCard: card); await reload()
+            } }, toggleFlagged: { Task {
+              _ = await model.toggleCardFlagged(card.id, sourceCard: card); await reload()
+            } })
+          .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button { movingCard = card } label: { Label("移动组合", systemImage: "tag") }
+              .tint(.accentColor)
+          }
+        }
+        if cursor != nil {
+          ProgressView().frame(maxWidth: .infinity).task { await loadMore() }
+        }
+      }
+      .refreshable { await refreshFromCloud(); await reload() }
+    }
+    .overlay { if loading { ProgressView() } }
+    .toolbar {
+      ToolbarItem(placement: .primaryAction) {
+        Button { showingAddCard = true } label: { Image(systemName: "plus") }
+          .disabled(selectedCombination == nil)
+      }
+    }
+    .task(id: model.remoteChangeVersion) { await loadConfiguration() }
+    .onChange(of: selectedCombinationId) { value in
+      UserDefaults.standard.set(value, forKey: combinationPreferenceKey)
+      Task { await reload() }
+    }
+    .sheet(isPresented: Binding(get: { selectedCard != nil }, set: { if !$0 { selectedCard = nil } })) {
+      if let card = selectedCard {
+        CardDetailSheet(model: model, card: card, kanbans: model.kanbans,
+          presented: Binding(get: { selectedCard != nil }, set: { if !$0 { selectedCard = nil } }))
+      }
+    }
+    .confirmationDialog("移动到标签组合", isPresented: Binding(
+      get: { movingCard != nil }, set: { if !$0 { movingCard = nil } }
+    ), titleVisibility: .visible) {
+      if let card = movingCard {
+        ForEach(combinations) { combination in
+          Button(combination.title) {
+            movingCard = nil
+            Task { await move(card: card, to: combination) }
+          }
+        }
+      }
+      Button("取消", role: .cancel) { movingCard = nil }
+    } message: {
+      Text("只在这次移动确实改变标签组合时应用该组合的状态映射。")
+    }
+    .sheet(isPresented: $showingAddCard) {
+      if let combination = selectedCombination {
+        TagCombinationNewCardSheet(combinationTitle: combination.title) { title, content in
+          let status = config.statusMappings?[combination.id].flatMap(CardStatus.init(rawValue:))
+            ?? .inProgress
+          let saved = await model.addTaskInTagCombination(title: title, content: content,
+            projectId: projectId, tagIds: combination.values.compactMap { $0?.id }, status: status)
+          if saved { await reload() }
+          return saved
+        }
+      }
+    }
+  }
+
+  private var combinationSwitcher: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(combinations) { combination in
+          Button {
+            selectedCombinationId = combination.id
+          } label: {
+            Text(combination.title).lineLimit(1).font(.subheadline)
+              .foregroundStyle(combination.id == selectedCombination?.id ? Color.primary : Color.secondary)
+              .padding(.horizontal, 11).frame(height: 34)
+              .background(combination.id == selectedCombination?.id ? Color.accentColor.opacity(0.13) : .clear,
+                in: Capsule())
+              .overlay { Capsule().stroke(combination.id == selectedCombination?.id
+                ? Color.accentColor.opacity(0.45) : Color.secondary.opacity(0.18)) }
+          }.buttonStyle(.plain)
+        }
+      }.padding(.horizontal, 12).padding(.vertical, 9)
+    }.background(.bar)
+  }
+
+  @MainActor private func loadConfiguration() async {
+    tags = await model.loadTags()
+    if selectedCombinationId.isEmpty {
+      selectedCombinationId = UserDefaults.standard.string(forKey: combinationPreferenceKey) ?? ""
+    }
+    if !combinations.contains(where: { $0.id == selectedCombinationId }) {
+      selectedCombinationId = combinations.first?.id ?? ""
+    }
+    await reload()
+  }
+
+  private var combinationPreferenceKey: String {
+    "cardex.ios.tag-view-combination.\(projectId).\(config.id)"
+  }
+
+  @MainActor private func reload() async {
+    guard let combination = selectedCombination else { cards = []; cursor = nil; return }
+    loading = true; cursor = nil
+    defer { loading = false }
+    guard let page = await model.loadTagCombinationCards(tagGroups: combination.tagGroups,
+      excludedTagGroups: combination.excludedTagGroups,
+      projectId: projectId, statuses: statuses) else { return }
+    cards = page.cards; cursor = page.nextCursor
+  }
+
+  @MainActor private func loadMore() async {
+    guard !loadingMore, let cursor, let combination = selectedCombination else { return }
+    loadingMore = true; defer { loadingMore = false }
+    guard let page = await model.loadTagCombinationCards(tagGroups: combination.tagGroups,
+      excludedTagGroups: combination.excludedTagGroups,
+      projectId: projectId, statuses: statuses, cursor: cursor) else { return }
+    let known = Set(cards.map(\.id))
+    cards.append(contentsOf: page.cards.filter { !known.contains($0.id) })
+    self.cursor = page.nextCursor
+  }
+
+  @MainActor private func move(card: BoardCard, to combination: Combination) async {
+    let categoryTagIds = Set(tagDimensions.flatMap { [$0.category.id] + $0.allValueIds })
+    var nextTagIds = card.tagIds.filter { !categoryTagIds.contains($0) }
+    nextTagIds.append(contentsOf: combination.values.compactMap { $0?.id })
+    nextTagIds = Array(Set(nextTagIds)).sorted()
+    let currentTagIds = Array(Set(card.tagIds)).sorted()
+    guard nextTagIds != currentTagIds else { return }
+    let mappedStatus = config.statusMappings?[combination.id].flatMap(CardStatus.init(rawValue:))
+    let saved = await model.updateCard(card.id, title: card.title, content: card.content,
+      status: mappedStatus ?? card.status, flagged: card.flagged, tagIds: nextTagIds,
+      sourceCard: card)
+    if saved { await reload() }
+  }
+}
+
+private struct TagCombinationNewCardSheet: View {
+  @Environment(\.dismiss) private var dismiss
+  let combinationTitle: String
+  let save: (String, String) async -> Bool
+  @State private var title = ""
+  @State private var content = ""
+  @State private var saving = false
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section("标签组合") { Text(combinationTitle).foregroundStyle(.secondary) }
+        Section("标题") { TextField("卡片标题", text: $title) }
+        Section("内容") {
+          TextEditor(text: $content).frame(minHeight: 120)
+        }
+      }
+      .navigationTitle("添加卡片")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("添加") { Task { await persist() } }
+            .disabled(saving || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+      }
+      .overlay { if saving { ProgressView() } }
+    }
+  }
+
+  @MainActor private func persist() async {
+    saving = true
+    defer { saving = false }
+    if await save(title, content) { dismiss() }
+  }
+}
+
 private struct ProjectStatusView: View {
   @Environment(\.cardexRefreshFromCloud) private var refreshFromCloud
   @ObservedObject var model: CardexWorkspaceModel
@@ -2307,31 +3478,163 @@ private struct ProjectStatusView: View {
   @State private var selectedCard: BoardCard?
   @State private var loading = false
   @State private var loadingMore = false
-  @AppStorage("cardex.ios.status.statuses") private var statusesValue = "waiting,staged,in_progress,done,abandoned"
-  @AppStorage("cardex.ios.status.hide-repeats") private var hideRepeats = false
+  @State private var statusesValue = "waiting,staged,in_progress,done,abandoned"
+  @State private var mergeRepeats = true
 
   private let statuses: [(CardStatus, String)] = [
     (.staged, "未开始"), (.inProgress, "进行中"),
-    (.done, "已完成"), (.abandoned, "已放弃")
+    (.done, "已完成"), (.abandoned, "已暂停")
   ]
 
   var body: some View {
-    List {
+    VStack(spacing: 0) {
+      if !visibleKanbans.isEmpty { kanbanSwitcher }
+      Divider()
+      if visibleKanbans.isEmpty {
+        VStack(spacing: 12) {
+          Image(systemName: "rectangle.3.group").font(.system(size: 38)).foregroundStyle(.secondary)
+          Text("没有看板").font(.title3.bold())
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        TabView(selection: kanbanSelection) {
+          ForEach(visibleKanbans, id: \.id) { kanban in
+            statusList(for: kanban).tag(kanban.id)
+          }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .background(Color.secondary.opacity(0.035))
+      }
+    }
+    .navigationTitle("状态视图")
+    .toolbar {
+      ToolbarItem(placement: .topBarTrailing) {
+        Menu {
+          ForEach(statusFilterOptions, id: \.id) { option in
+            Button("\(selectedStatuses.contains(option.id) ? "✓ " : "")\(option.title)") {
+              toggleStatus(option.id)
+            }
+          }
+          Divider()
+          Toggle("合并重复", isOn: Binding(
+            get: { mergeRepeats },
+            set: { enabled in
+              mergeRepeats = enabled
+              Task { _ = await model.saveProjectStatusViewMergeRepeats(
+                projectId: projectId, enabled: enabled) }
+            }
+          ))
+        } label: {
+          Image(systemName: selectedStatuses.count == statusFilterOptions.count && !mergeRepeats
+            ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+        }
+      }
+    }
+    .overlay { if loading { ProgressView() } }
+    .task(id: projectId) {
+      statusesValue = UserDefaults.standard.string(forKey: statusPreferenceKey)
+        ?? "waiting,staged,in_progress,done,abandoned"
+      mergeRepeats = model.projectTagViewSettings[projectId]?.statusViewWaitingMergeRepeats != false
+    }
+    .task(id: "\(projectId)|\(statusesValue)|\(mergeRepeats)|\(model.remoteChangeVersion)") {
+      await reload()
+    }
+    .onChange(of: configuredMergeRepeats) { mergeRepeats = $0 }
+    .onChange(of: projectInboxVisible) { _ in ensureVisibleKanbanSelection() }
+    .onChange(of: model.kanbans.map(\.id)) { _ in ensureVisibleKanbanSelection() }
+    .sheet(isPresented: Binding(get: { selectedCard != nil }, set: { if !$0 { selectedCard = nil } }),
+      onDismiss: { Task { await reload() } }) {
+      if let card = selectedCard {
+        CardDetailSheet(model: model, card: card, kanbans: page?.boards ?? model.kanbans,
+          presented: Binding(get: { selectedCard != nil }, set: { if !$0 { selectedCard = nil } }))
+      }
+    }
+  }
+
+  private var projectInboxVisible: Bool {
+    model.projectTagViewSettings[projectId]?.projectInboxVisible != false
+  }
+
+  private var visibleKanbans: [KanbanShell] {
+    let projectKanbans = model.kanbans.filter { $0.projectId == projectId }
+    return projectInboxVisible ? projectKanbans
+      : projectKanbans.filter { !$0.id.hasPrefix("__cardex_project_inbox__:") }
+  }
+
+  private var kanbanSelection: Binding<String> {
+    Binding(get: {
+      model.selectedKanbanId.flatMap { selected in
+        visibleKanbans.contains(where: { $0.id == selected }) ? selected : nil
+      } ?? visibleKanbans.first?.id ?? ""
+    }, set: { id in
+      guard !id.isEmpty, id != model.selectedKanbanId else { return }
+      Task { await model.selectKanban(id) }
+    })
+  }
+
+  private var kanbanSwitcher: some View {
+    ScrollViewReader { proxy in
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(visibleKanbans, id: \.id) { kanban in
+            Button { Task { await model.selectKanban(kanban.id) } } label: {
+              HStack(spacing: 6) {
+                Circle().fill(Color.cardex(hex: kanban.color)).frame(width: 7, height: 7)
+                Text(kanban.displayTitle).lineLimit(1)
+                Text("\(kanban.cardCount)").font(.caption2).foregroundStyle(.secondary)
+              }
+              .font(.subheadline.weight(kanban.id == model.selectedKanbanId ? .semibold : .regular))
+              .foregroundStyle(kanban.id == model.selectedKanbanId ? Color.primary : Color.secondary)
+              .padding(.horizontal, 11).frame(height: 34)
+              .background(kanban.id == model.selectedKanbanId
+                ? Color.accentColor.opacity(0.13) : Color.clear, in: Capsule())
+              .overlay {
+                Capsule().stroke(kanban.id == model.selectedKanbanId
+                  ? Color.accentColor.opacity(0.45) : Color.secondary.opacity(0.18), lineWidth: 1)
+              }
+            }
+            .buttonStyle(.plain)
+            .id(kanban.id)
+          }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+      }
+      .onChange(of: model.selectedKanbanId) { id in
+        guard let id else { return }
+        withAnimation(.easeInOut(duration: 0.22)) { proxy.scrollTo(id, anchor: .center) }
+      }
+    }
+    .background(.bar)
+  }
+
+  private func ensureVisibleKanbanSelection() {
+    if let selected = model.selectedKanbanId,
+       visibleKanbans.contains(where: { $0.id == selected }) { return }
+    if let first = visibleKanbans.first {
+      Task { await model.selectKanban(first.id) }
+    } else {
+      model.clearKanbanSelection()
+    }
+  }
+
+  private func statusList(for kanban: KanbanShell) -> some View {
+    let cards = page?.cards.filter { $0.boardId == kanban.id } ?? []
+    return List {
       if let waiting = page?.statusCounts?.waiting, waiting > 0 {
-        Section("等待中 · \(waiting)") {
+        Section("项目等待中 · \(waiting)") {
           Text("等待状态由开始时间、依赖关系或顺序执行动态产生，卡片仍保留在其执行状态分组中。")
             .font(.caption).foregroundStyle(.secondary)
         }
       }
-      if page?.cards.isEmpty == true && !loading {
-        Text("项目中没有卡片").foregroundStyle(.secondary)
+      if cards.isEmpty && !loading {
+        Text("此看板没有符合条件的卡片").foregroundStyle(.secondary)
           .frame(maxWidth: .infinity, alignment: .center)
       }
       ForEach(statuses, id: \.0) { status, title in
-        let cards = page?.cards.filter { $0.status == status } ?? []
-        if !cards.isEmpty {
-          Section("\(title) · \(statusCount(status))") {
-            ForEach(cards, id: \.id) { card in
+        let statusCards = cards.filter { $0.status == status }
+        if !statusCards.isEmpty {
+          Section("\(title) · \(statusCards.count)") {
+            ForEach(statusCards, id: \.id) { card in
               CardexTaskRow(card: card, toggleCompletion: {
                 Task {
                   await model.toggleCardCompletion(card.id, sourceCard: card)
@@ -2355,39 +3658,13 @@ private struct ProjectStatusView: View {
         ProgressView().frame(maxWidth: .infinity).task { await loadMore() }
       }
     }
-    .navigationTitle("状态视图")
-    .toolbar {
-      ToolbarItem(placement: .topBarTrailing) {
-        Menu {
-          ForEach(statusFilterOptions, id: \.id) { option in
-            Button("\(selectedStatuses.contains(option.id) ? "✓ " : "")\(option.title)") {
-              toggleStatus(option.id)
-            }
-          }
-          Divider()
-          Toggle("隐藏重复", isOn: $hideRepeats)
-        } label: {
-          Image(systemName: selectedStatuses.count == statusFilterOptions.count && !hideRepeats
-            ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-        }
-      }
-    }
-    .overlay { if loading { ProgressView() } }
-    .task(id: "\(projectId)|\(statusesValue)|\(hideRepeats)|\(model.remoteChangeVersion)") { await reload() }
     .refreshable { await refreshFromCloud(); await reload() }
-    .sheet(isPresented: Binding(get: { selectedCard != nil }, set: { if !$0 { selectedCard = nil } }),
-      onDismiss: { Task { await reload() } }) {
-      if let card = selectedCard {
-        CardDetailSheet(model: model, card: card, kanbans: page?.boards ?? model.kanbans,
-          presented: Binding(get: { selectedCard != nil }, set: { if !$0 { selectedCard = nil } }))
-      }
-    }
   }
 
   @MainActor private func reload() async {
     loading = true
     page = await model.loadProjectStatusCards(projectId: projectId,
-      statuses: selectedStatuses, mergeWaitingRepeats: hideRepeats)
+      statuses: selectedStatuses, mergeWaitingRepeats: mergeRepeats)
     loading = false
   }
 
@@ -2396,7 +3673,7 @@ private struct ProjectStatusView: View {
     loadingMore = true
     defer { loadingMore = false }
     guard let next = await model.loadProjectStatusCards(projectId: projectId,
-      statuses: selectedStatuses, mergeWaitingRepeats: hideRepeats, cursor: cursor) else { return }
+      statuses: selectedStatuses, mergeWaitingRepeats: mergeRepeats, cursor: cursor) else { return }
     page = mergeGlobalCardPages(page, next)
   }
 
@@ -2413,7 +3690,7 @@ private struct ProjectStatusView: View {
 
   private var statusFilterOptions: [(id: String, title: String)] {
     [("waiting", "等待中"), ("staged", "未开始"), ("in_progress", "进行中"),
-      ("done", "已完成"), ("abandoned", "已放弃")]
+      ("done", "已完成"), ("abandoned", "已暂停")]
   }
   private var selectedStatuses: [String] {
     let values = Set(statusesValue.split(separator: ",").map(String.init))
@@ -2425,6 +3702,12 @@ private struct ProjectStatusView: View {
       if values.count > 1 { values.remove(id) }
     } else { values.insert(id) }
     statusesValue = statusFilterOptions.map { $0.id }.filter { values.contains($0) }.joined(separator: ",")
+    UserDefaults.standard.set(statusesValue, forKey: statusPreferenceKey)
+  }
+
+  private var statusPreferenceKey: String { "cardex.ios.status.statuses.\(projectId)" }
+  private var configuredMergeRepeats: Bool {
+    model.projectTagViewSettings[projectId]?.statusViewWaitingMergeRepeats != false
   }
 }
 
@@ -2607,24 +3890,59 @@ private struct ProjectNotesView: View {
   @State private var showingNewNote = false
   @State private var newNoteTitle = ""
   @State private var newNoteKanbanId: String?
+  @State private var newNoteParentId: String?
+  @State private var showingNewDirectory = false
+  @State private var newDirectoryTitle = ""
+  @State private var newDirectoryKanbanId: String?
+  @State private var newDirectoryParentId: String?
   @State private var workspaceEditor: WorkspaceEditorTarget?
   @State private var deletingKanban: KanbanShell?
+  @State private var movingEntry: BoardCard?
+  @State private var renamingEntry: BoardCard?
+  @State private var renameEntryTitle = ""
+  @State private var deletingEntry: BoardCard?
+  @State private var temporarilyVisibleContainerIds = Set<String>()
+  @State private var kanbanIdsBeforeEditor = Set<String>()
+  @State private var collapsedDirectoryIds = Set<String>()
 
-  private var filteredNotes: [BoardCard] {
-    let notes = page?.cards ?? []
-    guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return notes }
-    return notes.filter { $0.title.localizedCaseInsensitiveContains(query)
-      || $0.content.localizedCaseInsensitiveContains(query) }
+  private var filteredEntries: [BoardCard] {
+    let entries = page?.cards ?? []
+    let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    var visibleIds: Set<String>
+    if normalizedQuery.isEmpty {
+      visibleIds = Set(entries.map(\.id))
+    } else {
+      visibleIds = Set(entries.filter {
+        $0.title.localizedCaseInsensitiveContains(normalizedQuery)
+          || $0.content.localizedCaseInsensitiveContains(normalizedQuery)
+      }.map(\.id))
+      includeAncestors(of: visibleIds, entries: entries, in: &visibleIds)
+    }
+    if hideEmptyContainers {
+      let noteIds = Set(entries.filter { visibleIds.contains($0.id) && $0.cardType == .note }.map(\.id))
+      var noteTreeIds = noteIds
+      includeAncestors(of: noteIds, entries: entries, in: &noteTreeIds)
+      noteTreeIds.formUnion(temporarilyVisibleContainerIds)
+      includeAncestors(of: temporarilyVisibleContainerIds, entries: entries, in: &noteTreeIds)
+      visibleIds.formIntersection(noteTreeIds)
+    }
+    return entries.filter { visibleIds.contains($0.id) }
   }
 
   private var groupedNotes: [(KanbanShell, [BoardCard])] {
-    let byKanban = Dictionary(grouping: filteredNotes, by: \.boardId)
-    return (page?.boards ?? model.kanbans).map { kanban in (kanban, byKanban[kanban.id] ?? []) }
+    let byKanban = Dictionary(grouping: filteredEntries, by: \.boardId)
+    return (page?.boards ?? model.kanbans)
+      .map { kanban in (kanban, orderedOutline(byKanban[kanban.id] ?? [])) }
+      .filter { !hideEmptyContainers || !$0.1.isEmpty || temporarilyVisibleContainerIds.contains($0.0.id) }
+  }
+
+  private var hideEmptyContainers: Bool {
+    model.projectTagViewSettings[projectId]?.notesHideEmptyContainers == true
   }
 
   var body: some View {
     List {
-      if filteredNotes.isEmpty && !loading {
+      if filteredEntries.isEmpty && !loading {
         Text(query.isEmpty ? "项目中没有活动笔记" : "没有匹配的笔记")
           .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center)
       }
@@ -2632,23 +3950,86 @@ private struct ProjectNotesView: View {
         Section {
           if notes.isEmpty {
             Button("添加笔记到此看板", systemImage: "plus") {
-              newNoteKanbanId = kanban.id; newNoteTitle = ""; showingNewNote = true
+              prepareNewNote(kanbanId: kanban.id)
             }.foregroundStyle(.secondary)
           }
-          ForEach(notes, id: \.id) { note in
-            Button { selectedNote = note } label: {
-              HStack(alignment: .top, spacing: 11) {
-                Image(systemName: "note.text").foregroundStyle(.tint).padding(.top, 2)
-                VStack(alignment: .leading, spacing: 4) {
-                  Text(note.title).font(.body.weight(.medium)).foregroundStyle(.primary)
-                  if !note.content.isEmpty {
-                    Text(note.content).font(.caption).foregroundStyle(.secondary).lineLimit(3)
-                  }
+          ForEach(notes, id: \.id) { entry in
+            if entry.cardType == .directory || entry.isDirectory {
+              Button {
+                if collapsedDirectoryIds.contains(entry.id) {
+                  collapsedDirectoryIds.remove(entry.id)
+                } else {
+                  collapsedDirectoryIds.insert(entry.id)
+                }
+              } label: {
+                HStack(alignment: .center, spacing: 9) {
+                  Image(systemName: collapsedDirectoryIds.contains(entry.id)
+                    ? "chevron.right" : "chevron.down")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                  Image(systemName: "folder").foregroundStyle(.tint)
+                  Text(entry.title).font(.body.weight(.semibold)).foregroundStyle(.primary)
+                  Spacer()
+                }
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .padding(.leading, CGFloat(noteDepth(entry, among: notes)) * 18)
+              .padding(.vertical, 4)
+              .contextMenu {
+                Button("添加子笔记", systemImage: "note.text.badge.plus") {
+                  prepareNewNote(kanbanId: entry.boardId, parentId: entry.id)
+                }
+                Button("添加子目录", systemImage: "folder.badge.plus") {
+                  prepareNewDirectory(kanbanId: entry.boardId, parentId: entry.id)
+                }
+                Button("移动目录", systemImage: "folder") { movingEntry = entry }
+                Button("上移", systemImage: "arrow.up") { moveEntry(entry, offset: -1) }
+                  .disabled(!canMoveEntry(entry, offset: -1))
+                Button("下移", systemImage: "arrow.down") { moveEntry(entry, offset: 1) }
+                  .disabled(!canMoveEntry(entry, offset: 1))
+                Button("重命名目录", systemImage: "pencil") {
+                  renameEntryTitle = entry.title
+                  renamingEntry = entry
+                }
+                Divider()
+                Button("删除目录", systemImage: "trash", role: .destructive) {
+                  deletingEntry = entry
                 }
               }
-              .padding(.leading, CGFloat(noteDepth(note, among: notes)) * 18)
-              .padding(.vertical, 4)
-            }.buttonStyle(.plain)
+            } else {
+              Button { selectedNote = entry } label: {
+                HStack(alignment: .top, spacing: 11) {
+                  Image(systemName: "note.text").foregroundStyle(.tint).padding(.top, 2)
+                  VStack(alignment: .leading, spacing: 4) {
+                    Text(entry.title).font(.body.weight(.medium)).foregroundStyle(.primary)
+                    if !entry.content.isEmpty {
+                      Text(entry.content).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                    }
+                  }
+                }
+                .padding(.leading, CGFloat(noteDepth(entry, among: notes)) * 18)
+                .padding(.vertical, 4)
+              }
+              .buttonStyle(.plain)
+              .contextMenu {
+                Button("添加子笔记", systemImage: "note.text.badge.plus") {
+                  prepareNewNote(kanbanId: entry.boardId, parentId: entry.id)
+                }
+                Button("移动笔记", systemImage: "folder") { movingEntry = entry }
+                Button("上移", systemImage: "arrow.up") { moveEntry(entry, offset: -1) }
+                  .disabled(!canMoveEntry(entry, offset: -1))
+                Button("下移", systemImage: "arrow.down") { moveEntry(entry, offset: 1) }
+                  .disabled(!canMoveEntry(entry, offset: 1))
+                Button("重命名笔记", systemImage: "pencil") {
+                  renameEntryTitle = entry.title
+                  renamingEntry = entry
+                }
+                Divider()
+                Button("删除笔记", systemImage: "trash", role: .destructive) {
+                  deletingEntry = entry
+                }
+              }
+            }
           }
         } header: {
           HStack {
@@ -2656,7 +4037,10 @@ private struct ProjectNotesView: View {
             Spacer()
             if !kanban.id.hasPrefix("__cardex_project_inbox__:") {
               Menu {
-                Button("重命名看板") { workspaceEditor = .renameKanban(kanban) }
+                Button("重命名看板") {
+                  temporarilyVisibleContainerIds.insert(kanban.id)
+                  workspaceEditor = .renameKanban(kanban)
+                }
                 Button("归档看板") {
                   Task { if await model.setKanbanLifecycle(kanban, deleted: false) { await reload() } }
                 }
@@ -2676,10 +4060,23 @@ private struct ProjectNotesView: View {
       ToolbarItem(placement: .primaryAction) {
         Menu {
           Button("添加笔记", systemImage: "note.text.badge.plus") {
-            newNoteKanbanId = preferredNoteKanbanId; newNoteTitle = ""; showingNewNote = true
+            prepareNewNote(kanbanId: preferredNoteKanbanId)
           }
           Button("添加看板", systemImage: "rectangle.3.group.badge.plus") {
+            kanbanIdsBeforeEditor = Set((page?.boards ?? model.kanbans).map(\.id))
             workspaceEditor = .createKanban
+          }
+          Button("添加目录", systemImage: "folder.badge.plus") {
+            prepareNewDirectory(kanbanId: preferredNoteKanbanId)
+          }
+          Divider()
+          Button {
+            Task {
+              _ = await model.saveProjectNotesHideEmptyContainers(
+                projectId: projectId, hidden: !hideEmptyContainers)
+            }
+          } label: {
+            Label("隐藏空看板", systemImage: hideEmptyContainers ? "checkmark" : "rectangle")
           }
         } label: { Image(systemName: "plus") }
       }
@@ -2694,9 +4091,18 @@ private struct ProjectNotesView: View {
           presented: Binding(get: { selectedNote != nil }, set: { if !$0 { selectedNote = nil } }))
       }
     }
-    .sheet(item: $workspaceEditor, onDismiss: { Task { await reload() } }) { target in
+    .sheet(item: $workspaceEditor, onDismiss: { Task { await finishWorkspaceEditor() } }) { target in
       WorkspaceEntityEditor(model: model, target: target,
         presented: Binding(get: { workspaceEditor != nil }, set: { if !$0 { workspaceEditor = nil } }))
+    }
+    .sheet(isPresented: Binding(get: { movingEntry != nil }, set: { if !$0 { movingEntry = nil } })) {
+      if let entry = movingEntry {
+        HierarchyMoveSheet(model: model, entry: entry, kanbans: page?.boards ?? model.kanbans,
+          notes: page?.cards ?? []) {
+            movingEntry = nil
+            Task { await reload() }
+          }
+      }
     }
     .confirmationDialog("确认删除看板", isPresented: Binding(
       get: { deletingKanban != nil }, set: { if !$0 { deletingKanban = nil } }), titleVisibility: .visible) {
@@ -2714,14 +4120,68 @@ private struct ProjectNotesView: View {
         let title = newNoteTitle
         Task {
           guard let kanbanId = newNoteKanbanId ?? preferredNoteKanbanId,
-                let note = await model.addNote(title: title, kanbanId: kanbanId) else { return }
+                let note = await model.addNote(
+                  title: title, kanbanId: kanbanId, parentId: newNoteParentId) else { return }
           await reload()
           selectedNote = note
         }
       }.disabled(newNoteTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     } message: {
-      Text("新笔记会放入项目收件箱，并直接使用块编辑文档格式。")
+      Text(newNoteParentId == nil
+        ? "新笔记会放入所选看板，并直接使用块编辑文档格式。"
+        : "新笔记会成为当前笔记的子笔记，并直接使用块编辑文档格式。")
     }
+    .alert("新增目录", isPresented: $showingNewDirectory) {
+      TextField("目录名称", text: $newDirectoryTitle)
+      Button("取消", role: .cancel) {}
+      Button("创建") {
+        let title = newDirectoryTitle
+        Task {
+          guard let kanbanId = newDirectoryKanbanId ?? preferredNoteKanbanId,
+                let directory = await model.addDirectory(title: title, kanbanId: kanbanId,
+                  parentId: newDirectoryParentId) else { return }
+          temporarilyVisibleContainerIds.insert(directory.id)
+          await reload()
+        }
+      }.disabled(newDirectoryTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    } message: {
+      Text(newDirectoryParentId == nil ? "目录会放入所选看板。" : "目录会放在当前目录下面。")
+    }
+    .alert(renamingEntryIsDirectory ? "重命名目录" : "重命名笔记", isPresented: Binding(
+      get: { renamingEntry != nil }, set: { if !$0 { renamingEntry = nil } })) {
+        TextField(renamingEntryIsDirectory ? "目录名称" : "笔记标题", text: $renameEntryTitle)
+        Button("取消", role: .cancel) { renamingEntry = nil }
+        Button("保存") {
+          guard let entry = renamingEntry else { return }
+          let title = renameEntryTitle
+          renamingEntry = nil
+          if entry.cardType == .directory || entry.isDirectory {
+            temporarilyVisibleContainerIds.insert(entry.id)
+          }
+          Task {
+            if await model.updateCard(entry.id, title: title, content: entry.content,
+              status: entry.status, flagged: entry.flagged, sourceCard: entry) {
+              await reload()
+            }
+          }
+        }.disabled(renameEntryTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      } message: { Text("名称会同步到其他设备。") }
+    .confirmationDialog(deletingEntryIsDirectory ? "确认删除目录" : "确认删除笔记", isPresented: Binding(
+      get: { deletingEntry != nil }, set: { if !$0 { deletingEntry = nil } }),
+      titleVisibility: .visible) {
+        Button("删除", role: .destructive) {
+          guard let entry = deletingEntry else { return }
+          deletingEntry = nil
+          Task {
+            if await model.deleteCard(entry.id, sourceCard: entry) { await reload() }
+          }
+        }
+        Button("取消", role: .cancel) { deletingEntry = nil }
+      } message: {
+        Text(deletingEntryIsDirectory
+          ? "目录及其后代会进入已删除，可在数据管理中恢复。"
+          : "笔记会进入已删除，可在数据管理中恢复。")
+      }
   }
 
   @MainActor private func reload() async {
@@ -2742,9 +4202,73 @@ private struct ProjectNotesView: View {
     page = mergeGlobalCardPages(page, next)
   }
 
+  @MainActor private func finishWorkspaceEditor() async {
+    await reload()
+    guard !kanbanIdsBeforeEditor.isEmpty else { return }
+    let currentIds = Set((page?.boards ?? model.kanbans).map(\.id))
+    temporarilyVisibleContainerIds.formUnion(currentIds.subtracting(kanbanIdsBeforeEditor))
+    kanbanIdsBeforeEditor = []
+  }
+
   private var preferredNoteKanbanId: String? {
     let boards = page?.boards ?? model.kanbans
     return boards.first(where: { $0.id.hasPrefix("__cardex_project_inbox__:") })?.id ?? boards.first?.id
+  }
+
+  private var renamingEntryIsDirectory: Bool {
+    renamingEntry.map { $0.cardType == .directory || $0.isDirectory } == true
+  }
+
+  private var deletingEntryIsDirectory: Bool {
+    deletingEntry.map { $0.cardType == .directory || $0.isDirectory } == true
+  }
+
+  private func prepareNewNote(kanbanId: String?, parentId: String? = nil) {
+    if let parentId { collapsedDirectoryIds.remove(parentId) }
+    newNoteKanbanId = kanbanId
+    newNoteParentId = parentId
+    newNoteTitle = ""
+    showingNewNote = true
+  }
+
+  private func prepareNewDirectory(kanbanId: String?, parentId: String? = nil) {
+    if let parentId { collapsedDirectoryIds.remove(parentId) }
+    newDirectoryKanbanId = kanbanId
+    newDirectoryParentId = parentId
+    newDirectoryTitle = ""
+    showingNewDirectory = true
+  }
+
+  private func includeAncestors(of ids: Set<String>, entries: [BoardCard], in result: inout Set<String>) {
+    let byId = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+    for id in ids {
+      var parentId = byId[id]?.parentId
+      var visited = Set<String>()
+      while let current = parentId, let parent = byId[current], visited.insert(current).inserted {
+        result.insert(current)
+        parentId = parent.parentId
+      }
+    }
+  }
+
+  private func orderedOutline(_ entries: [BoardCard]) -> [BoardCard] {
+    let ids = Set(entries.map(\.id))
+    let children = Dictionary(grouping: entries, by: { $0.parentId })
+    func sorted(_ values: [BoardCard]) -> [BoardCard] {
+      values.sorted { $0.sort == $1.sort ? $0.id < $1.id : $0.sort < $1.sort }
+    }
+    var result: [BoardCard] = []
+    var visited = Set<String>()
+    func append(_ entry: BoardCard) {
+      guard visited.insert(entry.id).inserted else { return }
+      result.append(entry)
+      if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+         collapsedDirectoryIds.contains(entry.id) { return }
+      for child in sorted(children[entry.id] ?? []) { append(child) }
+    }
+    for root in sorted(entries.filter { $0.parentId == nil || !ids.contains($0.parentId!) }) { append(root) }
+    for orphan in sorted(entries) { append(orphan) }
+    return result
   }
 
   private func noteDepth(_ note: BoardCard, among notes: [BoardCard]) -> Int {
@@ -2757,6 +4281,119 @@ private struct ProjectNotesView: View {
       parentId = parent.parentId
     }
     return min(depth, 8)
+  }
+
+  private func siblings(of entry: BoardCard) -> [BoardCard] {
+    (page?.cards ?? []).filter { $0.boardId == entry.boardId && $0.parentId == entry.parentId }
+      .sorted { $0.sort == $1.sort ? $0.id < $1.id : $0.sort < $1.sort }
+  }
+
+  private func canMoveEntry(_ entry: BoardCard, offset: Int) -> Bool {
+    let values = siblings(of: entry)
+    guard let index = values.firstIndex(where: { $0.id == entry.id }) else { return false }
+    return values.indices.contains(index + offset)
+  }
+
+  private func moveEntry(_ entry: BoardCard, offset: Int) {
+    let values = siblings(of: entry)
+    guard let index = values.firstIndex(where: { $0.id == entry.id }),
+          values.indices.contains(index + offset) else { return }
+    let destinationIndex = index + offset
+    let newSort: Double
+    if offset < 0 {
+      let target = values[destinationIndex]
+      newSort = destinationIndex > 0
+        ? (values[destinationIndex - 1].sort + target.sort) / 2
+        : target.sort - 1
+    } else {
+      let target = values[destinationIndex]
+      newSort = destinationIndex + 1 < values.count
+        ? (target.sort + values[destinationIndex + 1].sort) / 2
+        : target.sort + 1
+    }
+    Task {
+      if await model.moveCard(entry.id, to: entry.boardId, parentId: entry.parentId,
+        sort: newSort, sourceCard: entry) { await reload() }
+    }
+  }
+}
+
+private struct HierarchyMoveSheet: View {
+  @ObservedObject var model: CardexWorkspaceModel
+  let entry: BoardCard
+  let kanbans: [KanbanShell]
+  let notes: [BoardCard]
+  let onComplete: () -> Void
+  @State private var kanbanId: String
+  @State private var parentId: String
+  @State private var saving = false
+
+  init(model: CardexWorkspaceModel, entry: BoardCard, kanbans: [KanbanShell],
+       notes: [BoardCard], onComplete: @escaping () -> Void) {
+    self.model = model
+    self.entry = entry
+    self.kanbans = kanbans
+    self.notes = notes
+    self.onComplete = onComplete
+    _kanbanId = State(initialValue: entry.boardId)
+    _parentId = State(initialValue: entry.parentId ?? "")
+  }
+
+  private var invalidParentIds: Set<String> {
+    var result = Set([entry.id])
+    var changed = true
+    while changed {
+      changed = false
+      for candidate in notes where candidate.parentId.map(result.contains) == true {
+        if result.insert(candidate.id).inserted { changed = true }
+      }
+    }
+    return result
+  }
+
+  private var availableParents: [BoardCard] {
+    notes.filter {
+      $0.boardId == kanbanId && !invalidParentIds.contains($0.id)
+        && (!(entry.cardType == .directory || entry.isDirectory)
+          || $0.cardType == .directory || $0.isDirectory)
+    }
+  }
+
+  private var isDirectory: Bool { entry.cardType == .directory || entry.isDirectory }
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Picker("看板", selection: $kanbanId) {
+          ForEach(kanbans, id: \.id) { Text($0.displayTitle).tag($0.id) }
+        }
+        Picker(isDirectory ? "上级目录" : "上级笔记或目录", selection: $parentId) {
+          Text("无（看板根层级）").tag("")
+          ForEach(availableParents, id: \.id) { Text($0.title).tag($0.id) }
+        }
+      }
+      .navigationTitle(isDirectory ? "移动目录" : "移动笔记")
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("取消") { onComplete() } }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("移动") {
+            saving = true
+            Task {
+              let success = await model.moveCard(entry.id, to: kanbanId,
+                parentId: parentId.isEmpty ? nil : parentId, sourceCard: entry)
+              saving = false
+              if success { onComplete() }
+            }
+          }.disabled(saving || kanbanId.isEmpty)
+        }
+      }
+      .onChange(of: kanbanId) { _ in
+        if !parentId.isEmpty && !availableParents.contains(where: { $0.id == parentId }) {
+          parentId = ""
+        }
+      }
+    }
+    .presentationDetents([.medium, .large])
   }
 }
 
@@ -2854,7 +4491,7 @@ private struct TagCardListView: View {
 
   private var statusOptions: [(id: String, title: String)] {
     [("waiting", "等待中"), ("staged", "未开始"), ("in_progress", "进行中"),
-      ("done", "已完成"), ("abandoned", "已放弃")]
+      ("done", "已完成"), ("abandoned", "已暂停")]
   }
   private var selectedStatuses: [String] {
     let values = Set(statusesValue.split(separator: ",").map(String.init))
@@ -3089,18 +4726,13 @@ private struct HabitEditorSheet: View {
           TextField("习惯名称", text: $title)
           Picker("执行方式", selection: $kind) {
             Text("每日一次").tag("boolean")
-            Text("计数").tag("count")
-            Text("时长").tag("duration")
+            Text("每日计数").tag("count")
+            Text("每日计量").tag("duration")
           }
           if kind != "boolean" {
             TextField("目标值", value: $targetValue, format: .number)
             if kind == "duration" {
-              Picker("单位", selection: $unit) {
-                Text("分钟").tag("minute")
-                Text("小时").tag("hour")
-              }
-            } else {
-              TextField("单位", text: $unit)
+              TextField("计量单位", text: $unit)
             }
           }
           Picker("所属项目", selection: $projectId) {
@@ -3131,6 +4763,7 @@ private struct HabitEditorSheet: View {
         ToolbarItem(placement: .confirmationAction) {
           Button("保存") { save() }
             .disabled(saving || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              || kind == "duration" && unit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
               || !scheduleIsValid)
         }
       }
@@ -3140,7 +4773,8 @@ private struct HabitEditorSheet: View {
   private func save() {
     saving = true
     let normalizedKind = kind == "boolean" ? "boolean" : kind
-    let normalizedUnit = normalizedKind == "boolean" ? "" : (normalizedKind == "duration" && unit.isEmpty ? "minute" : unit)
+    let normalizedUnit = normalizedKind == "count" ? "次"
+      : normalizedKind == "duration" ? unit.trimmingCharacters(in: .whitespacesAndNewlines) : ""
     let input = HabitInput(title: title.trimmingCharacters(in: .whitespacesAndNewlines),
       kind: normalizedKind, targetValue: normalizedKind == "boolean" ? 1 : max(1, targetValue),
       unit: normalizedUnit, color: habit?.color ?? "#4f9688",
@@ -3223,7 +4857,7 @@ private struct WorkspaceStatisticsView: View {
             metric(title: "未开始", value: projectStatistics?.statusCounts.staged, symbol: "circle")
             metric(title: "进行中", value: projectStatistics?.statusCounts.in_progress, symbol: "play.circle")
             metric(title: "已完成", value: projectStatistics?.statusCounts.done, symbol: "checkmark.circle")
-            metric(title: "已放弃", value: projectStatistics?.statusCounts.abandoned, symbol: "minus.circle")
+            metric(title: "已暂停", value: projectStatistics?.statusCounts.abandoned, symbol: "minus.circle")
           }
           if let statistics = projectStatistics {
             HStack(spacing: 14) {
@@ -3600,8 +5234,25 @@ private struct CardexTaskRow: View {
 }
 
 #if os(iOS)
+@MainActor
+private final class IOSBlockNoteEditorBridge: ObservableObject {
+  weak var webView: WKWebView?
+
+  func snapshot() async -> [String: JSONValue]? {
+    guard let webView else { return nil }
+    do {
+      let result = try await webView.evaluateJavaScript("JSON.stringify(doc)")
+      guard let raw = result as? String, let data = raw.data(using: .utf8) else { return nil }
+      return try JSONDecoder().decode([String: JSONValue].self, from: data)
+    } catch {
+      return nil
+    }
+  }
+}
+
 private struct IOSBlockNoteEditor: UIViewRepresentable {
   @Binding var document: [String: JSONValue]
+  let bridge: IOSBlockNoteEditorBridge
 
   func makeCoordinator() -> Coordinator { Coordinator(document: $document) }
 
@@ -3614,6 +5265,7 @@ private struct IOSBlockNoteEditor: UIViewRepresentable {
     view.isOpaque = false
     view.backgroundColor = .clear
     view.scrollView.backgroundColor = .clear
+    bridge.webView = view
     context.coordinator.load(document, in: view)
     return view
   }
@@ -3667,7 +5319,6 @@ private struct IOSBlockNoteEditor: UIViewRepresentable {
       </style></head><body><div id='toolbar'>
       <button onclick="addBlock('paragraph')">＋ 段落</button><button onclick="addBlock('heading')">标题</button>
       <button onclick="addBlock('bullet_list_item')">列表</button><button onclick="addBlock('task_list_item')">待办</button>
-      <button onclick="addBlock('blockquote')">引用</button><button onclick="addBlock('code_block')">代码</button>
       </div><main id='root'></main>
       <script>
       const bytes=Uint8Array.from(atob('(payload)'),c=>c.charCodeAt(0));let doc=JSON.parse(new TextDecoder().decode(bytes));
@@ -3734,6 +5385,10 @@ private struct CardDetailSheet: View {
   @State private var noteSaveTask: Task<Void, Never>?
   @State private var noteSaveInFlight = false
   @State private var noteSaveStatus = ""
+  @State private var confirmingDiscardNote = false
+#if os(iOS)
+  @StateObject private var noteEditorBridge = IOSBlockNoteEditorBridge()
+#endif
   @State private var references: [CardReference] = []
   @State private var backlinks: [EntityBacklink] = []
   @State private var waitingReasons: [String] = []
@@ -3783,7 +5438,8 @@ private struct CardDetailSheet: View {
           if card.cardType == .note {
             if let noteDraft {
 #if os(iOS)
-              IOSBlockNoteEditor(document: Binding(get: { noteDraft }, set: { self.noteDraft = $0 }))
+              IOSBlockNoteEditor(document: Binding(get: { noteDraft }, set: { self.noteDraft = $0 }),
+                bridge: noteEditorBridge)
                 .frame(minHeight: 320)
 #else
               TextEditor(text: $content).frame(minHeight: 220)
@@ -3806,7 +5462,7 @@ private struct CardDetailSheet: View {
             Text("未开始").tag(CardStatus.staged)
             Text("进行中").tag(CardStatus.inProgress)
             Text("已完成").tag(CardStatus.done)
-            Text("已放弃").tag(CardStatus.abandoned)
+            Text("已暂停").tag(CardStatus.abandoned)
           }
           Toggle("重要", isOn: $flagged)
           }
@@ -4029,14 +5685,15 @@ private struct CardDetailSheet: View {
       .navigationTitle(card.cardType == .note ? "笔记详情" : "卡片详情")
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button("取消") {
+          Button {
             if card.cardType == .note {
               Task { await flushNoteAndDismiss() }
             } else {
               presented = false
             }
+          } label: {
+            Label("返回", systemImage: "chevron.left")
           }
-          .disabled(card.cardType == .note && noteSaveInFlight)
         }
         ToolbarItemGroup(placement: .confirmationAction) {
           if canAddChild {
@@ -4070,6 +5727,7 @@ private struct CardDetailSheet: View {
               let documentSaved: Bool
               if note {
                 noteSaveTask?.cancel()
+                await captureLatestNoteDraft()
                 await saveNoteDraftIfNeeded()
                 documentSaved = noteDocument != nil && noteDraft != nil
                   && digest(noteDraft!) == digest(noteDocument!.document)
@@ -4097,6 +5755,13 @@ private struct CardDetailSheet: View {
         } }
         Button("取消", role: .cancel) {}
       } message: { Text("“\(card.title)”将移到已删除。") }
+      .confirmationDialog("笔记尚未保存", isPresented: $confirmingDiscardNote,
+        titleVisibility: .visible) {
+        Button("继续编辑", role: .cancel) {}
+        Button("不保存并返回", role: .destructive) { presented = false }
+      } message: {
+        Text("当前修改未能保存。你可以继续编辑并重试，或者放弃这次尚未保存的修改后返回。")
+      }
     }
     .task {
       async let loadedChildren = model.loadChildren(of: card.id)
@@ -4124,7 +5789,10 @@ private struct CardDetailSheet: View {
     .onChange(of: scenePhase) { phase in
       guard card.cardType == .note, phase != .active else { return }
       noteSaveTask?.cancel()
-      Task { await saveNoteDraftIfNeeded() }
+      Task {
+        await captureLatestNoteDraft()
+        await saveNoteDraftIfNeeded()
+      }
     }
     .interactiveDismissDisabled(card.cardType == .note && (noteSaveInFlight || noteIsDirty))
     .onDisappear {
@@ -4206,19 +5874,35 @@ private struct CardDetailSheet: View {
     }
   }
 
+  @MainActor private func captureLatestNoteDraft() async {
+#if os(iOS)
+    guard card.cardType == .note, let snapshot = await noteEditorBridge.snapshot() else { return }
+    noteDraft = snapshot
+#endif
+  }
+
   @MainActor private func flushNoteAndDismiss() async {
     noteSaveTask?.cancel()
+    await captureLatestNoteDraft()
     // The debounce may already have submitted a write. Wait for that exact write
     // before comparing the latest editor draft, otherwise a quick close can miss
     // characters typed while the previous request was in flight.
-    while noteSaveInFlight {
+    var attempts = 0
+    while noteSaveInFlight && attempts < 160 {
       try? await Task.sleep(nanoseconds: 50_000_000)
+      attempts += 1
+    }
+    guard !noteSaveInFlight else {
+      noteSaveStatus = "保存超时"
+      confirmingDiscardNote = true
+      return
     }
     await saveNoteDraftIfNeeded()
     if !noteSaveInFlight && !noteIsDirty {
       presented = false
     } else {
       noteSaveStatus = "保存失败，请重试"
+      confirmingDiscardNote = true
     }
   }
 
@@ -4524,7 +6208,7 @@ private struct NewTaskSheet: View {
               Text("未开始").tag(CardStatus.staged)
               Text("进行中").tag(CardStatus.inProgress)
               Text("已完成").tag(CardStatus.done)
-              Text("已放弃").tag(CardStatus.abandoned)
+              Text("已暂停").tag(CardStatus.abandoned)
             }
             Toggle("重要", isOn: $flagged)
           }

@@ -196,7 +196,12 @@ public struct HabitWithStats: Codable, Sendable {
   public let currentStreak: Int64
   public let longestStreak: Int64
   public let completionRate30: Double
-  public init(id: String, title: String, kind: String, targetValue: Double, unit: String, color: String, weekdays: [Int64], monthDays: [Int64], startDate: String, endDate: String?, projectId: String?, archivedAt: String?, deletedAt: String?, createdAt: String, updatedAt: String, recordVersion: Int64, syncRevision: Int64, currentStreak: Int64, longestStreak: Int64, completionRate30: Double) {
+  public let statisticsPlannedDays: Int64
+  public let statisticsCompletedDays: Int64
+  public let statisticsCompletionRate: Double
+  public let statisticsTotalValue: Double
+  public let statisticsAverageValue: Double
+  public init(id: String, title: String, kind: String, targetValue: Double, unit: String, color: String, weekdays: [Int64], monthDays: [Int64], startDate: String, endDate: String?, projectId: String?, archivedAt: String?, deletedAt: String?, createdAt: String, updatedAt: String, recordVersion: Int64, syncRevision: Int64, currentStreak: Int64, longestStreak: Int64, completionRate30: Double, statisticsPlannedDays: Int64, statisticsCompletedDays: Int64, statisticsCompletionRate: Double, statisticsTotalValue: Double, statisticsAverageValue: Double) {
     self.id = id
     self.title = title
     self.kind = kind
@@ -217,6 +222,11 @@ public struct HabitWithStats: Codable, Sendable {
     self.currentStreak = currentStreak
     self.longestStreak = longestStreak
     self.completionRate30 = completionRate30
+    self.statisticsPlannedDays = statisticsPlannedDays
+    self.statisticsCompletedDays = statisticsCompletedDays
+    self.statisticsCompletionRate = statisticsCompletionRate
+    self.statisticsTotalValue = statisticsTotalValue
+    self.statisticsAverageValue = statisticsAverageValue
   }
 }
 
@@ -854,17 +864,72 @@ public struct ImportantCardQuery: Codable, Sendable {
   }
 }
 
+public struct NowCardQuery: Codable, Sendable {
+  public let projectIds: [String]
+  public let now: String
+  public let focusCardId: String?
+  public let todayCardIds: [String]
+  public let skippedCardIds: [String]?
+  public let limit: Int64
+  public init(projectIds: [String], now: String, focusCardId: String?, todayCardIds: [String], skippedCardIds: [String]?, limit: Int64) {
+    self.projectIds = projectIds
+    self.now = now
+    self.focusCardId = focusCardId
+    self.todayCardIds = todayCardIds
+    self.skippedCardIds = skippedCardIds
+    self.limit = limit
+  }
+}
+
+public struct NowCandidate: Codable, Sendable {
+  public let cardId: String
+  public let queue: String
+  public let signals: [String]
+  public let unblocksTaskCount: Int64
+  public let recentlyFocusedAt: String?
+  public init(cardId: String, queue: String, signals: [String], unblocksTaskCount: Int64, recentlyFocusedAt: String?) {
+    self.cardId = cardId
+    self.queue = queue
+    self.signals = signals
+    self.unblocksTaskCount = unblocksTaskCount
+    self.recentlyFocusedAt = recentlyFocusedAt
+  }
+}
+
+public struct NowCardPage: Codable, Sendable {
+  public let cards: [BoardCard]
+  public let boards: [KanbanShell]
+  public let candidates: [NowCandidate]
+  public let recentNoteIds: [String]
+  public let total: Int64
+  public let nextCursor: GlobalCardPageCursor?
+  public init(cards: [BoardCard], boards: [KanbanShell], candidates: [NowCandidate], recentNoteIds: [String], total: Int64, nextCursor: GlobalCardPageCursor?) {
+    self.cards = cards
+    self.boards = boards
+    self.candidates = candidates
+    self.recentNoteIds = recentNoteIds
+    self.total = total
+    self.nextCursor = nextCursor
+  }
+}
+
 public struct TagCardQuery: Codable, Sendable {
   public let tagIds: [String]
   public let projectIds: [String]
+  public let tagGroups: [[String]]?
+  public let excludedTagGroups: [[String]]?
   public let statuses: [String]
+  public let matchAll: Bool?
   public let now: String
   public let cursor: GlobalCardPageCursor?
   public let limit: Int64
-  public init(tagIds: [String], projectIds: [String], statuses: [String], now: String, cursor: GlobalCardPageCursor?, limit: Int64) {
+  public init(tagIds: [String], projectIds: [String], tagGroups: [[String]]?, excludedTagGroups: [[String]]?, statuses: [String], matchAll: Bool?, now: String, cursor: GlobalCardPageCursor?, limit: Int64) {
     self.tagIds = tagIds
     self.projectIds = projectIds
+    self.tagGroups = tagGroups
+    self.excludedTagGroups = excludedTagGroups
     self.statuses = statuses
+    self.matchAll = matchAll
     self.now = now
     self.cursor = cursor
     self.limit = limit

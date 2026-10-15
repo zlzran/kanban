@@ -1,18 +1,17 @@
 import type { MutableRefObject, Dispatch, SetStateAction } from 'react'
 import { useMemo, useRef } from 'react'
-import type { BoardState, Board, BoardCard, BoardStatus, CardMutationPatch, ChildMode, Project, CardTag, ChildDisplay, DataManagementItem, DataManagementLocateTarget, SearchResult, ThemePalette, SavedTheme, DatabaseInfo, BoardParentDisplay, BoardFilter, TagViewConfig } from '../../../shared/types'
+import type { BoardState, Board, BoardCard, BoardStatus, CardMutationPatch, ChildMode, Project, CardTag, ChildDisplay, DataManagementItem, DataManagementLocateTarget, SearchResult, ThemePalette, SavedTheme, DatabaseInfo, BoardParentDisplay, BoardFilter, TagViewConfig, FocusAllocationTarget } from '../../../shared/types'
 import { DEFAULT_FILTER, INBOX_FILTER, INBOX_BOARD_ID, INBOX_BOARD_TITLE, DEFAULT_THEME_PALETTE, COLORS, FREE_CARD_LIMIT_PER_PROJECT, FREE_PROJECT_LIMIT, NOTES_VIEW_ID, isInboxBoardId, projectInboxBoardId } from '../../../shared/constants'
 import { normalizeThemePalette, newCard } from '../../../shared/normalizers'
 import { uid, calculateFocusCredit, canUseStructuralParent, countProjectCards, countWorkspaceProjects, countsTowardCardQuota, createRepeatOccurrenceCard, expandRepeatCards, formatFocusDecimal, nextRepeatOccurrence } from '../../../shared/utils'
 import { cardTypeOf, effectiveLifecycleOf, lifecycleStatusOf } from '../../../shared/utils/cardModel'
 import { cardFilterStatus, cardStartBlockersFromExecutionContext, dateTimeInputValue, defaultRepeatStartValue, formatScheduleDateTime } from '../domain/cardLifecycle'
 import { boardListDescription, cardCountDescription } from '../domain/deletionImpact'
-import { showAppAlert, showAppChoice, showAppConfirm } from '../components/feedback/AppDialogPopover'
+import { showAppAlert, showAppChoice, showAppConfirm, showFocusEndConfirm } from '../components/feedback/AppDialogPopover'
 import { formatLocalized, localize, localizeGeneratedName } from '../contexts/LanguageContext'
 import { applyCardPatch } from '../../../application/cards/applyCardPatch'
 import { workspaceRepository } from '../platform/electronWorkspaceRepository'
 import { syncService } from '../platform/electronSyncService'
-import { markMetadataOnlyCardChange } from '../hooks/useWorkspaceIndexes'
 import { cardMutationPatchBetween } from '../domain/cardMutationPatch'
 import { boardMutationPatchBetween } from '../domain/boardMutationPatch'
 
@@ -66,7 +65,7 @@ export interface BoardAppOperationsCtx {
   setDragCardTargetBoardId: Dispatch<SetStateAction<string | null>>
   setNow: Dispatch<SetStateAction<number>>
   setStorageSwitching: Dispatch<SetStateAction<boolean>>
-  setView: Dispatch<SetStateAction<'boards' | 'inbox' | 'flagged' | 'overdue' | 'habits' | 'tags' | 'statistics' | 'settings'>>
+  setView: Dispatch<SetStateAction<'boards' | 'inbox' | 'now' | 'flagged' | 'overdue' | 'habits' | 'tags' | 'statistics' | 'settings'>>
   setBoardDisplaySelections: Dispatch<SetStateAction<Record<string, BoardParentDisplay>>>
   setThemeEditor: Dispatch<SetStateAction<{ themeId: string | null; previousActiveThemeId: string; previousDraft: ThemePalette } | null>>
   setSearchOpen: Dispatch<SetStateAction<boolean>>
@@ -139,6 +138,7 @@ export interface BoardAppOperations {
   startFocus: (cardId: string) => Promise<void>
   startBoardFocus: (boardId: string) => void
   startProjectFocus: (projectId: string) => void
+  startGlobalFocus: () => void
   pauseFocus: () => void
   stopFocus: () => Promise<void>
   selectDatabase: (mode: 'create' | 'choose' | 'default' | 'delete', value?: string, parentDirectory?: string) => Promise<DatabaseInfo | null>
@@ -176,7 +176,6 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
         if ((existing.recordVersion || 0) > (card.recordVersion || 0)) return board
         const cards = [...board.cards]
         cards[index] = { ...existing, ...card }
-        markMetadataOnlyCardChange(cards, card.id)
         changed = true
         return { ...board, cards }
       })
@@ -439,7 +438,6 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
         if (cardIndex < 0) return current
         const cards = [...board.cards]
         cards[cardIndex] = { ...cards[cardIndex], tagIds, updatedAt }
-        markMetadataOnlyCardChange(cards, cardId)
         const boards = [...current.boards]
         boards[boardIndex] = { ...board, cards }
         return {
@@ -545,7 +543,11 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     if (!residentCard && currentCard) {
       let promoted = false
       const boards = current.boards.map((board) => {
-        if (board.id !== currentCard.boardId || board.cards.some((card) => card.id === cardId)) return board
+        if (board.id !== currentCard.boardId) return board
+        if (board.cards.some((card) => card.id === cardId)) {
+          promoted = true
+          return board
+        }
         promoted = true
         return { ...board, cards: [...board.cards, currentCard] }
       })
@@ -605,9 +607,6 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
           }
           return next
         })
-        if (!shouldExpandRepeats && patch.status !== 'deleted') {
-          markMetadataOnlyCardChange(cards, cardId)
-        }
         return { ...board, cards }
       }), focus: current.focus && (current.focus.targetType || 'card') === 'card' && deletedBranchIds.has(current.focus.cardId) ? null : current.focus }
       const result = shouldExpandRepeats ? expandRepeatCards(next) : next
@@ -1619,11 +1618,11 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     const tag = ctx.state.tags.find((item) => item.id === tagId)
     const impact = await workspaceRepository.loadPermanentDeletionImpact('tag', tagId)
     if (!tag || !await showAppConfirm({
-      title: localize('确认删除 Tag', 'Confirm tag deletion'),
-      message: formatLocalized('“{tag}”将移到已删除，卡片关联会保留，恢复 Tag 后自动恢复显示。\n\n{boards}\n{cards}', '“{tag}” will be moved to Deleted. Card associations are preserved and reappear when the tag is restored.\n\n{boards}\n{cards}', {
+      title: localize('确认取消 Tag', 'Confirm canceling tag'),
+      message: formatLocalized('“{tag}”将移到已取消，卡片关联会保留，恢复 Tag 后自动恢复显示。\n\n{boards}\n{cards}', '“{tag}” will be moved to Canceled. Card associations are preserved and reappear when the tag is restored.\n\n{boards}\n{cards}', {
         tag: localizeGeneratedName(tag.title, tag.titleAutoGenerated), boards: boardListDescription(impact), cards: cardCountDescription(impact)
       }),
-      confirmLabel: localize('删除', 'Delete'),
+      confirmLabel: localize('取消', 'Cancel tag'),
       danger: true,
       verificationText: impact.totalCardCount > 10 ? localizeGeneratedName(tag.title, tag.titleAutoGenerated) : undefined
     })) return
@@ -2119,7 +2118,6 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       boards: current.boards.map((board) => {
         if (board.id !== currentCard.boardId) return board
         const cards = board.cards.map((card) => card.id === cardId ? nextCard : card)
-        markMetadataOnlyCardChange(cards, cardId)
         return { ...board, cards }
       }),
       incrementalPersistenceVersion: (current.incrementalPersistenceVersion || 0) + 1
@@ -2176,11 +2174,12 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       if (current.focus?.running) return current
       const durationMs = current.focus?.durationMs || current.focusSettings.durationMinutes * 60 * 1000
       const remainingMs = current.focus?.remainingMs || durationMs
-      const updatedAt = new Date().toISOString()
+      const timestamp = Date.now()
+      const updatedAt = new Date(timestamp).toISOString()
       const boards = current.boards.map((board) => ({ ...board, cards: board.cards.map((item) => {
-        return startResult.forceTimeIds.has(item.id) ? { ...item, availableAt: dateTimeInputValue(new Date()), startedAt: item.startedAt || updatedAt, updatedAt } : item
+        return startResult.forceTimeIds.has(item.id) ? { ...item, availableAt: dateTimeInputValue(new Date(timestamp)), startedAt: item.startedAt || updatedAt, updatedAt } : item
       }) }))
-      return expandRepeatCards({ ...current, boards, focus: { cardId, targetType: 'card', startedAt: Date.now(), endsAt: Date.now() + remainingMs, remainingMs, durationMs, running: true } })
+      return expandRepeatCards({ ...current, boards, focus: { cardId, targetType: 'card', startedAt: timestamp, endsAt: timestamp + remainingMs, remainingMs, durationMs, running: true } })
     })
     ctx.setNow(Date.now())
     ctx.showNotice(formatLocalized('已经开始推进卡片“{card}”', 'Started focusing card “{card}”', { card: localizeGeneratedName(card.title || '无标题', card.titleAutoGenerated) }))
@@ -2224,6 +2223,23 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     ctx.showNotice(formatLocalized('已经开始推进项目“{project}”', 'Started focusing project “{project}”', { project: localizeGeneratedName(project.title, project.titleAutoGenerated) }))
   }
 
+  function startGlobalFocus(): void {
+    if (ctx.state?.focus && ctx.state.focus.targetType !== 'global') {
+      void showAppAlert({ title: localize('已有推进正在进行', 'A focus session is already active'), message: localize('请先结束当前推进，再开始新的推进。', 'End the current focus session before starting another one.') })
+      return
+    }
+    ctx.setState((current) => {
+      if (!current || (current.focus && current.focus.targetType !== 'global')) return current
+      if (current.focus?.running) return current
+      const durationMs = current.focus?.durationMs || current.focusSettings.durationMinutes * 60 * 1000
+      const remainingMs = current.focus?.remainingMs || durationMs
+      const timestamp = Date.now()
+      return { ...current, focus: { cardId: '__global_focus__', targetType: 'global', startedAt: timestamp, endsAt: timestamp + remainingMs, remainingMs, durationMs, running: true } }
+    })
+    ctx.setNow(Date.now())
+    ctx.showNotice(localize('已经开始全局推进', 'Started global focus'))
+  }
+
   function pauseFocus(): void {
     const focus = ctx.state?.focus
     const targetType = focus?.targetType || 'card'
@@ -2236,6 +2252,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     if (card) ctx.showNotice(formatLocalized('卡片“{card}”的推进已经暂停', 'Focus paused for card “{card}”', { card: localizeGeneratedName(card.title || '无标题', card.titleAutoGenerated) }))
     if (board) ctx.showNotice(formatLocalized('看板“{board}”的推进已经暂停', 'Focus paused for board “{board}”', { board: localizeGeneratedName(board.title, board.titleAutoGenerated) }))
     if (project) ctx.showNotice(formatLocalized('项目“{project}”的推进已经暂停', 'Focus paused for project “{project}”', { project: localizeGeneratedName(project.title, project.titleAutoGenerated) }))
+    if (focus?.targetType === 'global') ctx.showNotice(localize('全局推进已经暂停', 'Global focus paused'))
   }
 
   async function stopFocus(): Promise<void> {
@@ -2244,26 +2261,50 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     const durationMs = focus.durationMs || ctx.state.focusSettings.durationMinutes * 60 * 1000
     const remainingMs = focus.running ? Math.max(0, focus.endsAt - Date.now()) : focus.remainingMs
     const credit = calculateFocusCredit(durationMs, remainingMs)
-    const confirmed = await showAppConfirm({
+    const currentFocusBoard = focus.targetType === 'board' ? ctx.state.boards.find((board) => board.id === focus.cardId)
+      : (focus.targetType || 'card') === 'card' ? ctx.state.boards.find((board) => board.cards.some((card) => card.id === focus.cardId)) : undefined
+    const currentFocusCard = (focus.targetType || 'card') === 'card'
+      ? currentFocusBoard?.cards.find((card) => card.id === focus.cardId) : undefined
+    const currentFocusProjectId = focus.targetType === 'project' ? focus.cardId : currentFocusBoard?.projectId || null
+    const currentFocusProject = currentFocusProjectId ? ctx.state.projects.find((project) => project.id === currentFocusProjectId) : undefined
+    const initialTarget: FocusAllocationTarget | null = focus.targetType === 'global' ? null : focus.targetType === 'project' && currentFocusProject ? {
+      id: currentFocusProject.id, type: 'project', title: currentFocusProject.title,
+      titleAutoGenerated: currentFocusProject.titleAutoGenerated, projectId: currentFocusProject.id,
+      projectTitle: currentFocusProject.title, boardId: null, boardTitle: null, updatedAt: currentFocusProject.updatedAt
+    } : focus.targetType === 'board' && currentFocusBoard ? {
+      id: currentFocusBoard.id, type: 'board', title: currentFocusBoard.title,
+      titleAutoGenerated: currentFocusBoard.titleAutoGenerated, projectId: currentFocusBoard.projectId,
+      projectTitle: currentFocusProject?.title || null, boardId: currentFocusBoard.id,
+      boardTitle: currentFocusBoard.title, updatedAt: currentFocusBoard.updatedAt || new Date().toISOString()
+    } : currentFocusCard && currentFocusBoard ? {
+      id: currentFocusCard.id, type: 'card', title: currentFocusCard.title,
+      titleAutoGenerated: currentFocusCard.titleAutoGenerated, projectId: currentFocusBoard.projectId || null,
+      projectTitle: currentFocusProject?.title || null, boardId: currentFocusBoard.id,
+      boardTitle: currentFocusBoard.title, updatedAt: currentFocusCard.updatedAt || new Date().toISOString()
+    } : null
+    const dialogOptions = {
       title: localize('确认结束并记录推进', 'Confirm ending and recording this focus session'),
       message: formatLocalized('本次推进 {minutes} 分钟，折合 {pomodoros} 个番茄。', 'This session lasted {minutes} minutes, equal to {pomodoros} pomodoros.', { minutes: formatFocusDecimal(credit.elapsedMinutes), pomodoros: formatFocusDecimal(credit.pomodoros) }),
       confirmLabel: localize('结束并计入', 'End and record')
-    })
-    if (!confirmed) return
+    }
+    const confirmation = await showFocusEndConfirm({ ...dialogOptions, projects: ctx.activeProjects, initialTarget })
+    if (!confirmation) return
+    if (confirmation === 'discard') {
+      ctx.setState((current) => current?.focus ? { ...current, focus: null } : current)
+      return
+    }
+    const allocationTarget = typeof confirmation === 'object' ? confirmation : null
     const creditedMinutes = credit.elapsedMinutes
     const completedAt = new Date().toISOString()
     const focusRecordId = uid()
-    const focusProjectId = focus.targetType === 'project'
-      ? focus.cardId
-      : focus.targetType === 'board'
-        ? ctx.state.boards.find((board) => board.id === focus.cardId)?.projectId || null
-        : ctx.state.boards.find((board) => board.cards.some((card) => card.id === focus.cardId))?.projectId || null
-    const focusBoardId = focus.targetType === 'board' ? focus.cardId
-      : (focus.targetType || 'card') === 'card' ? ctx.boardIdByCardId.get(focus.cardId) || null : null
+    const recordedTargetType: 'project' | 'board' | 'card' | 'global' = allocationTarget?.type || 'global'
+    const recordedTargetId = allocationTarget?.id || '__global_focus__'
+    const focusProjectId = allocationTarget?.projectId || null
+    const focusBoardId = allocationTarget?.boardId || null
     const focusRecord = {
       id: focusRecordId,
-      targetType: focus.targetType || 'card',
-      targetId: focus.cardId,
+      targetType: recordedTargetType,
+      targetId: recordedTargetId,
       projectId: focusProjectId,
       completedAt,
       minutes: creditedMinutes,
@@ -2281,15 +2322,15 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       ...current,
       focus: null,
       focusRecords: [...current.focusRecords, focusRecord],
-      projects: focus.targetType === 'project' ? current.projects.map((project) => project.id === focus.cardId
+      projects: recordedTargetType === 'project' ? current.projects.map((project) => project.id === recordedTargetId
         ? { ...project, focusMinutes: project.focusMinutes + creditedMinutes, pomodoroCount: project.pomodoroCount + credit.pomodoros }
         : project) : current.projects,
       boards: focusBoardId ? current.boards.map((board) => board.id !== focusBoardId ? board : ({
         ...board,
-        ...(focus.targetType === 'board'
+        ...(recordedTargetType === 'board'
           ? { focusMinutes: board.focusMinutes + creditedMinutes, pomodoroCount: board.pomodoroCount + credit.pomodoros }
           : {}),
-        cards: board.cards.map((card) => (focus.targetType || 'card') === 'card' && card.id === focus.cardId
+        cards: board.cards.map((card) => recordedTargetType === 'card' && card.id === recordedTargetId
           ? { ...card, focusMinutes: card.focusMinutes + creditedMinutes, pomodoroCount: card.pomodoroCount + credit.pomodoros }
           : card)
       })) : current.boards
@@ -2300,6 +2341,8 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     } else if (focus.targetType === 'board') {
       const board = ctx.state.boards.find((item) => item.id === focus.cardId)
       ctx.showNotice(formatLocalized('已经结束看板“{board}”的推进，并记录了 {minutes} 分钟、{pomodoros} 个番茄', 'Ended focus for board “{board}” and recorded {minutes} minutes ({pomodoros} pomodoros)', { board: localizeGeneratedName(board?.title || '未命名看板', board?.titleAutoGenerated), minutes: formatFocusDecimal(creditedMinutes), pomodoros: formatFocusDecimal(credit.pomodoros) }))
+    } else if (focus.targetType === 'global') {
+      ctx.showNotice(formatLocalized('已经结束全局推进，并记录了 {minutes} 分钟、{pomodoros} 个番茄', 'Ended global focus and recorded {minutes} minutes ({pomodoros} pomodoros)', { minutes: formatFocusDecimal(creditedMinutes), pomodoros: formatFocusDecimal(credit.pomodoros) }))
     } else {
       const card = ctx.allCards.find((item) => item.id === focus.cardId)
       ctx.showNotice(formatLocalized('已经结束卡片“{card}”的推进，并记录了 {minutes} 分钟、{pomodoros} 个番茄', 'Ended focus for card “{card}” and recorded {minutes} minutes ({pomodoros} pomodoros)', { card: localizeGeneratedName(card?.title || '无标题', card?.titleAutoGenerated), minutes: formatFocusDecimal(creditedMinutes), pomodoros: formatFocusDecimal(credit.pomodoros) }))
@@ -2532,9 +2575,9 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     if (!currentState) return
     const theme = currentState.themeSettings.themes.find((item) => item.id === themeId)
     if (!theme || !await showAppConfirm({
-      title: localize('确认删除主题', 'Confirm theme deletion'),
-      message: formatLocalized('“{theme}”将被删除，此操作不会影响项目数据。', '“{theme}” will be deleted. Project data will not be affected.', { theme: theme.title }),
-      confirmLabel: localize('删除', 'Delete'),
+      title: localize('确认取消主题', 'Confirm canceling theme'),
+      message: formatLocalized('“{theme}”将被取消，此操作不会影响项目数据。', '“{theme}” will be canceled. Project data will not be affected.', { theme: theme.title }),
+      confirmLabel: localize('取消', 'Cancel theme'),
       danger: true
     })) return
     ctx.setState((current) => current ? {
@@ -2593,6 +2636,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     startFocus,
     startBoardFocus,
     startProjectFocus,
+    startGlobalFocus,
     pauseFocus,
     stopFocus,
     selectDatabase,

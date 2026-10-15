@@ -210,11 +210,16 @@ func TestEmbeddedServiceSavesCardReminders(t *testing.T) {
 	}
 	_, err = database.Exec(`
 		CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-		CREATE TABLE projects(id TEXT PRIMARY KEY);
-		CREATE TABLE boards(id TEXT PRIMARY KEY);
-		CREATE TABLE cards(id TEXT PRIMARY KEY,available_at TEXT,due_at TEXT);
+		CREATE TABLE projects(id TEXT PRIMARY KEY,deleted_at TEXT,archived_at TEXT);
+		CREATE TABLE boards(id TEXT PRIMARY KEY,project_id TEXT,status TEXT,deleted_at TEXT);
+		CREATE TABLE cards(id TEXT PRIMARY KEY,board_id TEXT,parent_id TEXT,title TEXT,card_type TEXT,
+			execution_status TEXT,lifecycle_status TEXT,status TEXT,deleted_at TEXT,generated_by_rule_id TEXT,
+			trigger_at TEXT,available_at TEXT,due_at TEXT);
 		CREATE TABLE board_card_metrics(board_id TEXT PRIMARY KEY);
-		INSERT INTO cards VALUES('card-reminder','2099-01-01T08:00:00Z','2099-01-01T09:00:00Z');
+		INSERT INTO projects VALUES('project-reminder',NULL,NULL);
+		INSERT INTO boards VALUES('board-reminder','project-reminder','active',NULL);
+		INSERT INTO cards VALUES('card-reminder','board-reminder',NULL,'Review','task','in_progress','normal','in_progress',NULL,NULL,NULL,
+			'2099-01-01T08:00:00Z','2099-01-01T09:00:00Z');
 	`)
 	if err != nil {
 		t.Fatal(err)
@@ -233,6 +238,44 @@ func TestEmbeddedServiceSavesCardReminders(t *testing.T) {
 	value := service.Call("reminders.card.get", `{"cardId":"card-reminder"}`)
 	if err = json.Unmarshal([]byte(value), &response); err != nil || !response.OK || len(response.Data) != 2 {
 		t.Fatalf("unexpected reminder settings response: %s (%v)", value, err)
+	}
+	var pending struct {
+		OK   bool `json:"ok"`
+		Data []struct {
+			CardID string `json:"cardId"`
+			Title  string `json:"title"`
+		} `json:"data"`
+	}
+	value = service.Call("reminders.pending.list", `{"limit":64}`)
+	if err = json.Unmarshal([]byte(value), &pending); err != nil || !pending.OK || len(pending.Data) != 2 ||
+		pending.Data[0].CardID != "card-reminder" || pending.Data[0].Title != "Review" {
+		t.Fatalf("unexpected pending reminder response: %s (%v)", value, err)
+	}
+	assertOK(t, service.Call("reminders.activity.record", `{"reminderId":"native-reminder-1","cardId":"card-reminder","title":"Review","anchor":"due","scheduledAt":"2099-01-01T09:00:00Z","occurredAt":"2099-01-01T09:00:01Z","kind":"delivered"}`))
+	var activity struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			UnreadCount int64 `json:"unreadCount"`
+			Items       []struct {
+				CardID string  `json:"cardId"`
+				ReadAt *string `json:"readAt"`
+			} `json:"items"`
+		} `json:"data"`
+	}
+	value = service.Call("reminders.activity.list", `{"limit":20}`)
+	if err = json.Unmarshal([]byte(value), &activity); err != nil || !activity.OK || activity.Data.UnreadCount != 1 ||
+		len(activity.Data.Items) != 1 || activity.Data.Items[0].CardID != "card-reminder" {
+		t.Fatalf("unexpected reminder activity response: %s (%v)", value, err)
+	}
+	assertOK(t, service.Call("reminders.activity.read", `{}`))
+	value = service.Call("reminders.activity.list", `{"limit":20}`)
+	if err = json.Unmarshal([]byte(value), &activity); err != nil || activity.Data.UnreadCount != 0 || activity.Data.Items[0].ReadAt == nil {
+		t.Fatalf("reminder activity was not marked read: %s (%v)", value, err)
+	}
+	assertOK(t, service.Call("reminders.activity.clear", `{}`))
+	value = service.Call("reminders.activity.list", `{"limit":20}`)
+	if err = json.Unmarshal([]byte(value), &activity); err != nil || len(activity.Data.Items) != 0 {
+		t.Fatalf("reminder activity was not cleared: %s (%v)", value, err)
 	}
 	assertOK(t, service.Close())
 }

@@ -343,6 +343,16 @@ export function normalizeStoredState(value: unknown): BoardState {
     ? Math.min(100, Math.max(0, Math.floor(requestedRepeatEarlyCompletionLimit)))
     : DEFAULT_SCHEDULE_SETTINGS.repeatEarlyCompletionLimit
   const pageFilterSettings = value.pageFilterSettings
+  const sidebarIds = ['boards', 'inbox', 'now', 'overdue', 'habits', 'tags', 'statistics'] as const
+  const normalizeSidebarIds = (input: unknown): BoardState['pageFilterSettings']['sidebarOrder'] => {
+    const valid = new Set<string>(sidebarIds)
+    const chosen = Array.isArray(input) ? input.filter((id): id is typeof sidebarIds[number] => typeof id === 'string' && valid.has(id)) : []
+    return [...new Set([...chosen, ...sidebarIds])]
+  }
+  const sidebarOrder = normalizeSidebarIds(pageFilterSettings?.sidebarOrder)
+  const sidebarPinnedInput = Array.isArray(pageFilterSettings?.sidebarPinned)
+    ? pageFilterSettings.sidebarPinned.filter((id): id is typeof sidebarIds[number] => sidebarOrder.includes(id as typeof sidebarIds[number]))
+    : [...DEFAULT_PAGE_FILTER_SETTINGS.sidebarPinned]
   const normalizeIds = (candidate: unknown): string[] => Array.isArray(candidate)
     ? [...new Set(candidate.filter((id): id is string => typeof id === 'string' && Boolean(id)))]
     : []
@@ -423,7 +433,7 @@ export function normalizeStoredState(value: unknown): BoardState {
     : null
   const focusRecords: BoardState['focusRecords'] = Array.isArray(value.focusRecords) ? value.focusRecords.flatMap((record) => {
     if (!record || typeof record !== 'object' || typeof record.id !== 'string' || !record.id
-      || (record.targetType !== 'card' && record.targetType !== 'board' && record.targetType !== 'project')
+      || (record.targetType !== 'card' && record.targetType !== 'board' && record.targetType !== 'project' && record.targetType !== 'global')
       || typeof record.targetId !== 'string' || !record.targetId || typeof record.completedAt !== 'string') return []
     return [{
       id: record.id,
@@ -583,12 +593,26 @@ export function normalizeStoredState(value: unknown): BoardState {
       deleted: false
     },
     pageFilterSettings: {
+      sidebarOrder,
+      sidebarPinned: [...new Set(sidebarPinnedInput)],
       projectFocusEnabled: pageFilterSettings?.projectFocusEnabled === true,
       projectFocusIds: normalizeIds(pageFilterSettings?.projectFocusIds),
       focusedProjectFilters: pageFilterSettings?.focusedProjectFilters && typeof pageFilterSettings.focusedProjectFilters === 'object'
         ? Object.fromEntries(Object.entries(pageFilterSettings.focusedProjectFilters).map(([key, ids]) => [key, normalizeIds(ids)])) : {},
       pageFocusTargets,
       collapsedCardIds: normalizeIds(pageFilterSettings?.collapsedCardIds).slice(0, 10000),
+      nowSkippedUntil: pageFilterSettings?.nowSkippedUntil && typeof pageFilterSettings.nowSkippedUntil === 'object'
+        ? Object.fromEntries(Object.entries(pageFilterSettings.nowSkippedUntil).flatMap(([cardId, until]) =>
+          cardId && typeof until === 'string' && Number.isFinite(new Date(until).getTime()) ? [[cardId, until]] : []).slice(0, 1000))
+        : {},
+      nowTodayDate: typeof pageFilterSettings?.nowTodayDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(pageFilterSettings.nowTodayDate)
+        ? pageFilterSettings.nowTodayDate : null,
+      nowTodayCardIds: normalizeIds(pageFilterSettings?.nowTodayCardIds).slice(0, 100),
+      nowPrimaryCardId: typeof pageFilterSettings?.nowPrimaryCardId === 'string' && pageFilterSettings.nowPrimaryCardId ? pageFilterSettings.nowPrimaryCardId : null,
+      nowPrimaryExpiresAt: typeof pageFilterSettings?.nowPrimaryExpiresAt === 'string' && Number.isFinite(new Date(pageFilterSettings.nowPrimaryExpiresAt).getTime()) ? pageFilterSettings.nowPrimaryExpiresAt : null,
+      habitView: (pageFilterSettings?.habitView === 'month' ? 'month' : 'week') as BoardState['pageFilterSettings']['habitView'],
+      habitStatisticsRange: (['7d', '30d', '90d', '1y'].includes(String(pageFilterSettings?.habitStatisticsRange))
+        ? pageFilterSettings?.habitStatisticsRange : 'all') as BoardState['pageFilterSettings']['habitStatisticsRange'],
       settingsLocation,
       scheduleTab,
       calendarView,

@@ -6,38 +6,138 @@ import CardexKernelContract
 #endif
 import SwiftUI
 import StoreKit
+import CloudKit
 @preconcurrency import UserNotifications
 import UIKit
 
-private extension Notification.Name {
-  static let cardexOpenReminderCard = Notification.Name("cardex.open-reminder-card")
+enum CardexSyncProvider: String, CaseIterable, Identifiable {
+  case iCloud = "icloud"
+  case s3
+  var id: String { rawValue }
+  var title: String { self == .iCloud ? "iCloud" : "S3" }
 }
 
+enum CardexSyncProviderError: LocalizedError {
+  case unavailable(CardexSyncProvider)
+  case workspaceBound(existing: CardexSyncProvider, requested: CardexSyncProvider)
+
+  var errorDescription: String? {
+    switch self {
+    case .unavailable(.iCloud):
+      return "当前版本暂未开放 iCloud 同步，请使用 S3 对象存储。"
+    case .unavailable(let provider):
+      return "当前版本暂时无法使用 \(provider.title) 同步。"
+    case .workspaceBound(let existing, let requested):
+      return "这个工作空间已绑定 \(existing.title) 同步，不能直接切换到 \(requested.title)。直接切换会导致两端历史不完整，请等待后续的安全迁移功能。"
+    }
+  }
+}
+
+private extension Notification.Name {
+  static let cardexOpenReminderCard = Notification.Name("cardex.open-reminder-card")
+  static let cardexRecordReminderActivity = Notification.Name("cardex.record-reminder-activity")
+}
+
+private enum CardexReminderNotification {
+  static let category = "CARDEX_CARD_REMINDER"
+  static let open = "CARDEX_REMINDER_OPEN"
+  static let snooze10 = "CARDEX_REMINDER_SNOOZE_10"
+}
+
+@MainActor
 final class CardexAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+  var remoteCloudChangeHandler: ((String?) async -> Bool)?
+
   func application(_ application: UIApplication,
                    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
     UNUserNotificationCenter.current().delegate = self
+    let open = UNNotificationAction(identifier: CardexReminderNotification.open,
+      title: "打开", options: [.foreground])
+    let snooze = UNNotificationAction(identifier: CardexReminderNotification.snooze10,
+      title: "稍后 10 分钟", options: [])
+    UNUserNotificationCenter.current().setNotificationCategories([
+      UNNotificationCategory(identifier: CardexReminderNotification.category,
+        actions: [snooze, open], intentIdentifiers: [], options: [])
+    ])
+    application.registerForRemoteNotifications()
     return true
+  }
+
+  func application(_ application: UIApplication,
+                   didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                   fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+    guard let notification = CKNotification(fromRemoteNotificationDictionary: userInfo),
+          notification.notificationType == .recordZone else {
+      completionHandler(.noData)
+      return
+    }
+    let zoneName = (notification as? CKRecordZoneNotification)?.recordZoneID?.zoneName
+    let workspaceId: String?
+    if let zoneName { workspaceId = Self.workspaceId(fromZoneName: zoneName) }
+    else { workspaceId = nil }
+    guard let remoteCloudChangeHandler else {
+      completionHandler(.noData)
+      return
+    }
+    Task {
+      let changed = await remoteCloudChangeHandler(workspaceId)
+      completionHandler(changed ? .newData : .noData)
+    }
+  }
+
+  private static func workspaceId(fromZoneName value: String) -> String? {
+    let prefix = "VistaskWorkspace_"
+    guard value.hasPrefix(prefix) else { return nil }
+    let id = String(value.dropFirst(prefix.count))
+    return id.range(of: #"^[a-zA-Z0-9_-]{1,128}$"#, options: .regularExpression) == nil ? nil : id
   }
 
   nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                               willPresent notification: UNNotification,
                               withCompletionHandler completionHandler:
                                 @escaping (UNNotificationPresentationOptions) -> Void) {
+    Self.postReminderActivity(content: notification.request.content, kind: "delivered")
     completionHandler([.banner, .sound, .badge])
   }
 
   nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                               didReceive response: UNNotificationResponse,
                               withCompletionHandler completionHandler: @escaping () -> Void) {
-    guard let cardId = response.notification.request.content.userInfo["cardId"] as? String else {
+    let request = response.notification.request
+    guard let cardId = request.content.userInfo["cardId"] as? String else {
       completionHandler(); return
+    }
+    Self.postReminderActivity(content: request.content, kind: "delivered")
+    if response.actionIdentifier == CardexReminderNotification.snooze10 {
+      guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else {
+        completionHandler(); return
+      }
+      let nextDate = Date().addingTimeInterval(10 * 60)
+      var info = content.userInfo
+      info["scheduledAt"] = ISO8601DateFormatter().string(from: nextDate)
+      info["reminderId"] = "\(request.identifier).snooze.\(Int(nextDate.timeIntervalSince1970))"
+      content.userInfo = info
+      center.add(UNNotificationRequest(identifier: request.identifier, content: content,
+        trigger: UNTimeIntervalNotificationTrigger(timeInterval: 10 * 60, repeats: false)))
+      Self.postReminderActivity(content: content, kind: "snoozed")
+      completionHandler()
+      return
     }
     DispatchQueue.main.async {
       NotificationCenter.default.post(name: .cardexOpenReminderCard, object: nil,
-        userInfo: ["cardId": cardId])
+        userInfo: ["cardId": cardId,
+          "workspaceId": request.content.userInfo["workspaceId"] as? String ?? ""])
     }
     completionHandler()
+  }
+
+  nonisolated private static func postReminderActivity(content: UNNotificationContent, kind: String) {
+    var info = content.userInfo
+    info["kind"] = kind
+    info["occurredAt"] = ISO8601DateFormatter().string(from: Date())
+    DispatchQueue.main.async {
+      NotificationCenter.default.post(name: .cardexRecordReminderActivity, object: nil, userInfo: info)
+    }
   }
 }
 
@@ -49,6 +149,12 @@ struct CardexIOSApp: App {
   var body: some Scene {
     WindowGroup {
       RootView(session: session)
+        .task {
+          appDelegate.remoteCloudChangeHandler = { [weak session] workspaceId in
+            guard let session else { return false }
+            return await session.handleCloudKitRemoteChange(workspaceId: workspaceId)
+          }
+        }
     }
   }
 }
@@ -62,12 +168,19 @@ final class WorkspaceSession: ObservableObject {
     let bookmark: Data?
   }
 
+  private struct PendingReminderActivity: Codable {
+    let workspaceId: String?
+    let input: IOSReminderActivityInput
+  }
+
   let model: CardexWorkspaceModel
   let syncService: CardexS3SyncService
+  let iCloudSyncService: CardexICloudSyncService
   @Published var workspaceURL: URL?
   @Published var workspaceName: String?
   @Published var pickerPresented = false
   @Published var s3Presented = false
+  @Published var syncProvider: CardexSyncProvider
   @Published var syncing = false
   @Published var syncMessage: String?
   @Published var accessError: String?
@@ -84,8 +197,11 @@ final class WorkspaceSession: ObservableObject {
   private var syncRequestedWhileRunning = false
   private var queuedSyncNeedsRefresh = false
   private var queuedSyncShowsCompletion = false
+  private var pendingReminderActivities: [PendingReminderActivity] = []
   private let workspaceQuotaKey = "cardex.ios.workspace-identities"
   private let lastWorkspaceKey = "cardex.ios.last-workspace"
+  private let pendingReminderActivityKey = "cardex.ios.pending-reminder-activity"
+  private let workspaceProviderKeyPrefix = "cardex.ios.workspace-sync-provider."
   private var attemptedWorkspaceRestore = false
   private var workspaceGeneration: UInt64 = 0
 
@@ -93,7 +209,13 @@ final class WorkspaceSession: ObservableObject {
     let client = KernelClient(transport: EmbeddedKernelTransport())
     model = CardexWorkspaceModel(client: client)
     syncService = CardexS3SyncService(client: client)
+    iCloudSyncService = CardexICloudSyncService(client: client)
+    // iCloud remains implemented for a future release, but is intentionally
+    // dormant in the current product. Never restore a stale iCloud selection.
+    syncProvider = .s3
+    UserDefaults.standard.set(CardexSyncProvider.s3.rawValue, forKey: "cardex.sync.provider")
     model.onLocalMutation = { [weak self] in await self?.scheduleAutomaticSync() }
+    pendingReminderActivities = Self.loadPendingReminderActivities(key: pendingReminderActivityKey)
     Task { await refreshPurchaseStatus() }
   }
 
@@ -113,7 +235,10 @@ final class WorkspaceSession: ObservableObject {
     accessError = nil
     await model.open(workspacePath: url.path)
     if model.errorMessage == nil {
-      workspaceName = (try? await syncService.currentWorkspaceName()) ?? url.deletingPathExtension().lastPathComponent
+      await rememberReminderWorkspace(url: url)
+      await flushPendingReminderActivities()
+      await restoreBoundProviderForCurrentWorkspace()
+      workspaceName = (try? await currentWorkspaceName()) ?? url.deletingPathExtension().lastPathComponent
       rememberWorkspace(identity)
       if rememberAsLast { saveExternalWorkspaceBookmark(url) }
     } else {
@@ -129,6 +254,7 @@ final class WorkspaceSession: ObservableObject {
     automaticSyncTask?.cancel()
     automaticSyncTask = nil
     await model.close()
+    await iCloudSyncService.setActiveWorkspace(nil)
     scopedURL?.stopAccessingSecurityScopedResource()
     scopedURL = nil
     workspaceURL = nil
@@ -146,7 +272,9 @@ final class WorkspaceSession: ObservableObject {
     accessError = nil
     await model.open(workspacePath: url.path)
     if model.errorMessage == nil {
-      workspaceName = (try? await syncService.currentWorkspaceName()) ?? url.deletingLastPathComponent().lastPathComponent
+      await flushPendingReminderActivities()
+      await restoreBoundProviderForCurrentWorkspace()
+      workspaceName = (try? await currentWorkspaceName()) ?? url.deletingLastPathComponent().lastPathComponent
       rememberWorkspace(identity)
       if rememberAsLast {
         saveLastWorkspace(LastWorkspace(kind: .managed,
@@ -168,31 +296,138 @@ final class WorkspaceSession: ObservableObject {
         accessError = "免费版最多使用 2 个工作空间。买断专业版后可解除限制。"
         return
       }
-      let url = try await syncService.downloadWorkspace(workspace)
+      let url = try await downloadWorkspace(workspace)
       workspaceURL = url
       accessError = nil
       await model.open(workspacePath: url.path)
-      workspaceName = (try? await syncService.currentWorkspaceName()) ?? workspace.name
-      _ = try await syncService.synchronize()
+      workspaceName = (try? await currentWorkspaceName()) ?? workspace.name
+      _ = try await synchronizeWithProvider()
+      try await bindCurrentWorkspace(to: syncProvider)
       await model.open(workspacePath: url.path)
       if model.errorMessage == nil {
+        await flushPendingReminderActivities()
         rememberWorkspace(identity)
         saveLastWorkspace(LastWorkspace(kind: .managed, managedId: workspace.workspaceId, bookmark: nil))
       }
       s3Presented = false
       syncMessage = "工作空间已下载并同步到本机。"
     } catch {
-      accessError = (error as? LocalizedError)?.errorDescription ?? "无法从 S3 下载工作空间，请检查配置后重试。"
+      accessError = (error as? LocalizedError)?.errorDescription ?? "无法从云端下载工作空间，请检查同步配置后重试。"
     }
   }
 
-  func disconnectS3() async {
-    automaticSyncTask?.cancel()
-    automaticSyncTask = nil
-    await syncService.disconnect()
-    lastSyncAt = nil
-    lastSyncError = nil
-    syncMessage = "已断开 S3，本机工作空间和数据没有删除。"
+  func selectSyncProvider(_ provider: CardexSyncProvider) {
+    syncProvider = provider
+    UserDefaults.standard.set(provider.rawValue, forKey: "cardex.sync.provider")
+  }
+
+  func recordReminderActivity(_ input: IOSReminderActivityInput, workspaceId: String?) async {
+    let targetId = workspaceId?.isEmpty == false ? workspaceId : nil
+    let currentId = workspaceURL == nil ? nil : try? await currentWorkspaceId()
+    guard workspaceURL != nil, model.errorMessage == nil,
+          targetId == nil || targetId == currentId else {
+      enqueueReminderActivity(input, workspaceId: targetId)
+      return
+    }
+    if !(await model.recordReminderActivity(input)) {
+      enqueueReminderActivity(input, workspaceId: targetId)
+    }
+  }
+
+  private func flushPendingReminderActivities() async {
+    guard !pendingReminderActivities.isEmpty else { return }
+    let currentId = try? await currentWorkspaceId()
+    let ready = pendingReminderActivities.filter { $0.workspaceId == nil || $0.workspaceId == currentId }
+    var completed = Set<String>()
+    for item in ready {
+      if await model.recordReminderActivity(item.input) {
+        completed.insert(reminderActivityIdentity(item))
+      }
+    }
+    pendingReminderActivities.removeAll { completed.contains(reminderActivityIdentity($0)) }
+    persistPendingReminderActivities()
+  }
+
+  private func enqueueReminderActivity(_ input: IOSReminderActivityInput, workspaceId: String?) {
+    let item = PendingReminderActivity(workspaceId: workspaceId, input: input)
+    let identity = reminderActivityIdentity(item)
+    guard !pendingReminderActivities.contains(where: { reminderActivityIdentity($0) == identity }) else { return }
+    pendingReminderActivities.append(item)
+    if pendingReminderActivities.count > 500 {
+      pendingReminderActivities.removeFirst(pendingReminderActivities.count - 500)
+    }
+    persistPendingReminderActivities()
+  }
+
+  private func reminderActivityIdentity(_ item: PendingReminderActivity) -> String {
+    "\(item.workspaceId ?? "legacy"):\(item.input.reminderId):\(item.input.kind)"
+  }
+
+  private func persistPendingReminderActivities() {
+    guard let data = try? JSONEncoder().encode(pendingReminderActivities) else { return }
+    UserDefaults.standard.set(data, forKey: pendingReminderActivityKey)
+  }
+
+  private static func loadPendingReminderActivities(key: String) -> [PendingReminderActivity] {
+    guard let data = UserDefaults.standard.data(forKey: key),
+          let items = try? JSONDecoder().decode([PendingReminderActivity].self, from: data) else { return [] }
+    return Array(items.suffix(500))
+  }
+
+  func reconcileDeliveredReminderActivity() async {
+    let notifications = await UNUserNotificationCenter.current().deliveredNotifications()
+    for notification in notifications where notification.request.content.categoryIdentifier == CardexReminderNotification.category {
+      let values = notification.request.content.userInfo
+      guard let reminderId = values["reminderId"] as? String,
+            let cardId = values["cardId"] as? String,
+            let title = values["title"] as? String,
+            let anchor = values["anchor"] as? String,
+            let scheduledAt = values["scheduledAt"] as? String else { continue }
+      let input = IOSReminderActivityInput(reminderId: reminderId, cardId: cardId, title: title,
+        anchor: anchor, scheduledAt: scheduledAt,
+        occurredAt: ISO8601DateFormatter().string(from: notification.date), kind: "delivered")
+      await recordReminderActivity(input, workspaceId: values["workspaceId"] as? String)
+    }
+  }
+
+  func openReminderCard(_ cardId: String, workspaceId: String?) async {
+    if let workspaceId, !workspaceId.isEmpty,
+       (try? await currentWorkspaceId()) != workspaceId {
+      if let managed = (await listLocalWorkspaces()).first(where: { $0.id == workspaceId }) {
+        await openManaged(managed.databaseURL)
+      } else if let bookmark = UserDefaults.standard.data(forKey: reminderBookmarkKey(workspaceId)) {
+        var stale = false
+        if let url = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI],
+                              relativeTo: nil, bookmarkDataIsStale: &stale), !stale {
+          await open(url)
+        }
+      }
+      guard (try? await currentWorkspaceId()) == workspaceId else {
+        accessError = "提醒所属的工作空间当前不可访问，请重新选择该工作空间。"
+        return
+      }
+    }
+    await flushPendingReminderActivities()
+    pendingReminderCardId = cardId
+  }
+
+  private func rememberReminderWorkspace(url: URL) async {
+    guard let workspaceId = try? await currentWorkspaceId(),
+          let bookmark = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil,
+            relativeTo: nil) else { return }
+    UserDefaults.standard.set(bookmark, forKey: reminderBookmarkKey(workspaceId))
+  }
+
+  private func reminderBookmarkKey(_ workspaceId: String) -> String {
+    "cardex.ios.reminder-workspace.\(workspaceId)"
+  }
+
+  func disconnectCurrentProvider() async {
+    automaticSyncTask?.cancel(); automaticSyncTask = nil
+    if syncProvider == .iCloud { await iCloudSyncService.disconnect() }
+    else { await syncService.disconnect() }
+    lastSyncAt = nil; lastSyncError = nil
+    syncMessage = "已断开\(syncProvider.title)，本机工作空间和数据没有删除。"
   }
 
   func forgetLocalWorkspace(_ workspace: CardexLocalSyncWorkspace) async {
@@ -200,7 +435,8 @@ final class WorkspaceSession: ObservableObject {
       await close()
       clearLastWorkspaceIfManaged(workspace.id)
     }
-    await syncService.forgetLocalWorkspace(workspace.id)
+    if syncProvider == .iCloud { await iCloudSyncService.forgetLocalWorkspace(workspace.id) }
+    else { await syncService.forgetLocalWorkspace(workspace.id) }
     syncMessage = "已移除工作空间引用，原数据库文件仍保留在本机。"
   }
 
@@ -213,7 +449,7 @@ final class WorkspaceSession: ObservableObject {
     switch saved.kind {
     case .managed:
       guard let id = saved.managedId,
-            let workspace = await syncService.listLocalWorkspaces().first(where: { $0.id == id }) else {
+            let workspace = await listLocalWorkspaces().first(where: { $0.id == id }) else {
         UserDefaults.standard.removeObject(forKey: lastWorkspaceKey)
         return
       }
@@ -254,24 +490,26 @@ final class WorkspaceSession: ObservableObject {
       }
     }
     do {
-      guard await syncService.ensureConfiguration() else {
-        if showCompletion { accessError = "请先配置 S3 同步。" }
+      guard await ensureSyncConfiguration() else {
+        if showCompletion { accessError = "请先配置\(syncProvider.title) 同步。" }
         return
       }
-      guard try await syncService.currentWorkspaceSyncEnabled() else {
+      guard try await currentWorkspaceSyncEnabled() else {
         if showCompletion { syncMessage = "这个工作空间已设置为仅保存在本机。" }
         return
       }
-      let changes = try await syncService.synchronize()
+      let changes = try await synchronizeWithProvider()
       guard generation == workspaceGeneration, workspaceURL == url else { return }
       if refreshWorkspace { await model.applyRemoteChanges(changes) }
       lastSyncAt = Date()
       lastSyncError = nil
+      try await bindCurrentWorkspace(to: syncProvider)
       if showCompletion { syncMessage = "同步完成。" }
     } catch {
       if error is CancellationError || generation != workspaceGeneration { return }
       lastSyncError = (error as? LocalizedError)?.errorDescription ?? "同步失败，请稍后重试。"
-      await syncService.recordRuntimeFailure(lastSyncError ?? "同步失败")
+      if syncProvider == .iCloud { await iCloudSyncService.recordRuntimeFailure(lastSyncError ?? "同步失败") }
+      else { await syncService.recordRuntimeFailure(lastSyncError ?? "同步失败") }
       if showCompletion {
         accessError = lastSyncError
       }
@@ -296,6 +534,8 @@ final class WorkspaceSession: ObservableObject {
   func synchronizeAfterForeground() async {
     guard workspaceURL != nil, !syncing else { return }
     await syncNow(showCompletion: false, refreshWorkspace: true)
+    await model.replenishPendingReminders()
+    await reconcileDeliveredReminderActivity()
     await refreshPurchaseStatus()
   }
 
@@ -304,6 +544,102 @@ final class WorkspaceSession: ObservableObject {
     automaticSyncTask?.cancel()
     automaticSyncTask = nil
     await syncNow(showCompletion: false, refreshWorkspace: false)
+  }
+
+  func handleCloudKitRemoteChange(workspaceId: String?) async -> Bool {
+    guard syncProvider == .iCloud, workspaceURL != nil, !restoringWorkspace,
+          let currentId = try? await iCloudSyncService.currentWorkspaceId(),
+          workspaceId == nil || workspaceId == currentId else { return false }
+    let priorSyncAt = lastSyncAt
+    await syncNow(showCompletion: false, refreshWorkspace: true)
+    return lastSyncError == nil && lastSyncAt != priorSyncAt
+  }
+
+  func configureICloud() async throws {
+    throw CardexSyncProviderError.unavailable(.iCloud)
+  }
+
+  func configureS3(_ settings: CardexS3Settings) async throws -> CardexS3Settings {
+    try await validateCurrentWorkspaceProvider(.s3)
+    let resolved = try await syncService.configure(settings)
+    selectSyncProvider(.s3)
+    return resolved
+  }
+
+  func restoreCurrentConfiguration() async -> Bool {
+    if syncProvider == .iCloud { return await iCloudSyncService.restoreConfiguration() }
+    return await syncService.restoreConfiguration()
+  }
+
+  func listRemoteWorkspaces() async throws -> [CardexRemoteWorkspace] {
+    if syncProvider == .iCloud { return try await iCloudSyncService.listWorkspaces() }
+    return try await syncService.listWorkspaces()
+  }
+
+  func listLocalWorkspaces() async -> [CardexLocalSyncWorkspace] {
+    if syncProvider == .iCloud { return await iCloudSyncService.listLocalWorkspaces() }
+    return await syncService.listLocalWorkspaces()
+  }
+
+  func setWorkspaceSyncEnabled(_ id: String, enabled: Bool) async {
+    if syncProvider == .iCloud { await iCloudSyncService.setWorkspaceSyncEnabled(id, enabled: enabled) }
+    else { await syncService.setWorkspaceSyncEnabled(id, enabled: enabled) }
+  }
+
+  func workspaceSyncEnabled(_ id: String) async -> Bool {
+    if syncProvider == .iCloud { return await iCloudSyncService.workspaceSyncEnabled(id) }
+    return await syncService.workspaceSyncEnabled(id)
+  }
+
+  func currentWorkspaceId() async throws -> String {
+    if syncProvider == .iCloud { return try await iCloudSyncService.currentWorkspaceId() }
+    return try await syncService.currentWorkspaceId()
+  }
+
+  private func currentWorkspaceName() async throws -> String? {
+    if syncProvider == .iCloud { return try await iCloudSyncService.currentWorkspaceName() }
+    return try await syncService.currentWorkspaceName()
+  }
+  private func downloadWorkspace(_ workspace: CardexRemoteWorkspace) async throws -> URL {
+    if syncProvider == .iCloud { return try await iCloudSyncService.downloadWorkspace(workspace) }
+    return try await syncService.downloadWorkspace(workspace)
+  }
+  private func ensureSyncConfiguration() async -> Bool {
+    if syncProvider == .iCloud { return await iCloudSyncService.ensureConfiguration() }
+    return await syncService.ensureConfiguration()
+  }
+  private func currentWorkspaceSyncEnabled() async throws -> Bool {
+    if syncProvider == .iCloud { return try await iCloudSyncService.currentWorkspaceSyncEnabled() }
+    return try await syncService.currentWorkspaceSyncEnabled()
+  }
+  private func synchronizeWithProvider() async throws -> [SyncEntityChange] {
+    try await validateCurrentWorkspaceProvider(syncProvider)
+    if syncProvider == .iCloud { return try await iCloudSyncService.synchronize() }
+    return try await syncService.synchronize()
+  }
+
+
+  private func validateCurrentWorkspaceProvider(_ requested: CardexSyncProvider) async throws {
+    guard workspaceURL != nil, let workspaceId = try? await currentWorkspaceId() else { return }
+    let key = workspaceProviderKeyPrefix + workspaceId
+    guard let raw = UserDefaults.standard.string(forKey: key),
+          let existing = CardexSyncProvider(rawValue: raw), existing != requested else { return }
+    // Existing iCloud bindings came from prerelease builds. Allow S3 to replace
+    // them after the first successful sync instead of trapping the workspace.
+    if existing == .iCloud && requested == .s3 { return }
+    throw CardexSyncProviderError.workspaceBound(existing: existing, requested: requested)
+  }
+
+  private func bindCurrentWorkspace(to provider: CardexSyncProvider) async throws {
+    guard workspaceURL != nil else { return }
+    let workspaceId = try await currentWorkspaceId()
+    UserDefaults.standard.set(provider.rawValue, forKey: workspaceProviderKeyPrefix + workspaceId)
+  }
+
+  private func restoreBoundProviderForCurrentWorkspace() async {
+    // Do not restore dormant iCloud bindings. The value is kept intact until a
+    // successful S3 sync replaces it, so a future migration can still inspect it.
+    selectSyncProvider(.s3)
   }
 
   func refreshPurchaseStatus() async {
@@ -406,7 +742,7 @@ private struct RootView: View {
           Text("正在打开上次的工作空间").font(.footnote).foregroundStyle(.secondary)
         }
       } else if session.workspaceURL == nil {
-        WelcomeView(choose: { session.pickerPresented = true }, connectS3: { session.s3Presented = true })
+        WelcomeView(choose: { session.pickerPresented = true }, connectCloud: { session.s3Presented = true })
       } else {
         CardexWorkspaceView(model: session.model, syncing: session.syncing,
           isPro: session.purchaseIsPro, purchasePrice: session.purchasePrice,
@@ -454,14 +790,29 @@ private struct RootView: View {
       }
     }
     .onReceive(NotificationCenter.default.publisher(for: .cardexOpenReminderCard)) { notification in
-      session.pendingReminderCardId = notification.userInfo?["cardId"] as? String
+      guard let cardId = notification.userInfo?["cardId"] as? String else { return }
+      let workspaceId = notification.userInfo?["workspaceId"] as? String
+      Task { await session.openReminderCard(cardId, workspaceId: workspaceId) }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .cardexRecordReminderActivity)) { notification in
+      guard let values = notification.userInfo,
+            let reminderId = values["reminderId"] as? String,
+            let cardId = values["cardId"] as? String,
+            let title = values["title"] as? String,
+            let anchor = values["anchor"] as? String,
+            let scheduledAt = values["scheduledAt"] as? String,
+            let occurredAt = values["occurredAt"] as? String,
+            let kind = values["kind"] as? String else { return }
+      let input = IOSReminderActivityInput(reminderId: reminderId, cardId: cardId, title: title,
+        anchor: anchor, scheduledAt: scheduledAt, occurredAt: occurredAt, kind: kind)
+      Task { await session.recordReminderActivity(input, workspaceId: values["workspaceId"] as? String) }
     }
   }
 }
 
 private struct WelcomeView: View {
   let choose: () -> Void
-  let connectS3: () -> Void
+  let connectCloud: () -> Void
 
   var body: some View {
     VStack(spacing: 22) {
@@ -479,8 +830,8 @@ private struct WelcomeView: View {
           .frame(maxWidth: 260)
       }
       .buttonStyle(.borderedProminent)
-      Button(action: connectS3) {
-        Label("从 S3 拉取工作空间", systemImage: "icloud.and.arrow.down")
+      Button(action: connectCloud) {
+        Label("从云端拉取工作空间", systemImage: "externaldrive.badge.plus")
           .frame(maxWidth: 260)
       }
       .buttonStyle(.bordered)
@@ -502,12 +853,16 @@ private struct S3WorkspaceSheet: View {
   @State private var configured = false
   @State private var disconnectConfirmation = false
   @State private var workspaceToForget: CardexLocalSyncWorkspace?
+  @State private var selectedProvider: CardexSyncProvider = .s3
 
   var body: some View {
     NavigationStack {
       Group {
         if configured {
           List {
+            Section("同步服务") {
+              LabeledContent("当前服务", value: session.syncProvider.title)
+            }
             Section("同步状态") {
               if session.syncing {
                 Label("正在同步", systemImage: "arrow.triangle.2.circlepath")
@@ -537,7 +892,7 @@ private struct S3WorkspaceSheet: View {
                   Spacer()
                   Toggle("同步", isOn: Binding(get: { workspace.syncEnabled }, set: { enabled in
                     Task {
-                      await session.syncService.setWorkspaceSyncEnabled(workspace.id, enabled: enabled)
+                      await session.setWorkspaceSyncEnabled(workspace.id, enabled: enabled)
                       await reloadLists()
                     }
                   })).labelsHidden()
@@ -577,51 +932,55 @@ private struct S3WorkspaceSheet: View {
           }
         } else {
           Form {
+            Section("同步服务") {
+              LabeledContent("同步服务", value: "S3 兼容对象存储")
+            }
             Section("S3 位置") {
-              TextField("Endpoint（AWS 可留空）", text: $settings.endpoint)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-              TextField("Region", text: $settings.region)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-              TextField("Bucket", text: $settings.bucket)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-              TextField("Prefix（可留空）", text: $settings.prefix)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-              Toggle("使用 Path-style 地址", isOn: $settings.pathStyle)
+                TextField("Endpoint（AWS 可留空）", text: $settings.endpoint)
+                  .textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("Region", text: $settings.region)
+                  .textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("Bucket", text: $settings.bucket)
+                  .textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("Prefix（可留空）", text: $settings.prefix)
+                  .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Toggle("使用 Path-style 地址", isOn: $settings.pathStyle)
             }
             Section("测试凭证") {
-              TextField("Access Key ID", text: $settings.accessKeyId)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-              SecureField("Secret Access Key", text: $settings.secretAccessKey)
-              SecureField("Session Token（可留空）", text: $settings.sessionToken)
-              Text("正式商业版本将由鉴权服务签发短期凭证，不会要求用户填写永久密钥。")
-                .font(.footnote).foregroundStyle(.secondary)
+                TextField("Access Key ID", text: $settings.accessKeyId)
+                  .textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField("Secret Access Key", text: $settings.secretAccessKey)
+                SecureField("Session Token（可留空）", text: $settings.sessionToken)
+                Text("正式商业版本将由鉴权服务签发短期凭证，不会要求用户填写永久密钥。")
+                  .font(.footnote).foregroundStyle(.secondary)
             }
           }
         }
       }
-      .navigationTitle(configured ? "远端工作空间" : "配置 S3")
+      .navigationTitle(configured ? "远端工作空间" : "配置同步")
       .navigationBarItems(leading: Button("取消") { dismiss() }, trailing: toolbarAction)
       .overlay { if loading || session.syncing { ProgressView() } }
       .task {
+        selectedProvider = .s3
         if let saved = await session.syncService.currentSettings() {
           settings = saved
-          if await session.syncService.restoreConfiguration() {
-            configured = true
-            await reloadLists()
-          }
+        }
+        if await session.restoreCurrentConfiguration() {
+          configured = true
+          await reloadLists()
         }
       }
-      .confirmationDialog("确认断开 S3", isPresented: $disconnectConfirmation,
+      .confirmationDialog("确认断开\(session.syncProvider.title)", isPresented: $disconnectConfirmation,
         titleVisibility: .visible) {
-          Button("断开 S3", role: .destructive) { Task {
-            await session.disconnectS3()
+          Button("断开\(session.syncProvider.title)", role: .destructive) { Task {
+            await session.disconnectCurrentProvider()
             configured = false
             workspaces = []
             localWorkspaces = []
           } }
           Button("取消", role: .cancel) {}
         } message: {
-          Text("只会移除本机保存的同步凭证，不会删除本机或云端的任何工作空间数据。")
+          Text("只会断开当前同步服务并移除其本机配置，不会删除本机或云端的任何工作空间数据。")
         }
       .confirmationDialog("确认移除工作空间引用", isPresented: Binding(
         get: { workspaceToForget != nil }, set: { if !$0 { workspaceToForget = nil } }),
@@ -641,13 +1000,13 @@ private struct S3WorkspaceSheet: View {
   @ViewBuilder private var toolbarAction: some View {
     if configured {
       Menu {
-        Button("修改 S3 配置") { configured = false }
-        Button("断开 S3", role: .destructive) { disconnectConfirmation = true }
+        Button("切换或修改同步服务") { configured = false }
+        Button("断开\(session.syncProvider.title)", role: .destructive) { disconnectConfirmation = true }
       } label: { Image(systemName: "ellipsis.circle") }
     } else {
       Button("连接") { Task { await connect() } }
-        .disabled(loading || settings.region.isEmpty || settings.bucket.isEmpty
-          || settings.accessKeyId.isEmpty || settings.secretAccessKey.isEmpty)
+        .disabled(loading || (selectedProvider == .s3 && (settings.region.isEmpty || settings.bucket.isEmpty
+          || settings.accessKeyId.isEmpty || settings.secretAccessKey.isEmpty)))
     }
   }
 
@@ -655,25 +1014,25 @@ private struct S3WorkspaceSheet: View {
     loading = true
     defer { loading = false }
     do {
-      settings = try await session.syncService.configure(settings)
+      settings = try await session.configureS3(settings)
       configured = true
       await reloadLists()
     } catch {
-      session.accessError = (error as? LocalizedError)?.errorDescription ?? "连接 S3 失败，请检查配置。"
+      session.accessError = (error as? LocalizedError)?.errorDescription ?? "连接同步服务失败，请检查配置。"
     }
   }
 
   private func reloadLists() async {
-    localWorkspaces = await session.syncService.listLocalWorkspaces()
+    localWorkspaces = await session.listLocalWorkspaces()
     if let currentURL = session.workspaceURL,
-       let currentId = try? await session.syncService.currentWorkspaceId(),
+       let currentId = try? await session.currentWorkspaceId(),
        !localWorkspaces.contains(where: { $0.id == currentId }) {
-      let enabled = await session.syncService.workspaceSyncEnabled(currentId)
+      let enabled = await session.workspaceSyncEnabled(currentId)
       localWorkspaces.append(CardexLocalSyncWorkspace(id: currentId,
         name: currentURL.deletingPathExtension().lastPathComponent,
         databaseURL: currentURL, syncEnabled: enabled))
     }
-    do { workspaces = try await session.syncService.listWorkspaces() }
+    do { workspaces = try await session.listRemoteWorkspaces() }
     catch { session.accessError = (error as? LocalizedError)?.errorDescription ?? "无法读取工作空间列表。" }
   }
 }

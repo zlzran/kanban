@@ -3,10 +3,10 @@ import { cardFilterStatusFromBlockers, formatTriggerDateTime } from '../../domai
 import { type BoardParentDisplay, displayedOrderedChildCards, hideRepeatedCards } from './cardDisplayUtils'
 import { DEFAULT_FILTER, REPEAT_CHILD_DEFAULT_FILTER, isInboxBoardId } from '../../../../shared/constants'
 import CardItem from './CardItem'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Children, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useCardStatusFeedback } from '../../contexts/CardStatusFeedbackContext'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
-import { metadataOnlyCardChange } from '../../hooks/useWorkspaceIndexes'
+import { classifyCardArrayChange } from '../../domain/cardArrayChange'
 import { OverflowIcon } from '../../components/icons/AppIcons'
 import { AutoLoadMore } from '../../components/AutoLoadMore'
 import { newCard } from '../../../../shared/normalizers'
@@ -19,6 +19,7 @@ const CHILD_RENDER_PAGE_SIZE = 40
 function SubcardsList({ children, scrollLimited }: { children: React.ReactNode; scrollLimited: boolean }): React.JSX.Element {
   const listRef = useRef<HTMLDivElement | null>(null)
   const [maxHeight, setMaxHeight] = useState<number | undefined>()
+  const childCount = Children.count(children)
 
   const forwardBoundaryWheel = (event: React.WheelEvent<HTMLDivElement>): void => {
     const list = listRef.current
@@ -46,20 +47,20 @@ function SubcardsList({ children, scrollLimited }: { children: React.ReactNode; 
   useLayoutEffect(() => {
     const list = listRef.current
     if (!list || !scrollLimited) {
-      setMaxHeight(undefined)
+      setMaxHeight((current) => current === undefined ? current : undefined)
       return
     }
     const updateHeight = (): void => {
       const cards = Array.from(list.children).filter((element): element is HTMLElement => element instanceof HTMLElement)
       const lastVisibleCard = cards[CHILD_VISIBLE_LIMIT - 1]
-      if (!lastVisibleCard) { setMaxHeight(undefined); return }
-      setMaxHeight(lastVisibleCard.offsetTop + lastVisibleCard.offsetHeight)
+      const nextHeight = lastVisibleCard ? lastVisibleCard.offsetTop + lastVisibleCard.offsetHeight : undefined
+      setMaxHeight((current) => current === nextHeight ? current : nextHeight)
     }
     const observer = new ResizeObserver(updateHeight)
     Array.from(list.children).slice(0, CHILD_VISIBLE_LIMIT).forEach((element) => observer.observe(element))
     updateHeight()
     return () => observer.disconnect()
-  }, [children, scrollLimited])
+  }, [childCount, scrollLimited])
 
   return <div ref={listRef} className={`subcards-list${scrollLimited ? ' repeat-children-scroll' : ''}`}
     onWheel={forwardBoundaryWheel}
@@ -126,10 +127,14 @@ export default function CardList(props: CardListProps): React.JSX.Element {
   const cardsByIdCacheRef = useRef<{ map: Map<string, BoardCard>; cards: BoardCard[] }>({ map: new Map(), cards: [] })
   const cardsById = useMemo(() => {
     const cached = cardsByIdCacheRef.current
-    const metadataCardId = cached.cards.length === board.cards.length ? metadataOnlyCardChange(board.cards) : undefined
-    if (metadataCardId && cached.map.size) {
-      const changed = board.cards.find((card) => card.id === metadataCardId)
+    const change = classifyCardArrayChange(cached.cards, board.cards)
+    if (change.kind === 'single-card' && cached.map.size) {
+      const changed = board.cards.find((card) => card.id === change.cardId)
       if (changed) cached.map.set(changed.id, changed)
+      cached.cards = board.cards
+      return cached.map
+    }
+    if (change.kind === 'unchanged' && cached.map.size) {
       cached.cards = board.cards
       return cached.map
     }
@@ -189,13 +194,6 @@ export default function CardList(props: CardListProps): React.JSX.Element {
     }, 60)
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [board.cards, hierarchyStatisticKey, overdueMinute])
-  const metadataCardId = metadataOnlyCardChange(board.cards)
-  if (metadataCardId) {
-    const changedCard = cardsById.get(metadataCardId)
-    const siblings = changedCard?.parentId ? childrenByParent.get(changedCard.parentId) : undefined
-    const siblingIndex = siblings?.findIndex((card) => card.id === metadataCardId) ?? -1
-    if (changedCard && siblings && siblingIndex >= 0) siblings[siblingIndex] = changedCard
-  }
   const descendantStatsFor = useMemo(() => {
     if (props.flat) return (): { count: number; completed: number; overdue: number } => ({ count: 0, completed: 0, overdue: 0 })
     const result = new Map<string, { count: number; completed: number; overdue: number }>()
@@ -245,10 +243,12 @@ export default function CardList(props: CardListProps): React.JSX.Element {
   }
   const noteTaskQuery = useMemo(() => ({
     statuses: (['waiting', 'staged', 'in_progress', 'done', 'abandoned'] as const)
-      .filter((status) => board.filter[status] !== false),
+      .filter((status) => board.filter[status] !== false
+        || Boolean(props.ensureCardId && cardsById.get(props.ensureCardId)
+          && displayStatus(cardsById.get(props.ensureCardId) as BoardCard) === status)),
     cardTypes: ['task' as const],
     now: new Date(overdueMinute * 60_000).toISOString()
-  }), [board.filter, overdueMinute])
+  }), [board.filter, cardsById, overdueMinute, props.ensureCardId])
   const noteTaskQueryKey = JSON.stringify({ statuses: noteTaskQuery.statuses, cardTypes: noteTaskQuery.cardTypes })
   useEffect(() => {
     if (!props.showNoteTaskGroups || props.flat || props.virtual) {
@@ -296,13 +296,15 @@ export default function CardList(props: CardListProps): React.JSX.Element {
       .finally(() => loadingNoteTaskGroupsRef.current.delete(group.noteId))
   }, [board.id, noteTaskQuery])
   useEffect(() => {
+    const ensuredNoteId = props.ensureCardId ? cardsById.get(props.ensureCardId)?.sourceNoteId : null
     for (const group of noteTaskGroups) {
       const virtualId = `note-task-group:${group.noteId}`
-      if (props.collapsed.has(virtualId) || noteTaskGroupCursorsRef.current.has(group.noteId)
+      if (props.collapsed.has(virtualId) && group.noteId !== ensuredNoteId
+        || noteTaskGroupCursorsRef.current.has(group.noteId)
         || loadingNoteTaskGroupsRef.current.has(group.noteId)) continue
       loadNoteTaskGroupPage(group)
     }
-  }, [loadNoteTaskGroupPage, noteTaskGroups, props.collapsed])
+  }, [cardsById, loadNoteTaskGroupPage, noteTaskGroups, props.collapsed, props.ensureCardId])
   const cards = useMemo(() => {
     const byPersistedPosition = (left: BoardCard, right: BoardCard): number => left.sort - right.sort
       || left.createdAt.localeCompare(right.createdAt)
@@ -579,6 +581,12 @@ export default function CardList(props: CardListProps): React.JSX.Element {
       onToggleCollapse={() => props.onToggleCollapse(card.id)}
       onSetChildDisplay={(display) => {
         if (props.collapsed.has(card.id)) props.onToggleCollapse(card.id)
+        setChildPageHasMore((current) => {
+          if (!(card.id in current)) return current
+          const next = { ...current }
+          delete next[card.id]
+          return next
+        })
         props.onSetChildDisplay(card.id, display)
       }}
       assignmentProjects={props.assignmentProjects} assignmentBoards={props.assignmentBoards}
@@ -624,9 +632,13 @@ export default function CardList(props: CardListProps): React.JSX.Element {
       sort: Number.MIN_SAFE_INTEGER
     }
     const loaded = (noteTaskGroupCards[group.noteId] || []).map((card) => cardsById.get(card.id) || card)
-    const childDisplay = props.childDisplaySelections[virtualId] || DEFAULT_FILTER
+    const revealEnsuredTask = Boolean(props.ensureCardId
+      && cardsById.get(props.ensureCardId)?.sourceNoteId === group.noteId)
+    const childDisplay = revealEnsuredTask
+      ? { waiting: true, in_progress: true, done: true, staged: true, abandoned: true, deleted: false }
+      : props.childDisplaySelections[virtualId] || DEFAULT_FILTER
     const visible = displayedOrderedChildCards(virtualCard, loaded, childDisplay, displayStatus, false)
-    const collapsed = props.collapsed.has(virtualId)
+    const collapsed = props.collapsed.has(virtualId) && !revealEnsuredTask
     const hasMore = noteTaskGroupCursorsRef.current.get(group.noteId) !== null
     return <CardItem key={virtualId} card={virtualCard} isChild={false}
       virtualNoteGroup disableDrag childCount={group.descendantCount}

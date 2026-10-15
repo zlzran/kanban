@@ -1,4 +1,5 @@
 export type HabitKind = 'boolean' | 'count' | 'duration'
+export type HabitStatisticsRange = 'all' | '7d' | '30d' | '90d' | '1y'
 
 export interface Habit {
   id: string
@@ -30,6 +31,11 @@ export interface HabitWithStats extends Habit {
   currentStreak: number
   longestStreak: number
   completionRate30: number
+  statisticsPlannedDays: number
+  statisticsCompletedDays: number
+  statisticsCompletionRate: number
+  statisticsTotalValue: number
+  statisticsAverageValue: number
 }
 
 export interface HabitPage {

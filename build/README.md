@@ -21,6 +21,41 @@ certificates, including their private keys, in the login keychain:
 - The Mac App Store installer certificate shown by electron-builder 26 as
   `3rd Party Mac Developer Installer` for the uploadable `.pkg`.
 
+The App ID must also enable **iCloud / CloudKit** and include the container
+`iCloud.com.seanran.vistask.sync`. After enabling it, regenerate both profiles;
+an older profile without this container cannot sign the current app. The Mac
+build loads CloudKit through `build/native/cloudkit-sync.node`, so the request
+runs inside the entitled app process rather than an independently signed child
+executable.
+
+The readiness check decodes the selected provisioning profile and verifies its
+App ID and CloudKit entitlements. Merely renaming an older profile is not
+enough; regenerate and download it after changing App ID capabilities.
+
+The main MAS entitlement also enables outgoing network connections. This is
+required for user-configured S3 synchronization and other client-side network
+requests while App Sandbox is active.
+
+`build/PrivacyInfo.xcprivacy` is copied to
+`Vistask.app/Contents/Resources/PrivacyInfo.xcprivacy`. It declares that the
+app does not track users or collect data for the developer. Revisit this
+declaration before release if analytics, crash reporting, a developer-operated
+sync service, or another data-collecting SDK is added.
+
+`build.buildVersion` in `package.json` is the Mac `CFBundleVersion`. Keep the
+marketing `version` and this upload build number separate, and increment the
+integer build number before every App Store Connect upload.
+
+Run `npm run bump:mas:build` to increment it, or
+`npm run bump:mas:build -- 25` to set a specific larger build number. The
+distribution command builds a Universal (`arm64` + `x64`) Mac App Store app;
+the local `mas-dev` command continues to build only the current architecture
+for faster sandbox testing.
+
+Electron 44 requires macOS 13 or later. The package metadata declares
+`minimumSystemVersion: 13.0`, matching the native StoreKit and CloudKit module
+deployment target, and both N-API bridges compile as C++20.
+
 Run `npm run check:mas -- --development` or
 `npm run check:mas -- --distribution` before packaging. Then use
 `npm run dist:mas:dev` for the locally installable sandbox test build and
@@ -66,6 +101,9 @@ it only prevents creating items beyond the free limits.
 `npm run build` creates `build/native/storekit-entitlement.node` automatically.
 The artifact checker verifies that this module is present, signed, and contains
 both `arm64` and `x86_64` architectures.
+
+The same checks are applied to the universal CloudKit native module, and to the
+CloudKit container/service entitlements embedded in the signed application.
 
 Do not put certificate passwords, `.p12` files, or provisioning profiles in
 `package.json` or source control.

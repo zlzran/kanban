@@ -3,6 +3,7 @@ package workspace
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -64,13 +65,42 @@ type ImportantCardQuery struct {
 	Limit        int               `json:"limit"`
 }
 
+type NowCardQuery struct {
+	ProjectIDs     []string `json:"projectIds"`
+	Now            string   `json:"now"`
+	FocusCardID    *string  `json:"focusCardId"`
+	TodayCardIDs   []string `json:"todayCardIds"`
+	SkippedCardIDs []string `json:"skippedCardIds"`
+	Limit          int      `json:"limit"`
+}
+
+type NowCandidate struct {
+	CardID            string   `json:"cardId"`
+	Queue             string   `json:"queue"`
+	Signals           []string `json:"signals"`
+	UnblocksTaskCount int64    `json:"unblocksTaskCount"`
+	RecentlyFocusedAt *string  `json:"recentlyFocusedAt"`
+}
+
+type NowCardPage struct {
+	Cards         []Card            `json:"cards"`
+	Kanbans       []KanbanShell     `json:"boards"`
+	Candidates    []NowCandidate    `json:"candidates"`
+	RecentNoteIDs []string          `json:"recentNoteIds"`
+	Total         int64             `json:"total"`
+	NextCursor    *GlobalCardCursor `json:"nextCursor"`
+}
+
 type TagCardQuery struct {
-	TagIDs     []string          `json:"tagIds"`
-	ProjectIDs []string          `json:"projectIds"`
-	Statuses   []string          `json:"statuses"`
-	Now        string            `json:"now"`
-	Cursor     *GlobalCardCursor `json:"cursor"`
-	Limit      int               `json:"limit"`
+	TagIDs            []string          `json:"tagIds"`
+	TagGroups         [][]string        `json:"tagGroups,omitempty"`
+	ExcludedTagGroups [][]string        `json:"excludedTagGroups,omitempty"`
+	ProjectIDs        []string          `json:"projectIds"`
+	Statuses          []string          `json:"statuses"`
+	MatchAll          bool              `json:"matchAll,omitempty"`
+	Now               string            `json:"now"`
+	Cursor            *GlobalCardCursor `json:"cursor"`
+	Limit             int               `json:"limit"`
 }
 
 type ProjectStatusCardQuery struct {
@@ -440,6 +470,273 @@ func (repository *Repository) LoadImportantCards(request ImportantCardQuery) (Gl
 	return repository.buildGlobalCardPage(candidates, total, limit)
 }
 
+func (repository *Repository) LoadNowCards(request NowCardQuery) (NowCardPage, error) {
+	page := NowCardPage{Cards: []Card{}, Kanbans: []KanbanShell{}, Candidates: []NowCandidate{}, RecentNoteIDs: []string{}}
+	if !validTimestamp(request.Now) {
+		return page, ErrInvalidGlobalCardQuery
+	}
+	projects := uniqueNonEmpty(request.ProjectIDs, 1000)
+	todayIDs := uniqueNonEmpty(request.TodayCardIDs, 50)
+	skippedIDs := uniqueNonEmpty(request.SkippedCardIDs, 1000)
+	skipped := map[string]bool{}
+	for _, id := range skippedIDs {
+		skipped[id] = true
+	}
+	limit := boundedGlobalLimit(request.Limit, 24, 30)
+	projectPredicate := ""
+	if len(projects) > 0 {
+		projectPredicate = " AND (b.project_id='' OR b.project_id IN (" + sqlPlaceholders(len(projects)) + "))"
+	}
+	type nowRow struct {
+		id, status, updatedAt    string
+		dueAt, recentlyFocusedAt *string
+		flagged                  bool
+	}
+	args := stringsToAny(projects)
+	args = append(args, request.Now, request.Now)
+	rows, err := repository.db.Query(`SELECT c.id,c.status,c.updated_at,c.due_at,c.flagged,recent.recently_focused_at
+		FROM cards c JOIN boards b ON b.id=c.board_id LEFT JOIN projects p ON p.id=b.project_id
+		LEFT JOIN (SELECT target_id,MAX(completed_at) AS recently_focused_at FROM focus_records
+			WHERE target_type='card' GROUP BY target_id) recent ON recent.target_id=c.id
+		WHERE c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.note_archived_at IS NULL
+		AND c.status IN ('staged','in_progress') AND c.card_type='task' AND b.status='active'
+		AND (b.project_id='' OR (p.archived_at IS NULL AND p.deleted_at IS NULL))`+projectPredicate+
+		globalVisibleAncestry("c")+` AND NOT `+globalWaitingPredicate("c", "b"), args...)
+	if err != nil {
+		return page, fmt.Errorf("load now candidates: %w", err)
+	}
+	eligible := map[string]nowRow{}
+	for rows.Next() {
+		var row nowRow
+		if err := rows.Scan(&row.id, &row.status, &row.updatedAt, &row.dueAt, &row.flagged, &row.recentlyFocusedAt); err != nil {
+			rows.Close()
+			return page, fmt.Errorf("load now candidates: %w", err)
+		}
+		eligible[row.id] = row
+	}
+	if err := rows.Close(); err != nil {
+		return page, fmt.Errorf("load now candidates: %w", err)
+	}
+
+	now, _ := parseGlobalTime(request.Now)
+	focusID := ""
+	if request.FocusCardID != nil {
+		focusID = *request.FocusCardID
+	}
+	type rankedNow struct {
+		row   nowRow
+		queue string
+	}
+	ranked := []rankedNow{}
+	for _, row := range eligible {
+		if skipped[row.id] {
+			continue
+		}
+		urgent := false
+		if row.dueAt != nil {
+			if due, ok := parseGlobalTime(*row.dueAt); ok {
+				urgent = due.Sub(now) <= 72*time.Hour
+			}
+		}
+		idle := time.Duration(0)
+		if updated, ok := parseGlobalTime(row.updatedAt); ok {
+			idle = now.Sub(updated)
+		}
+		queue := ""
+		switch {
+		case row.id == focusID || row.recentlyFocusedAt != nil:
+			queue = "focused_unfinished"
+		case row.flagged && urgent:
+			queue = "quadrant_1"
+		case row.flagged:
+			queue = "quadrant_2"
+		case urgent:
+			queue = "quadrant_3"
+		case idle >= 7*24*time.Hour:
+			queue = "backlog"
+		}
+		if queue != "" {
+			ranked = append(ranked, rankedNow{row: row, queue: queue})
+		}
+	}
+	page.Total = int64(len(ranked))
+	queueOrder := map[string]int{"focused_unfinished": 0, "quadrant_1": 1, "quadrant_2": 2, "quadrant_3": 3, "backlog": 4}
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if queueOrder[ranked[i].queue] != queueOrder[ranked[j].queue] {
+			return queueOrder[ranked[i].queue] < queueOrder[ranked[j].queue]
+		}
+		if ranked[i].queue == "focused_unfinished" {
+			return stringValue(ranked[i].row.recentlyFocusedAt) > stringValue(ranked[j].row.recentlyFocusedAt)
+		}
+		if ranked[i].queue == "quadrant_1" || ranked[i].queue == "quadrant_3" {
+			return stringValue(ranked[i].row.dueAt) < stringValue(ranked[j].row.dueAt)
+		}
+		if ranked[i].queue == "backlog" {
+			return ranked[i].row.updatedAt < ranked[j].row.updatedAt
+		}
+		return ranked[i].row.updatedAt > ranked[j].row.updatedAt
+	})
+	queueCounts := map[string]int{}
+	selected := []rankedNow{}
+	for _, item := range ranked {
+		bucket := item.queue
+		bucketLimit := 6
+		if item.queue == "quadrant_1" {
+			bucketLimit = 3
+			bucket = "quadrant_1_due_soon"
+			if item.row.dueAt != nil {
+				if due, ok := parseGlobalTime(*item.row.dueAt); ok && due.Before(now) {
+					bucket = "quadrant_1_long_overdue"
+				}
+			}
+		}
+		if queueCounts[bucket] >= bucketLimit || len(selected) >= limit {
+			continue
+		}
+		queueCounts[bucket]++
+		selected = append(selected, item)
+	}
+
+	recentArgs := stringsToAny(projects)
+	recentRows, err := repository.db.Query(`SELECT c.id FROM cards c JOIN note_documents d ON d.note_id=c.id
+		JOIN boards b ON b.id=c.board_id LEFT JOIN projects p ON p.id=b.project_id
+		WHERE c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.note_archived_at IS NULL
+		AND c.status<>'deleted' AND c.card_type='note' AND b.status='active'
+		AND (b.project_id='' OR (p.archived_at IS NULL AND p.deleted_at IS NULL))`+projectPredicate+
+		globalVisibleAncestry("c")+` ORDER BY d.updated_at DESC,c.id LIMIT 3`, recentArgs...)
+	if err != nil {
+		return page, fmt.Errorf("load recent notes: %w", err)
+	}
+	for recentRows.Next() {
+		var id string
+		if err := recentRows.Scan(&id); err != nil {
+			recentRows.Close()
+			return page, err
+		}
+		page.RecentNoteIDs = append(page.RecentNoteIDs, id)
+	}
+	if err := recentRows.Close(); err != nil {
+		return page, err
+	}
+
+	ids := []string{}
+	for _, item := range selected {
+		ids = append(ids, item.row.id)
+	}
+	for _, id := range todayIDs {
+		if _, ok := eligible[id]; ok && !globalContainsString(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	for _, id := range page.RecentNoteIDs {
+		if !globalContainsString(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return page, nil
+	}
+	unblocks := map[string]int64{}
+	unblockRows, err := repository.db.Query(`SELECT dependency.prerequisite_card_id,COUNT(*) FROM card_dependencies dependency
+		JOIN cards dependent ON dependent.id=dependency.card_id WHERE dependency.prerequisite_card_id IN (`+sqlPlaceholders(len(ids))+`)
+		AND dependent.status NOT IN ('done','deleted') AND dependent.lifecycle_status='normal' AND dependent.deleted_at IS NULL
+		GROUP BY dependency.prerequisite_card_id`, stringsToAny(ids)...)
+	if err != nil {
+		return page, fmt.Errorf("load now dependency counts: %w", err)
+	}
+	for unblockRows.Next() {
+		var id string
+		var count int64
+		if err := unblockRows.Scan(&id, &count); err != nil {
+			unblockRows.Close()
+			return page, err
+		}
+		unblocks[id] = count
+	}
+	if err := unblockRows.Close(); err != nil {
+		return page, err
+	}
+
+	page.Cards, err = repository.loadCards(ids, nil)
+	if err != nil {
+		return page, err
+	}
+	boardIDs := []string{}
+	for _, card := range page.Cards {
+		if !globalContainsString(boardIDs, card.BoardID) {
+			boardIDs = append(boardIDs, card.BoardID)
+		}
+	}
+	page.Kanbans, err = repository.loadKanbanShellsByIDs(boardIDs)
+	if err != nil {
+		return page, err
+	}
+	cardByID := map[string]Card{}
+	for _, card := range page.Cards {
+		cardByID[card.ID] = card
+	}
+	for _, item := range selected {
+		card, ok := cardByID[item.row.id]
+		if !ok {
+			continue
+		}
+		signals := []string{}
+		if card.ID == focusID {
+			signals = append(signals, "focused")
+		}
+		if card.DueAt != nil {
+			if due, ok := parseGlobalTime(*card.DueAt); ok {
+				remaining := due.Sub(now)
+				if remaining < 0 {
+					signals = append(signals, "overdue")
+				} else if remaining <= 24*time.Hour {
+					signals = append(signals, "due_24h")
+				} else if remaining <= 72*time.Hour {
+					signals = append(signals, "due_3d")
+				}
+			}
+		}
+		if card.Flagged {
+			signals = append(signals, "flagged")
+		}
+		if item.row.recentlyFocusedAt != nil && card.ID != focusID {
+			signals = append(signals, "recent_focus")
+		}
+		if card.Status == "in_progress" {
+			signals = append(signals, "in_progress")
+		}
+		if unblocks[card.ID] > 0 {
+			signals = append(signals, "unblocks_tasks")
+		}
+		if item.queue == "backlog" {
+			signals = append(signals, "backlog")
+		}
+		if len(signals) == 0 {
+			signals = append(signals, "ready")
+		}
+		page.Candidates = append(page.Candidates, NowCandidate{CardID: card.ID, Queue: item.queue, Signals: signals,
+			UnblocksTaskCount: unblocks[card.ID], RecentlyFocusedAt: item.row.recentlyFocusedAt})
+	}
+	return page, nil
+}
+
+func parseGlobalTime(value string) (time.Time, bool) {
+	formats := []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04", "2006-01-02T15:04:05"}
+	for _, format := range formats {
+		if parsed, err := time.Parse(format, value); err == nil {
+			return parsed, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func stringValue(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
 func (repository *Repository) LoadTagCards(request TagCardQuery) (GlobalCardPage, error) {
 	return repository.loadTagCards(request, false)
 }
@@ -452,7 +749,15 @@ func (repository *Repository) loadTagCards(request TagCardQuery, countOnly bool)
 		return GlobalCardPage{}, ErrInvalidGlobalCardQuery
 	}
 	tags := uniqueNonEmpty(request.TagIDs, 1000)
-	if len(tags) == 0 {
+	tagGroups := normalizeTagGroups(request.TagGroups, 32, 1000)
+	excludedTagGroups := normalizeTagGroups(request.ExcludedTagGroups, 32, 1000)
+	if request.MatchAll {
+		for _, tag := range tags {
+			tagGroups = append(tagGroups, []string{tag})
+		}
+		tags = nil
+	}
+	if len(tags) == 0 && len(tagGroups) == 0 && len(excludedTagGroups) == 0 {
 		return emptyGlobalCardPage(), nil
 	}
 	projects := uniqueNonEmpty(request.ProjectIDs, 1000)
@@ -469,12 +774,26 @@ func (repository *Repository) loadTagCards(request TagCardQuery, countOnly bool)
 	if err != nil {
 		return GlobalCardPage{}, err
 	}
-	base := `WITH tagged AS (SELECT DISTINCT c.id,c.updated_at FROM card_tags ct JOIN cards c ON c.id=ct.card_id
-		JOIN boards b ON b.id=c.board_id LEFT JOIN projects p ON p.id=b.project_id WHERE ct.tag_id IN (` + sqlPlaceholders(len(tags)) + `)
+	tagPredicate := ""
+	tagArgs := []any{}
+	if len(tags) > 0 {
+		tagPredicate += ` AND EXISTS (SELECT 1 FROM card_tags selected_tag WHERE selected_tag.card_id=c.id AND selected_tag.tag_id IN (` + sqlPlaceholders(len(tags)) + `))`
+		tagArgs = append(tagArgs, stringsToAny(tags)...)
+	}
+	for _, group := range tagGroups {
+		tagPredicate += ` AND EXISTS (SELECT 1 FROM card_tags selected_group WHERE selected_group.card_id=c.id AND selected_group.tag_id IN (` + sqlPlaceholders(len(group)) + `))`
+		tagArgs = append(tagArgs, stringsToAny(group)...)
+	}
+	for _, group := range excludedTagGroups {
+		tagPredicate += ` AND NOT EXISTS (SELECT 1 FROM card_tags excluded_group WHERE excluded_group.card_id=c.id AND excluded_group.tag_id IN (` + sqlPlaceholders(len(group)) + `))`
+		tagArgs = append(tagArgs, stringsToAny(group)...)
+	}
+	base := `WITH tagged AS (SELECT c.id,c.updated_at FROM cards c
+		JOIN boards b ON b.id=c.board_id LEFT JOIN projects p ON p.id=b.project_id WHERE 1=1
 		AND c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.note_archived_at IS NULL AND c.status<>'deleted'
-		AND b.status='active' AND (b.project_id='' OR (p.archived_at IS NULL AND p.deleted_at IS NULL))` + projectPredicate + `
+		AND b.status='active' AND (b.project_id='' OR (p.archived_at IS NULL AND p.deleted_at IS NULL))` + tagPredicate + projectPredicate + `
 		AND (` + statusPredicate + `)` + globalVisibleAncestry("c") + `)`
-	args := stringsToAny(tags)
+	args := tagArgs
 	args = append(args, stringsToAny(projects)...)
 	args = append(args, statusArgs...)
 	if countOnly {
@@ -512,7 +831,7 @@ func (repository *Repository) LoadProjectStatusCards(request ProjectStatusCardQu
 	if filterStatuses && len(statuses) == 0 {
 		return emptyStatusPage(), nil
 	}
-	cardTypes := uniqueAllowed(request.CardTypes, []string{"task", "directory", "recurrence_rule"})
+	cardTypes := uniqueAllowed(request.CardTypes, []string{"task", "note", "directory", "recurrence_rule"})
 	if len(request.CardTypes) == 0 {
 		cardTypes = []string{"task"}
 	}
@@ -746,6 +1065,21 @@ func uniqueNonEmpty(values []string, limit int) []string {
 			if len(result) == limit {
 				break
 			}
+		}
+	}
+	return result
+}
+
+func normalizeTagGroups(groups [][]string, groupLimit, tagLimit int) [][]string {
+	result := [][]string{}
+	for _, group := range groups {
+		normalized := uniqueNonEmpty(group, tagLimit)
+		if len(normalized) == 0 {
+			continue
+		}
+		result = append(result, normalized)
+		if len(result) == groupLimit {
+			break
 		}
 	}
 	return result

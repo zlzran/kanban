@@ -8,9 +8,10 @@
   "private": true,
   "scripts": {
     "dev": "electron-vite dev",
+    "dev:kernel-write": "npm run dev:kernel-writes",
     "dev:kernel-writes": "npm run build:kernel && CARDEX_KERNEL_WRITES=1 electron-vite dev",
     "dev:free": "VISTASK_TEST_FREE=1 electron-vite dev",
-    "build:native": "node scripts/build-storekit-helper.mjs",
+    "build:native": "node scripts/build-storekit-helper.mjs && node scripts/build-cloudkit-helper.mjs && node scripts/build-reminder-notifications.mjs",
     "build": "npm run build:native && npm run check:architecture && npm run check:i18n && npm run check:note-blocks && npm run typecheck && electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
@@ -18,8 +19,11 @@
     "check:architecture": "node scripts/check-architecture.mjs",
     "check:note-blocks": "node scripts/check-note-block-documents.mjs",
     "test:contracts": "node scripts/run-contract-tests.mjs",
-    "test:kernel": "cd kernel && GOCACHE=/tmp/cardex-go-build-cache GOMODCACHE=/tmp/cardex-go-mod-cache go test ./...",
-    "build:kernel": "cd kernel && GOCACHE=/tmp/cardex-go-build-cache GOMODCACHE=/tmp/cardex-go-mod-cache go build -trimpath -o ../build/native/cardex-kernel ./cmd/cardex-kernel",
+    "test:e2e": "npm run build && playwright test",
+    "test:e2e:headed": "npm run build && VISTASK_E2E_VISIBLE=1 playwright test",
+    "test:e2e:update-snapshots": "npm run build && playwright test --update-snapshots",
+    "test:kernel": "cd kernel && GOCACHE=/tmp/cardex-go-build-cache go test ./...",
+    "build:kernel": "cd kernel && GOCACHE=/tmp/cardex-go-build-cache go build -trimpath -o ../build/native/cardex-kernel ./cmd/cardex-kernel",
     "generate:kernel-contracts": "node scripts/generate-kernel-contracts.mjs",
     "check:kernel-contracts": "node scripts/generate-kernel-contracts.mjs --check && node scripts/check-kernel-contract.mjs",
     "setup:kernel:ios": "mkdir -p build/mobile-tools && GOBIN=$PWD/build/mobile-tools go install golang.org/x/mobile/cmd/gomobile@latest && GOBIN=$PWD/build/mobile-tools go install golang.org/x/mobile/cmd/gobind@latest && cd kernel && PATH=$PWD/../build/mobile-tools:$PATH ../build/mobile-tools/gomobile init",
@@ -39,8 +43,9 @@
     "dist:mac": "npm run build && electron-builder --mac",
     "check:mas": "node scripts/check-mas-readiness.mjs",
     "check:mas:artifact": "node scripts/check-mas-artifact.mjs",
+    "bump:mas:build": "node scripts/bump-build-version.mjs",
     "dist:mas:dev": "npm run check:mas -- --development && npm run build && electron-builder --mac mas-dev",
-    "dist:mas": "npm run check:mas -- --distribution && npm run build && electron-builder --mac mas"
+    "dist:mas": "npm run check:mas -- --distribution && npm run build && electron-builder --mac mas --universal"
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.2",
@@ -71,11 +76,12 @@
   },
   "devDependencies": {
     "@electron-toolkit/tsconfig": "^2.0.0",
+    "@playwright/test": "^1.64.0",
     "@types/node": "^24.3.0",
     "@types/react": "^19.1.10",
     "@types/react-dom": "^19.1.7",
     "@vitejs/plugin-react": "^5.0.2",
-    "electron": "^37.4.0",
+    "electron": "44.7.0",
     "electron-builder": "^26.0.12",
     "electron-vite": "^4.0.0",
     "typescript": "^5.9.2",
@@ -83,6 +89,7 @@
   },
   "build": {
     "appId": "com.seanran.vistask",
+    "buildVersion": "1",
     "productName": "Vistask",
     "asar": true,
     "directories": {
@@ -97,11 +104,24 @@
       {
         "from": "build/native/storekit-entitlement.node",
         "to": "native/storekit-entitlement.node"
+      },
+      {
+        "from": "build/native/cloudkit-sync.node",
+        "to": "native/cloudkit-sync.node"
+      },
+      {
+        "from": "build/native/reminder-notifications.node",
+        "to": "native/reminder-notifications.node"
+      },
+      {
+        "from": "build/PrivacyInfo.xcprivacy",
+        "to": "PrivacyInfo.xcprivacy"
       }
     ],
     "mac": {
       "category": "public.app-category.productivity",
       "icon": "icon.png",
+      "minimumSystemVersion": "13.0",
       "target": [
         "dmg",
         "zip"

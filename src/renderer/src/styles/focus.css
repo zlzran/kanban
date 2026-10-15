@@ -1,7 +1,7 @@
 .focus-panel { min-width: 0; min-height: 54px; flex: 0 0 auto; margin: -4px 0 14px; display: flex; align-items: center; gap: 12px; padding: 8px 11px 8px 15px; overflow: hidden; border: 1px solid #f2c39f; border-radius: 12px; background: #fff9f4; box-shadow: 0 5px 18px rgba(95,59,30,.06); }
-.focus-pulse { width: 9px; height: 9px; flex: 0 0 9px; border-radius: 50%; background: #ee7928; box-shadow: 0 0 0 5px #fee8d8; animation: pulse 1.8s ease infinite; }
-.focus-pulse.paused { background: #a7a9b0; box-shadow: 0 0 0 5px #ececef; animation: none; }
-@keyframes pulse { 50% { box-shadow: 0 0 0 8px rgba(238,121,40,.05); } }
+.focus-pulse { width: 9px; height: 9px; flex: 0 0 9px; border-radius: 50%; background: #ee7928; box-shadow: none; animation: pulse 1.8s ease infinite; }
+.focus-pulse.paused { background: #a7a9b0; box-shadow: none; animation: none; }
+@keyframes pulse { 50% { opacity: .55; } }
 .focus-copy { min-width: 0; flex: 0 1 350px; display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
 .focus-copy small { overflow: hidden; color: #d56d26; font-size: 10px; font-weight: 700; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
 .focus-copy strong { max-width: 350px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 1.3; }
@@ -16,7 +16,7 @@
   background: linear-gradient(110deg, #fafaf9, #f1f1ef);
   box-shadow: 0 8px 22px rgba(0, 0, 0, .055);
 }
-.focus-pulse { background: #282828; box-shadow: 0 0 0 5px #dfdfdd; }
+.focus-pulse { background: #282828; box-shadow: none; }
 .focus-copy small,
 .focus-stat { color: #555; }
 .focus-panel > button { color: #333; background: #dfdfdd; }
@@ -26,14 +26,14 @@
   border-color: #edd2cf;
   border-radius: 9px;
   background: #fffafa;
-  box-shadow: 0 12px 30px rgba(112,49,44,.17);
+  box-shadow: none !important;
+  filter: none;
 }
-.focus-panel .focus-pulse { background: #ef762f; box-shadow: 0 0 0 5px #fee8dc; }
-.focus-panel .focus-pulse.paused { background: #a7a9b0; box-shadow: 0 0 0 5px #ececef; }
+.focus-panel .focus-pulse { background: #ef762f; box-shadow: none; }
+.focus-panel .focus-pulse.paused { background: #a7a9b0; box-shadow: none; }
 .focus-panel .focus-copy small { color: #de632d; }
 .focus-panel .focus-copy strong, .focus-panel .focus-time { color: #303136; }
-.focus-panel > button:not(.icon-button) { color: #b85a2c; background: #fce8dc; }
-.focus-panel > button:not(.icon-button):hover { background: #f8d8c5; }
-.focus-panel > .icon-button { color: #9a7a6a !important; }
+.focus-panel > button { color: #b85a2c; background: #fce8dc; box-shadow: none; }
+.focus-panel > button:hover { background: #f8d8c5; }
 
 .focus-time { font-size: calc(18px + var(--font-offset)); }

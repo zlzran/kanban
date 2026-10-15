@@ -70,6 +70,11 @@ export function normalizeShortcuts(value: unknown): ShortcutSettings {
   if (migratedCandidate.inbox === 'CommandOrControl+Shift+I') {
     migratedCandidate = { ...migratedCandidate, inbox: DEFAULT_SHORTCUTS.inbox }
   }
+  // Control+Shift+H used to open visit history. It now belongs to Habits;
+  // migrate only records created before the Habits shortcut field existed.
+  if (!candidate.habits && migratedCandidate.visitHistory === 'Control+Shift+H') {
+    migratedCandidate = { ...migratedCandidate, visitHistory: DEFAULT_SHORTCUTS.visitHistory }
+  }
   return Object.fromEntries(
     Object.entries(DEFAULT_SHORTCUTS).map(([key, fallback]) => [
       key,

@@ -22,7 +22,7 @@ export interface UseAppBootstrapParams {
   loadGenerationRef: React.MutableRefObject<number>
 }
 
-type AppView = 'boards' | 'inbox' | 'flagged' | 'overdue' | 'habits' | 'tags' | 'statistics' | 'settings'
+type AppView = 'boards' | 'inbox' | 'now' | 'flagged' | 'overdue' | 'habits' | 'tags' | 'statistics' | 'settings'
 
 export function useAppBootstrap(params: UseAppBootstrapParams): void {
   const { state, view, setState, setView, setBoardDisplaySelections, setActiveProjectId, activeProjectId } = params

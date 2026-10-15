@@ -183,11 +183,11 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
   const boardRowWidth = state.displaySettings.boardWidth === 'auto' || state.displaySettings.boardColumns === 'auto' ? '100%'
     : `${state.displaySettings.boardColumns * (tunedBoardWidthPixels ?? fixedBoardWidthPixels ?? 276) + (state.displaySettings.boardColumns - 1) * boardGap}px`
 
-  return <div className={`boards-stage page-content-region page-content-padded board-width-${state.displaySettings.boardWidth}`} style={{
+  return <div className={`boards-stage page-content-region page-content-padded board-width-${state.displaySettings.boardWidth}${isStatusViewActive ? ' status-view-stage' : ''}`} style={{
     '--board-width': boardWidthValue, '--board-row-width': boardRowWidth, '--board-gap': `${boardGap}px`
   } as React.CSSProperties}>
     <div className="boards-viewport" ref={boardsViewportRef}>
-      <section className="boards-row" onPointerDownCapture={materializeTarget} onFocusCapture={materializeTarget}
+      <section className={`boards-row${isStatusViewActive ? ' status-view-row' : ''}`} onPointerDownCapture={materializeTarget} onFocusCapture={materializeTarget}
         onScrollCapture={(event) => {
           if (!statusHasMoreCards || !statusPaginationBoardId) return
           const list = event.target as HTMLElement
@@ -228,13 +228,13 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
           onBatchAddCards={onBatchAddCards}
           onEditCard={onEditCard}
           onUpdateCard={onUpdateCard} onCycleStatus={onCycleStatus}
-          assignmentProjects={isProjectInboxBoardId(board.id) || isStatusViewActive
+          assignmentProjects={isProjectInboxBoardId(board.id)
             ? activeProjects.filter((project) => project.id === board.projectId) : undefined}
-          assignmentBoards={isProjectInboxBoardId(board.id) || isStatusViewActive
+          assignmentBoards={isProjectInboxBoardId(board.id)
             ? state.boards.filter((candidate) => candidate.projectId === board.projectId
               && candidate.status === 'active' && !isProjectInboxBoardId(candidate.id)) : undefined}
-          assignmentMode={isProjectInboxBoardId(board.id) || isStatusViewActive ? 'board' : undefined}
-          onAssignCard={isProjectInboxBoardId(board.id) || isStatusViewActive
+          assignmentMode={isProjectInboxBoardId(board.id) ? 'board' : undefined}
+          onAssignCard={isProjectInboxBoardId(board.id)
             ? (card, targetBoardId) => onDropCard(card.id, targetBoardId) : undefined}
           onRename={(title) => onRenameBoard(board.id, title)} onSetStatus={(status) => onSetBoardStatus(board.id, status)}
           onSetExecutionMode={(executionMode) => onSetBoardExecutionMode(board.id, executionMode)}

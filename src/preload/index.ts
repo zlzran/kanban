@@ -9,6 +9,14 @@ import type {
 
 const api = {
   getSystemInfo: (): Promise<SystemInfo> => ipcRenderer.invoke('app:get-system-info'),
+  getProjectPrivacyState: (): Promise<import('../shared/types').ProjectPrivacyState> => ipcRenderer.invoke('privacy:get-state'),
+  setupProjectPrivacy: (password: string): Promise<import('../shared/types').ProjectPrivacySetupResult> => ipcRenderer.invoke('privacy:setup', password),
+  unlockProjectPrivacy: (password: string): Promise<import('../shared/types').ProjectPrivacyState> => ipcRenderer.invoke('privacy:unlock', password),
+  lockProjectPrivacy: (): Promise<import('../shared/types').ProjectPrivacyState> => ipcRenderer.invoke('privacy:lock'),
+  recoverProjectPrivacy: (code: string, password: string): Promise<import('../shared/types').ProjectPrivacySetupResult> => ipcRenderer.invoke('privacy:recover', code, password),
+  rotateProjectPrivacyRecoveryCode: (password: string): Promise<import('../shared/types').ProjectPrivacySetupResult> => ipcRenderer.invoke('privacy:rotate-recovery', password),
+  changeProjectPrivacyPassword: (currentPassword: string, newPassword: string): Promise<import('../shared/types').ProjectPrivacyState> => ipcRenderer.invoke('privacy:change-password', currentPassword, newPassword),
+  setProjectPrivate: (projectId: string, isPrivate: boolean): Promise<import('../shared/types').ProjectPrivacyState> => ipcRenderer.invoke('privacy:set-project', projectId, isPrivate),
   onPrepareClose: (callback: () => void): (() => void) => {
     const listener = (): void => callback()
     ipcRenderer.on('app:prepare-close', listener)
@@ -23,8 +31,8 @@ const api = {
     ipcRenderer.on('focus:tick', listener)
     return () => ipcRenderer.removeListener('focus:tick', listener)
   },
-  onFocusCompleted: (callback: (focus: NonNullable<BoardState['focus']> & { completedAt: string }) => void): (() => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, focus: NonNullable<BoardState['focus']> & { completedAt: string }): void => callback(focus)
+  onFocusCompleted: (callback: (focus: NonNullable<BoardState['focus']> & { completedAt: string; recordId: string }) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, focus: NonNullable<BoardState['focus']> & { completedAt: string; recordId: string }): void => callback(focus)
     ipcRenderer.on('focus:completed', listener)
     return () => ipcRenderer.removeListener('focus:completed', listener)
   },
@@ -48,6 +56,11 @@ const api = {
     ipcRenderer.on('reminder:open-card', listener)
     return () => ipcRenderer.removeListener('reminder:open-card', listener)
   },
+  onReminderActivityChanged: (callback: () => void): (() => void) => {
+    const listener = (): void => callback()
+    ipcRenderer.on('reminder:activity-changed', listener)
+    return () => ipcRenderer.removeListener('reminder:activity-changed', listener)
+  },
   onEntitiesChanged: (callback: (changes: import('../shared/types/app').RemoteEntityChange[]) => void): (() => void) => {
     const listener = (_event: Electron.IpcRendererEvent, changes: import('../shared/types/app').RemoteEntityChange[]): void => callback(changes)
     ipcRenderer.on('workspace:entities-changed', listener)
@@ -63,6 +76,7 @@ const api = {
   getSyncConnection: (): Promise<import('../shared/types').SyncConnectionInfo> => ipcRenderer.invoke('sync:get-connection'),
   configureS3Sync: (settings: import('../shared/types').S3SyncSettings): Promise<import('../shared/types').SyncConnectionInfo> =>
     ipcRenderer.invoke('sync:configure-s3', settings),
+  configureICloudSync: (): Promise<import('../shared/types').SyncConnectionInfo> => ipcRenderer.invoke('sync:configure-icloud'),
   listRemoteSyncWorkspaces: (): Promise<import('../shared/types').RemoteSyncWorkspace[]> => ipcRenderer.invoke('sync:list-remote-workspaces'),
   importRemoteSyncWorkspace: (workspaceId: string): Promise<string> => ipcRenderer.invoke('sync:import-remote-workspace', workspaceId),
   deleteRemoteSyncWorkspace: (workspaceId: string): Promise<boolean> => ipcRenderer.invoke('sync:delete-remote-workspace', workspaceId),
@@ -101,13 +115,21 @@ const api = {
     ipcRenderer.invoke('data-management:deletion-impact', type, id),
   loadFocusStatistics: (projectIds: string[], todayStart: string, weekStart: string, monthStart: string, yearStart: string): Promise<import('../shared/types').FocusStatisticsSummary> =>
     ipcRenderer.invoke('statistics:load-focus', projectIds, todayStart, weekStart, monthStart, yearStart),
+  loadGlobalFocusStatistics: (): Promise<import('../shared/types').GlobalFocusStatistics> =>
+    ipcRenderer.invoke('statistics:load-global-focus'),
   loadTaskStatistics: (projectIds: string[], now: string, todayStart: string, weekStart: string, monthStart: string, yearStart: string): Promise<import('../shared/types').TaskStatisticsSummary> =>
     ipcRenderer.invoke('statistics:load-tasks', projectIds, now, todayStart, weekStart, monthStart, yearStart),
   loadHabitStatistics: (projectIds: string[], todayStart: string, weekStart: string, monthStart: string, yearStart: string): Promise<import('../shared/types').HabitStatisticsSummary> =>
     ipcRenderer.invoke('statistics:load-habits', projectIds, todayStart, weekStart, monthStart, yearStart),
   loadCardReminderSettings: (cardId: string): Promise<import('../shared/types').CardReminderSpec[]> => ipcRenderer.invoke('reminders:load-card', cardId),
+  loadReminderActivity: (limit = 50): Promise<import('../shared/types').ReminderActivityPage> => ipcRenderer.invoke('reminders:load-activity', limit),
+  markReminderActivityRead: (): Promise<number> => ipcRenderer.invoke('reminders:mark-activity-read'),
+  clearReminderActivity: (): Promise<number> => ipcRenderer.invoke('reminders:clear-activity'),
+  getReminderSystemStatus: (): Promise<import('../shared/types').ReminderSystemStatus> => ipcRenderer.invoke('reminders:system-status'),
+  requestReminderPermission: (): Promise<import('../shared/types').ReminderSystemStatus> => ipcRenderer.invoke('reminders:request-permission'),
+  openReminderSystemSettings: (): Promise<boolean> => ipcRenderer.invoke('reminders:open-system-settings'),
   saveCardReminderSettings: (cardId: string, specs: import('../shared/types').CardReminderSpec[]): Promise<import('../shared/types').CardReminderSpec[]> => ipcRenderer.invoke('reminders:save-card', cardId, specs),
-  loadHabitPage: (start: string, end: string, projectIds?: string[]): Promise<import('../shared/types').HabitPage> => ipcRenderer.invoke('habits:load-page', start, end, projectIds),
+  loadHabitPage: (start: string, end: string, projectIds?: string[], statisticsRange?: import('../shared/types').HabitStatisticsRange, statisticsEnd?: string): Promise<import('../shared/types').HabitPage> => ipcRenderer.invoke('habits:load-page', start, end, projectIds, statisticsRange, statisticsEnd),
   createHabit: (input: import('../shared/types').HabitInput): Promise<import('../shared/types').Habit> => ipcRenderer.invoke('habits:create', input),
   updateHabit: (id: string, input: import('../shared/types').HabitInput): Promise<import('../shared/types').Habit> => ipcRenderer.invoke('habits:update', id, input),
   archiveHabit: (id: string): Promise<boolean> => ipcRenderer.invoke('habits:archive', id),
@@ -118,6 +140,8 @@ const api = {
     ipcRenderer.invoke('global-cards:load-overdue', query, cursor || null, limit),
   loadImportantCards: (query: import('../shared/types').ImportantCardQuery, cursor?: import('../shared/types').GlobalCardPageCursor | null, limit?: number): Promise<import('../shared/types').GlobalCardPage> =>
     ipcRenderer.invoke('global-cards:load-important', query, cursor || null, limit),
+  loadNowCards: (query: import('../shared/types').NowCardQuery, limit?: number): Promise<import('../shared/types').NowCardPage> =>
+    ipcRenderer.invoke('global-cards:load-now', query, limit),
   loadScheduleCards: (query: import('../shared/types').ScheduleCardQuery, cursor?: import('../shared/types').GlobalCardPageCursor | null, limit?: number): Promise<import('../shared/types').GlobalCardPage> =>
     ipcRenderer.invoke('global-cards:load-schedule', query, cursor || null, limit),
   loadTagCards: (query: import('../shared/types').TagCardQuery, cursor?: import('../shared/types').GlobalCardPageCursor | null, limit?: number): Promise<import('../shared/types').GlobalCardPage> =>
@@ -190,6 +214,10 @@ const api = {
   deleteCards: (cardIds: string[]): Promise<boolean> => ipcRenderer.invoke('boards:delete-cards', cardIds),
   recordFocusCredit: (record: import('../shared/types').FocusRecord): Promise<boolean> =>
     ipcRenderer.invoke('focus:record-credit', record),
+  searchFocusAllocationTargets: (query: string, projectIds: string[], limit?: number, boardId?: string | null, offset?: number): Promise<import('../shared/types').FocusAllocationTarget[]> =>
+    ipcRenderer.invoke('focus:search-allocation-targets', query, projectIds, limit, boardId, offset),
+  assignGlobalFocusRecord: (recordId: string, targetType: 'project' | 'board' | 'card', targetId: string): Promise<import('../shared/types').FocusRecord> =>
+    ipcRenderer.invoke('focus:assign-global-record', recordId, targetType, targetId),
   saveCardPositions: (positions: Array<{ id: string; boardId: string; parentId: string | null; sort: number }>): Promise<boolean> => ipcRenderer.invoke('boards:save-card-positions', positions),
   getDatabaseInfo: (): Promise<DatabaseInfo> => ipcRenderer.invoke('database:get-info'),
   chooseWorkspaceLocation: (): Promise<string | null> => ipcRenderer.invoke('workspace:choose-location'),
@@ -198,6 +226,7 @@ const api = {
   renameWorkspace: (id: string, name: string): Promise<DatabaseInfo> => ipcRenderer.invoke('workspace:rename', id, name),
   deleteWorkspace: (id: string): Promise<DatabaseSwitchResult> => ipcRenderer.invoke('workspace:delete', id),
   importWorkspace: (): Promise<DatabaseSwitchResult | null> => ipcRenderer.invoke('workspace:import'),
+  exportWorkspaceBackup: (): Promise<boolean> => ipcRenderer.invoke('workspace:export-backup'),
   revealDatabase: (): Promise<boolean> => ipcRenderer.invoke('database:reveal'),
   getPurchaseStatus: (): Promise<import('../shared/types').PurchaseStatus> => ipcRenderer.invoke('purchase:get-status'),
   purchasePro: (): Promise<import('../shared/types').PurchaseStatus> => ipcRenderer.invoke('purchase:buy-pro'),

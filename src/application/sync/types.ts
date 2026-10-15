@@ -48,4 +48,6 @@ export interface SyncCycleResult {
   deferred: number
   changes: SyncEntityChange[]
   hasMore: boolean
+  /** More provider maintenance remains, but user data is already caught up. */
+  maintenancePending?: boolean
 }

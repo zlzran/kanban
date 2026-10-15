@@ -35,6 +35,10 @@
 	<true/>
 	<key>UILaunchScreen</key>
 	<dict/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
 	<key>UISupportsDocumentBrowser</key>
 	<false/>
 	<key>UTExportedTypeDeclarations</key>

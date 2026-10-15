@@ -47,12 +47,16 @@ func TestHabitCommandsAreAtomicIdempotentAndSyncable(t *testing.T) {
 	if !checkin.Checkin.Completed || checkin.Checkin.RecordVersion != 1 {
 		t.Fatalf("unexpected check-in: %#v", checkin)
 	}
-	page, err := repository.LoadHabitPage("2026-10-01", "2026-10-07")
+	page, err := repository.LoadHabitPage("2026-10-01", "2026-10-07", "all", "2026-10-07")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(page.Habits) != 1 || len(page.Checkins) != 1 {
 		t.Fatalf("unexpected page: %#v", page)
+	}
+	stats := page.Habits[0]
+	if stats.StatisticsPlannedDays != 5 || stats.StatisticsCompletedDays != 1 || stats.StatisticsCompletionRate != .2 || stats.StatisticsTotalValue != 10 || stats.StatisticsAverageValue != 2 {
+		t.Fatalf("unexpected all-time range statistics: %#v", stats)
 	}
 	var count int
 	if err = repository.db.QueryRow(`SELECT COUNT(*) FROM sync_outbox WHERE entity_type IN ('habit','habit_checkin')`).Scan(&count); err != nil || count != 2 {
@@ -73,6 +77,23 @@ func TestMonthlyHabitUsesMonthDaysInsteadOfWeekdays(t *testing.T) {
 	if _, err = normalizeHabitInput(HabitInput{Title: "Invalid", Kind: "boolean", TargetValue: 1,
 		Color: "#4f9688", Weekdays: []int{1}, MonthDays: []int{1}, StartDate: "2026-10-01"}); !errors.Is(err, ErrInvalidTaskCard) {
 		t.Fatalf("expected mutually exclusive schedule validation, got %v", err)
+	}
+}
+
+func TestHabitKindsNormalizeCountAndMeasurementUnits(t *testing.T) {
+	count, err := normalizeHabitInput(HabitInput{Title: "Read", Kind: "count", TargetValue: 3,
+		Unit: "pages", Color: "#4f9688", Weekdays: []int{1}, StartDate: "2026-10-01"})
+	if err != nil || count.Unit != "次" {
+		t.Fatalf("count unit should be fixed to 次: %#v %v", count, err)
+	}
+	measurement, err := normalizeHabitInput(HabitInput{Title: "Run", Kind: "duration", TargetValue: 5,
+		Unit: "公里", Color: "#4f9688", Weekdays: []int{1}, StartDate: "2026-10-01"})
+	if err != nil || measurement.Unit != "公里" {
+		t.Fatalf("measurement unit should be preserved: %#v %v", measurement, err)
+	}
+	if _, err = normalizeHabitInput(HabitInput{Title: "Run", Kind: "duration", TargetValue: 5,
+		Color: "#4f9688", Weekdays: []int{1}, StartDate: "2026-10-01"}); !errors.Is(err, ErrInvalidTaskCard) {
+		t.Fatalf("expected an explicit measurement unit, got %v", err)
 	}
 }
 

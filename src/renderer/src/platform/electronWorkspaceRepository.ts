@@ -90,11 +90,12 @@ export const workspaceRepository: WorkspaceRepository = {
   loadDataManagementPage: (lifecycle, limit, locate) => window.api.loadDataManagementPage(lifecycle, limit, locate),
   loadPermanentDeletionImpact: (type, id) => window.api.loadPermanentDeletionImpact(type, id),
   loadFocusStatistics: (projectIds, todayStart, weekStart, monthStart, yearStart) => window.api.loadFocusStatistics(projectIds, todayStart, weekStart, monthStart, yearStart),
+  loadGlobalFocusStatistics: () => window.api.loadGlobalFocusStatistics(),
   loadTaskStatistics: (projectIds, now, todayStart, weekStart, monthStart, yearStart) => window.api.loadTaskStatistics(projectIds, now, todayStart, weekStart, monthStart, yearStart),
   loadHabitStatistics: (projectIds, todayStart, weekStart, monthStart, yearStart) => window.api.loadHabitStatistics(projectIds, todayStart, weekStart, monthStart, yearStart),
   loadCardReminderSettings: (cardId) => window.api.loadCardReminderSettings(cardId),
   saveCardReminderSettings: (cardId, specs) => trackWrite(window.api.saveCardReminderSettings(cardId, specs)),
-  loadHabitPage: (start, end) => window.api.loadHabitPage(start, end),
+  loadHabitPage: (start, end, projectIds, statisticsRange, statisticsEnd) => window.api.loadHabitPage(start, end, projectIds, statisticsRange, statisticsEnd),
   createHabit: (input) => trackWrite(window.api.createHabit(input)),
   updateHabit: (id, input) => trackWrite(window.api.updateHabit(id, input)),
   archiveHabit: (id) => trackWrite(window.api.archiveHabit(id)),
@@ -102,6 +103,7 @@ export const workspaceRepository: WorkspaceRepository = {
   setHabitCheckin: (habitId, date, value, note) => trackWrite(window.api.setHabitCheckin(habitId, date, value, note)),
   loadOverdueCards: (query, cursor, limit) => window.api.loadOverdueCards(query, cursor, limit),
   loadImportantCards: (query, cursor, limit) => window.api.loadImportantCards(query, cursor, limit),
+  loadNowCards: (query, limit) => window.api.loadNowCards(query, limit),
   loadScheduleCards: (query, cursor, limit) => window.api.loadScheduleCards(query, cursor, limit),
   loadTagCards: (query, cursor, limit) => window.api.loadTagCards(query, cursor, limit),
   loadTagCardCount: (query) => window.api.loadTagCardCount(query),
@@ -145,6 +147,17 @@ export const workspaceRepository: WorkspaceRepository = {
   saveProjectLifecycle: (projectId, archivedAt, deletedAt) => trackWrite(window.api.saveProjectLifecycle(projectId, archivedAt, deletedAt)),
   createCards: (cards) => {
     const created = trackWrite(window.api.createCards(cards))
+    for (const card of cards) {
+      const tail = created.then(() => publishCardMutation({
+        ...card,
+        recordVersion: Math.max(1, card.recordVersion || 1),
+        syncRevision: Math.max(0, card.syncRevision || 0)
+      }))
+      cardWriteTails.set(card.id, tail)
+      void tail.finally(() => {
+        if (cardWriteTails.get(card.id) === tail) cardWriteTails.delete(card.id)
+      }).catch(() => undefined)
+    }
     return created.then((result) => {
       for (const card of cards) if (card.cardType === 'note' || card.kind === 'note') {
         window.dispatchEvent(new CustomEvent('cardex:note-editor-mode-changed', { detail: { noteId: card.id } }))
@@ -164,6 +177,8 @@ export const workspaceRepository: WorkspaceRepository = {
     }),
   deleteCards: (cardIds) => trackWrite(window.api.deleteCards(cardIds)),
   recordFocusCredit: (record) => trackWrite(window.api.recordFocusCredit(record)),
+  searchFocusAllocationTargets: (query, projectIds, limit, boardId, offset) => window.api.searchFocusAllocationTargets(query, projectIds, limit, boardId, offset),
+  assignGlobalFocusRecord: (recordId, targetType, targetId) => trackWrite(window.api.assignGlobalFocusRecord(recordId, targetType, targetId)),
   saveCardPositions: (positions) => trackWrite(window.api.saveCardPositions(positions)),
   saveNavigation: (lastProjectId, lastView) => trackWrite(window.api.saveNavigation(lastProjectId, lastView)),
   patchViewSettings: (settings) => trackWrite(window.api.patchViewSettings(settings)),

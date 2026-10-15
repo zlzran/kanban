@@ -36,6 +36,7 @@ export interface SettingsViewProps {
   switching: boolean
   purchaseStatus: PurchaseStatus
   dataManagementLocateTarget: DataManagementLocateTarget | null
+  hiddenProjectIds: Set<string>
   requestedLocation?: SettingsLocation
   onLocationChange?: (location: SettingsLocation) => void
   setState: React.Dispatch<React.SetStateAction<BoardState | null>>
@@ -57,6 +58,7 @@ export function SettingsView(p: SettingsViewProps): React.JSX.Element {
   const { state } = p
   return <SettingsPage projectCount={p.workspaceSummary?.projectCount || 0} boardCount={p.workspaceSummary?.boardCount || 0}
     cardCount={p.workspaceSummary?.cardCount || 0}
+    hiddenProjectIds={p.hiddenProjectIds}
     switching={p.switching} purchaseStatus={p.purchaseStatus} onCreate={p.onCreate as (name: string, parentDirectory?: string) => Promise<DatabaseInfo | null>} onChoose={p.onChoose as () => Promise<DatabaseInfo | null>}
     onUseDefault={p.onUseDefault as (id?: string) => Promise<DatabaseInfo | null>} language={state.displaySettings.language}
     onDeleteWorkspace={p.onDeleteWorkspace as (id: string) => Promise<DatabaseInfo | null>}
@@ -65,7 +67,7 @@ export function SettingsView(p: SettingsViewProps): React.JSX.Element {
     customBoardLayoutEnabled={state.displaySettings.customBoardLayoutEnabled}
     boardHeight={state.displaySettings.boardHeight} fontSize={state.displaySettings.fontSize} themeSettings={state.themeSettings}
     dockTimerEnabled={state.displaySettings.dockTimerEnabled} statusBarTimerEnabled={state.displaySettings.statusBarTimerEnabled}
-    inAppFocusBannerEnabled={state.displaySettings.inAppFocusBannerEnabled} focusDurationMinutes={state.focusSettings.durationMinutes}
+    focusDurationMinutes={state.focusSettings.durationMinutes}
     defaultStartTime={state.scheduleSettings.defaultStartTime} defaultDueTime={state.scheduleSettings.defaultDueTime}
     repeatDefaultStartTime={state.scheduleSettings.repeatDefaultStartTime}
     repeatHourlyStartMinute={state.scheduleSettings.repeatHourlyStartMinute}
@@ -83,7 +85,6 @@ export function SettingsView(p: SettingsViewProps): React.JSX.Element {
     onCreateTheme={p.onCreateTheme} onEditTheme={p.onEditTheme} onDeleteTheme={p.onDeleteTheme}
     onDockTimerChange={(dockTimerEnabled) => p.setState((current) => current ? { ...current, displaySettings: { ...current.displaySettings, dockTimerEnabled } } : current)}
     onStatusBarTimerChange={(statusBarTimerEnabled) => p.setState((current) => current ? { ...current, displaySettings: { ...current.displaySettings, statusBarTimerEnabled } } : current)}
-    onInAppFocusBannerChange={(inAppFocusBannerEnabled) => p.setState((current) => current ? { ...current, displaySettings: { ...current.displaySettings, inAppFocusBannerEnabled } } : current)}
     onFocusDurationChange={(durationMinutes) => p.setState((current) => current ? { ...current, focusSettings: { durationMinutes } } : current)}
     onDefaultStartTimeChange={(defaultStartTime) => p.setState((current) => current ? { ...current, scheduleSettings: { ...current.scheduleSettings, defaultStartTime } } : current)}
     onDefaultDueTimeChange={(defaultDueTime) => p.setState((current) => current ? { ...current, scheduleSettings: { ...current.scheduleSettings, defaultDueTime } } : current)}

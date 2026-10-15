@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { EditorContent, useEditor } from '@tiptap/react'
 import { mergeAttributes, type Editor, type JSONContent } from '@tiptap/core'
@@ -7,10 +7,11 @@ import { UniqueID } from '@tiptap/extension-unique-id'
 import { Markdown } from '@tiptap/markdown'
 import { Fragment, Slice, type Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { TextSelection } from '@tiptap/pm/state'
+import { canJoin } from '@tiptap/pm/transform'
 import Image from '@tiptap/extension-image'
 import { ListItem } from '@tiptap/extension-list'
 import TaskList from '@tiptap/extension-task-list'
-import TaskItem from '@tiptap/extension-task-item'
+import TaskItem, { type TaskItemOptions } from '@tiptap/extension-task-item'
 import { TableKit } from '@tiptap/extension-table'
 import { Details, DetailsContent, DetailsSummary } from '@tiptap/extension-details'
 import Mathematics from '@tiptap/extension-mathematics'
@@ -30,6 +31,7 @@ import { NoteReferencePicker } from './NoteReferencePicker'
 import { finishBlockReveal, navigateToReference, notifyReferenceRelationsChanged, pendingRevealForNote } from './referenceNavigation'
 import { VersionHistoryIcon } from '../../components/icons/AppIcons'
 import { showAppAlert, showAppConfirm } from '../../components/feedback/AppDialogPopover'
+import { isNoteGeneratedTaskOwnedByBlock } from '../../../../shared/utils/noteTaskBinding'
 
 const SAVE_DELAY_MS = 500
 const IMAGE_WIDTH_OPTIONS = [25, 50, 75, 100] as const
@@ -46,6 +48,10 @@ type DocumentHeading = { id: string; level: number; text: string; pos: number }
 type TextMatch = { from: number; to: number }
 type LocatedBlock = { id: string; pos: number; node: ProseMirrorNode; parent: ProseMirrorNode }
 type ListKind = 'bulletList' | 'orderedList' | 'taskList'
+type BoundTaskBinding = { taskId: string; blockId: string }
+interface BoundTaskItemOptions extends TaskItemOptions {
+  showTaskBindingAction: boolean
+}
 
 export const NoteImage = Image.extend({
   addAttributes() {
@@ -69,10 +75,32 @@ export const CompositeListItem = ListItem.extend({
   content: '(paragraph|heading) block*'
 })
 
-export const BoundTaskItem = TaskItem.extend({
+function synchronizeTaskBindingAction(action: HTMLButtonElement, node: ProseMirrorNode, item?: HTMLElement): void {
+  const bound = typeof node.attrs.boundTaskId === 'string' && Boolean(node.attrs.boundTaskId)
+  const bindingDeleted = node.attrs.bindingState === 'deleted'
+  const label = localize('待办菜单', 'Todo menu')
+  if (item) item.dataset.boundState = bound ? 'bound' : 'unbound'
+  action.className = `note-task-binding-action${bindingDeleted ? ' missing' : ''}`
+  action.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8h.01M8 8h.01M12.8 8h.01"/></svg>'
+  action.dataset.tooltip = label
+  action.setAttribute('aria-label', label)
+}
+
+export const BoundTaskItem = TaskItem.extend<BoundTaskItemOptions>({
   // Match CompositeListItem so checking an item never forces its heading back
   // to a paragraph (and applying a heading never removes the checkbox).
   content: '(paragraph|heading) block*',
+  addOptions() {
+    const parent = this.parent?.()
+    return {
+      nested: parent?.nested ?? false,
+      HTMLAttributes: parent?.HTMLAttributes ?? {},
+      taskListTypeName: parent?.taskListTypeName ?? 'taskList',
+      onReadOnlyChecked: parent?.onReadOnlyChecked,
+      a11y: parent?.a11y,
+      showTaskBindingAction: false
+    }
+  },
   addAttributes() {
     return {
       ...this.parent?.(),
@@ -101,19 +129,98 @@ export const BoundTaskItem = TaskItem.extend({
   renderHTML({ node, HTMLAttributes }) {
     const bound = typeof node.attrs.boundTaskId === 'string' && Boolean(node.attrs.boundTaskId)
     const bindingDeleted = node.attrs.bindingState === 'deleted'
-    const label = bindingDeleted ? localize('任务已删除', 'Task deleted') : bound ? localize('打开任务', 'Open task') : localize('绑定任务', 'Bind task')
+    const label = localize('待办菜单', 'Todo menu')
+    const icon = ['svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' },
+      ['path', { d: 'M3.2 8h.01M8 8h.01M12.8 8h.01' }]]
     return ['li', mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, {
       'data-type': this.name,
       'data-bound-state': bound ? 'bound' : 'unbound'
     }), ['label', ['input', { type: 'checkbox', checked: node.attrs.checked ? 'checked' : null }], ['span']], ['div', 0],
     ['button', {
       type: 'button', class: `note-task-binding-action${bindingDeleted ? ' missing' : ''}`,
-      contenteditable: 'false', tabindex: '-1', title: label, 'aria-label': label
-    }, label]]
+      contenteditable: 'false', tabindex: '-1', 'data-tooltip': label, 'aria-label': label
+    }, icon]]
+  },
+  addNodeView() {
+    const renderParentNodeView = this.parent?.()
+    if (!renderParentNodeView) return null
+    return (props) => {
+      const nodeView = renderParentNodeView(props)
+      if (!this.options.showTaskBindingAction
+        || !(nodeView.dom instanceof HTMLElement)) return nodeView
+
+      // TaskItem supplies its own node view, so renderHTML is not used for the
+      // live editor. Add the action to that owned DOM before ProseMirror starts
+      // observing it; appending it later from an effect is treated as an
+      // unmanaged mutation and immediately removed.
+      const listItem = nodeView.dom
+      const action = document.createElement('button')
+      action.type = 'button'
+      action.contentEditable = 'false'
+      action.tabIndex = -1
+      synchronizeTaskBindingAction(action, props.node, listItem)
+      listItem.appendChild(action)
+
+      const updateParentNodeView = nodeView.update?.bind(nodeView)
+      return {
+        ...nodeView,
+        update: (updatedNode, decorations, innerDecorations) => {
+          const updated = updateParentNodeView?.(updatedNode, decorations, innerDecorations) ?? false
+          if (updated) {
+            synchronizeTaskBindingAction(action, updatedNode, listItem)
+          }
+          return updated
+        }
+      }
+    }
   }
 })
 
 const LIST_KINDS = new Set<ListKind>(['bulletList', 'orderedList', 'taskList'])
+
+function currentListItemName(editor: Editor): 'listItem' | 'taskItem' | null {
+  const { $from } = editor.state.selection
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    const name = $from.node(depth).type.name
+    if (name === 'listItem' || name === 'taskItem') return name
+  }
+  return null
+}
+
+/**
+ * Indents the current list item. Imported Markdown and independently created
+ * blocks can leave visually adjacent items in separate list containers. The
+ * stock ProseMirror command only sees siblings in the same container, so join
+ * compatible adjacent containers before retrying the indent.
+ */
+export function indentCurrentListItem(editor: Editor): boolean {
+  const itemName = currentListItemName(editor)
+  if (!itemName) return false
+  if (editor.commands.sinkListItem(itemName)) return true
+
+  const { $from } = editor.state.selection
+  let listDepth = -1
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    if (LIST_KINDS.has($from.node(depth).type.name as ListKind)) {
+      listDepth = depth
+      break
+    }
+  }
+  if (listDepth < 1) return false
+
+  const listStart = $from.before(listDepth)
+  const list = $from.node(listDepth)
+  const previous = editor.state.doc.resolve(listStart).nodeBefore
+  if (!previous || previous.type !== list.type || !canJoin(editor.state.doc, listStart)) return false
+
+  editor.view.dispatch(editor.state.tr.join(listStart))
+  return editor.commands.sinkListItem(itemName)
+}
+
+function outdentCurrentListItem(editor: Editor): boolean {
+  const itemName = currentListItemName(editor)
+  return itemName ? editor.commands.liftListItem(itemName) : false
+}
 
 /**
  * Changes only the nearest list container around the cursor. Tiptap's generic
@@ -206,15 +313,16 @@ function taskFieldsFromTodoText(value: string): { title: string; content: string
   if (separator >= 0) {
     const left = text.slice(0, separator).trim()
     const right = text.slice(separator + 1).trim()
-    return { title: left || Array.from(right).slice(0, 6).join('') || localize('未命名', 'Untitled'), content: right }
+    return { title: left || Array.from(right).slice(0, 10).join('') || localize('未命名', 'Untitled'), content: right }
   }
-  return { title: Array.from(text).slice(0, 6).join('') || localize('未命名', 'Untitled'), content: text }
+  return { title: Array.from(text).slice(0, 10).join('') || localize('未命名', 'Untitled'), content: text }
 }
 
 function todoTextFromTask(card: Pick<BoardCard, 'title' | 'content'>, previousText: string): string {
   const content = card.content.trim()
-  const derivedTitle = Array.from(content).slice(0, 6).join('')
-  if (!/[|｜]/.test(previousText) && card.title === derivedTitle) return content
+  const characters = Array.from(content)
+  const generatedTitles = new Set([characters.slice(0, 10).join(''), characters.slice(0, 6).join('')])
+  if (!/[|｜]/.test(previousText) && generatedTitles.has(card.title)) return content
   return content ? `${card.title} | ${content}` : card.title
 }
 
@@ -243,21 +351,21 @@ function parentBoundTaskIdAt(document: ProseMirrorNode, nodePos: number): string
   return null
 }
 
-function boundTaskIdsInDocument(document: ProseMirrorNode): Set<string> {
-  const taskIds = new Set<string>()
+function boundTaskBindingsInDocument(document: ProseMirrorNode): Map<string, string> {
+  const bindings = new Map<string, string>()
   document.descendants((node) => {
-    if (node.type.name === 'taskItem' && typeof node.attrs.boundTaskId === 'string' && node.attrs.boundTaskId) {
-      taskIds.add(node.attrs.boundTaskId)
+    if (node.type.name === 'taskItem' && typeof node.attrs.boundTaskId === 'string' && node.attrs.boundTaskId
+      && typeof node.attrs.id === 'string' && node.attrs.id) {
+      bindings.set(node.attrs.boundTaskId, node.attrs.id)
     }
     return true
   })
-  return taskIds
+  return bindings
 }
 
-export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskRootParentId = null, onCreateBoundTask, onMoveBoundTask, onOpenVersionHistory }: {
+export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, onCreateBoundTask, onMoveBoundTask, onOpenVersionHistory }: {
   noteId: string
   source: StoredNoteDocument
-  onConvertSelection?: (text: string) => void
   boundTaskRootParentId?: string | null
   onCreateBoundTask?: (title: string, content: string, blockId: string, parentTaskId: string | null) => BoardCard | null
   onMoveBoundTask?: (taskId: string, parentTaskId: string | null) => void
@@ -276,6 +384,7 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
   const pendingBoundTaskCardsRef = useRef(new Map<string, BoardCard>())
   const boundTaskCardsRef = useRef(new Map<string, BoardCard>())
   const boundTaskSyncTimersRef = useRef(new Map<string, number>())
+  const boundTaskSyncFrameRef = useRef<number | null>(null)
   const syncingBoundTaskBlockIdsRef = useRef(new Set<string>())
   const creatingBoundTaskIdsRef = useRef(new Set<string>())
   const pendingBoundTaskCommitIdsRef = useRef(new Set<string>())
@@ -285,10 +394,9 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
   const [documentVersion, setDocumentVersion] = useState(0)
   const [referenceAnchor, setReferenceAnchor] = useState<DOMRect | null>(null)
   const [taskBindingPicker, setTaskBindingPicker] = useState<{ blockId: string; text: string; anchor: DOMRect } | null>(null)
-  const [taskBindingMenu, setTaskBindingMenu] = useState<{ blockId: string; taskId: string; title: string; anchor: DOMRect } | null>(null)
+  const [taskBindingMenu, setTaskBindingMenu] = useState<{ blockId: string; taskId: string | null; title: string; text: string; anchor: DOMRect } | null>(null)
   const boundTaskCheckedRef = useRef(new Map<string, boolean>())
   const applyingBoundTaskStateRef = useRef(false)
-  const allowingConfirmedTaskDeletionRef = useRef(false)
   const pendingTaskDeletionConfirmationRef = useRef(false)
   const resolvingEmptyTaskItemsRef = useRef(false)
   const [linkOpen, setLinkOpen] = useState(false)
@@ -303,6 +411,7 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
   const collapsedListBlockIdsRef = useRef(new Set<string>())
   const foldSaveTimerRef = useRef<number | null>(null)
   const [outlineOpen, setOutlineOpen] = useState(false)
+  const outlineOpenRef = useRef(false)
   const [documentHeadings, setDocumentHeadings] = useState<DocumentHeading[]>([])
   const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null)
   const [findOpen, setFindOpen] = useState(false)
@@ -311,6 +420,7 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
   const [findIndex, setFindIndex] = useState(0)
   const findInputRef = useRef<HTMLInputElement | null>(null)
   const [selectedBlockIds, setSelectedBlockIds] = useState<string[]>([])
+  const documentVersionConsumersActiveRef = useRef(false)
   const [multiBlockCopyState, setMultiBlockCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
   const [backlinks, setBacklinks] = useState<EntityBacklink[]>([])
   const [backlinksOpen, setBacklinksOpen] = useState(false)
@@ -325,6 +435,48 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
   const relatedTasks = useMemo(() => backlinks.filter((backlink) => backlink.sourceType === 'card'
     && (backlink.kind === 'supporting_note' || backlink.kind === 'outcome_note' || backlink.kind === 'related')), [backlinks])
   const ordinaryBacklinks = useMemo(() => backlinks.filter((backlink) => !relatedTasks.includes(backlink)), [backlinks, relatedTasks])
+
+  const openTaskBindingAction = useCallback((event: ReactMouseEvent<HTMLDivElement>): void => {
+    const target = event.target as HTMLElement | null
+    const action = target?.closest<HTMLButtonElement>('.note-task-binding-action')
+    if (!action) return
+    const item = action.closest<HTMLElement>('li[data-type="taskItem"]')
+    const blockId = item?.dataset.id || ''
+    if (!item || !blockId) return
+    event.preventDefault()
+    event.stopPropagation()
+    const taskId = item.dataset.boundTaskId || null
+    const text = item.querySelector<HTMLElement>(':scope > div')?.textContent?.trim() || ''
+    const anchor = item.getBoundingClientRect()
+    setTaskBindingPicker(null)
+    setTaskBindingMenu((current) => current?.blockId === blockId ? null : ({
+      blockId, taskId, text,
+      title: item.dataset.boundTaskTitle || text || localize('未命名待办', 'Untitled todo'), anchor
+    }))
+  }, [])
+
+  useEffect(() => { outlineOpenRef.current = outlineOpen }, [outlineOpen])
+  useEffect(() => {
+    documentVersionConsumersActiveRef.current = Boolean(findQuery || selectedBlockIds.length)
+  }, [findQuery, selectedBlockIds])
+
+  useEffect(() => {
+    if (!taskBindingMenu) return
+    const closeOnOutsidePointer = (event: PointerEvent): void => {
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest('.note-task-binding-menu, .note-task-binding-action')) return
+      setTaskBindingMenu(null)
+    }
+    const closeOnEscape = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setTaskBindingMenu(null)
+    }
+    document.addEventListener('pointerdown', closeOnOutsidePointer, true)
+    document.addEventListener('keydown', closeOnEscape, true)
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsidePointer, true)
+      document.removeEventListener('keydown', closeOnEscape, true)
+    }
+  }, [taskBindingMenu])
 
 
   const refreshSlashMenu = useCallback((currentEditor: NonNullable<ReturnType<typeof useEditor>>): void => {
@@ -445,11 +597,15 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
 
   const processDocumentUpdate = useCallback((updatedEditor: NonNullable<ReturnType<typeof useEditor>>): void => {
     captureBoundTaskChecks(updatedEditor, true)
-    synchronizeBoundTasksRef.current(updatedEditor)
-    setDocumentVersion((current) => current + 1)
+    if (boundTaskSyncFrameRef.current !== null) window.cancelAnimationFrame(boundTaskSyncFrameRef.current)
+    boundTaskSyncFrameRef.current = window.requestAnimationFrame(() => {
+      boundTaskSyncFrameRef.current = null
+      synchronizeBoundTasksRef.current(updatedEditor)
+    })
+    if (documentVersionConsumersActiveRef.current) setDocumentVersion((current) => current + 1)
     refreshSlashMenu(updatedEditor)
     refreshSelectionMenu(updatedEditor)
-    refreshDocumentOutline(updatedEditor)
+    if (outlineOpenRef.current) refreshDocumentOutline(updatedEditor)
     // Task-side edits are already mirrored into this note atomically by the
     // main-process writer. Reflect them in the open editor without submitting
     // a second stale-revision save.
@@ -481,6 +637,92 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
     }, SAVE_DELAY_MS)
   }, [buildSaveInput, captureBoundTaskChecks, noteId, refreshDocumentOutline, refreshSelectionMenu, refreshSlashMenu])
 
+  const commitTodoRemoval = useCallback(async (
+    currentEditor: NonNullable<ReturnType<typeof useEditor>>,
+    requestedDocument: ProseMirrorNode,
+    previousDocument: ProseMirrorNode,
+    removedBindings: BoundTaskBinding[]
+  ): Promise<boolean> => {
+    // Resolve deletion authority before changing either side. Only a task that
+    // was generated by this exact note block is allowed to follow the block to
+    // Deleted. Manual bindings are simply detached by the document save.
+    const deletableCards: BoardCard[] = []
+    for (const binding of removedBindings) {
+      const cached = boundTaskCardsRef.current.get(binding.taskId)
+      const context = cached ? null : await workspaceRepository.loadCardContext(binding.taskId).catch(() => null)
+      const card = cached || context?.board.cards.find((candidate) => candidate.id === binding.taskId)
+      if (card && isNoteGeneratedTaskOwnedByBlock(card, noteId, binding.blockId, binding.taskId)) deletableCards.push(card)
+    }
+
+    // Commit the note first. Deleting a task while its source block still
+    // exists makes the task writer mirror a second edit back into the open
+    // note, which used to start a destructive save/delete feedback loop.
+    applyingBoundTaskStateRef.current = true
+    currentEditor.view.dispatch(currentEditor.state.tr.replaceWith(
+      0,
+      currentEditor.state.doc.content.size,
+      requestedDocument.content
+    ).scrollIntoView())
+    applyingBoundTaskStateRef.current = false
+    observedDocumentRef.current = currentEditor.state.doc
+
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
+    saveTimerRef.current = null
+    const editVersion = ++editVersionRef.current
+    dirtyRef.current = true
+    setSaveState('saving')
+    try {
+      const saved = await workspaceRepository.saveNoteBlockDocument(noteId, buildSaveInput(currentEditor))
+      revisionRef.current = saved.revision
+      if (editVersion === editVersionRef.current) {
+        dirtyRef.current = false
+        setSaveState('saved')
+      }
+      notifyReferenceRelationsChanged()
+    } catch (error) {
+      console.error('Save note todo deletion failed', error)
+      applyingBoundTaskStateRef.current = true
+      currentEditor.view.dispatch(currentEditor.state.tr.replaceWith(
+        0,
+        currentEditor.state.doc.content.size,
+        previousDocument.content
+      ))
+      applyingBoundTaskStateRef.current = false
+      observedDocumentRef.current = currentEditor.state.doc
+      dirtyRef.current = false
+      setSaveState('error')
+      await showAppAlert({
+        title: localize('删除失败', 'Delete failed'),
+        message: localize('笔记待办未被删除，请重试。', 'The note todo was not deleted. Please try again.')
+      })
+      return false
+    }
+
+    const failedTaskIds: string[] = []
+    for (const card of deletableCards) {
+      if (card.lifecycleStatus === 'deleted' || card.status === 'deleted') continue
+      try {
+        const result = await workspaceRepository.patchCard(card.id, {
+          status: 'deleted',
+          lifecycleStatus: 'deleted',
+          statusBeforeDelete: card.status,
+          statusChangedAt: new Date().toISOString()
+        }, card.recordVersion)
+        boundTaskCardsRef.current.set(card.id, result.card)
+      } catch (error) {
+        console.error('Delete task generated from note todo failed', error)
+        failedTaskIds.push(card.id)
+      }
+    }
+    if (failedTaskIds.length) {
+      await showAppAlert({
+        title: localize('对应任务未删除', 'Linked task was not deleted'),
+        message: localize('待办已经从笔记中删除，但对应任务仍被保留，请稍后手动处理。', 'The todo was removed from the note, but its linked task was kept. You can handle it manually later.')
+      })
+    }
+    return true
+  }, [buildSaveInput, noteId])
+
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
@@ -489,7 +731,11 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
       CodeBlockLowlight.configure({ lowlight: noteBlockLowlight, defaultLanguage: null }),
       NoteImage.configure({ allowBase64: false }),
       TaskList,
-      BoundTaskItem.configure({ nested: true, HTMLAttributes: { 'data-type': 'taskItem' } }),
+      BoundTaskItem.configure({
+        nested: true,
+        HTMLAttributes: { 'data-type': 'taskItem' },
+        showTaskBindingAction: true
+      }),
       TableKit.configure({ table: { resizable: true, lastColumnResizable: false } }),
       Details.configure({ persist: true }),
       DetailsSummary,
@@ -515,6 +761,15 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
         'aria-label': localize('块笔记内容', 'Block note content')
       },
       handleKeyDown: (view, event) => {
+        if (event.key === 'Tab' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.isComposing) {
+          const currentEditor = editorInstanceRef.current
+          if (!currentEditor) return false
+          const handled = event.shiftKey
+            ? outdentCurrentListItem(currentEditor)
+            : indentCurrentListItem(currentEditor)
+          if (handled) event.preventDefault()
+          return handled
+        }
         if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
           const { $from } = view.state.selection
           for (let depth = $from.depth; depth > 0; depth -= 1) {
@@ -657,12 +912,14 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
           const blockId = typeof node.attrs.id === 'string' ? node.attrs.id : ''
           const taskId = typeof node.attrs.boundTaskId === 'string' ? node.attrs.boundTaskId : ''
           if (!blockId) return false
-          if (taskId) setTaskBindingMenu({
-            blockId, taskId,
-            title: typeof node.attrs.boundTaskTitle === 'string' ? node.attrs.boundTaskTitle : localize('已绑定任务', 'Bound task'),
+          const text = taskItemPrimaryText(node)
+          setTaskBindingPicker(null)
+          setTaskBindingMenu((current) => current?.blockId === blockId ? null : ({
+            blockId, taskId: taskId || null, text,
+            title: typeof node.attrs.boundTaskTitle === 'string' && node.attrs.boundTaskTitle
+              ? node.attrs.boundTaskTitle : text || localize('未命名待办', 'Untitled todo'),
             anchor: rect
-          })
-          else setTaskBindingPicker({ blockId, text: node.textContent.trim(), anchor: rect })
+          }))
           return true
         }
         if (node.type.name !== 'image') return false
@@ -680,11 +937,13 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
     onUpdate: ({ editor: updatedEditor }) => {
       const previousDocument = observedDocumentRef.current
       if (previousDocument?.eq(updatedEditor.state.doc)) return
-      if (previousDocument && !applyingBoundTaskStateRef.current && !allowingConfirmedTaskDeletionRef.current
+      if (previousDocument && !applyingBoundTaskStateRef.current
         && !compositionActiveRef.current && !updatedEditor.view.composing && !pendingTaskDeletionConfirmationRef.current) {
-        const nextTaskIds = boundTaskIdsInDocument(updatedEditor.state.doc)
-        const removedTaskIds = [...boundTaskIdsInDocument(previousDocument)].filter((taskId) => !nextTaskIds.has(taskId))
-        if (removedTaskIds.length) {
+        const previousBindings = boundTaskBindingsInDocument(previousDocument)
+        const nextBindings = boundTaskBindingsInDocument(updatedEditor.state.doc)
+        const removedBindings = [...previousBindings].flatMap(([taskId, blockId]) => nextBindings.has(taskId)
+          ? [] : [{ taskId, blockId }])
+        if (removedBindings.length) {
           const requestedDocument = updatedEditor.state.doc
           applyingBoundTaskStateRef.current = true
           updatedEditor.view.dispatch(updatedEditor.state.tr.replaceWith(
@@ -699,35 +958,16 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
           void (async () => {
             const confirmed = await showAppConfirm({
               title: localize('删除待办及对应任务？', 'Delete todo and linked task?'),
-              message: removedTaskIds.length === 1
+              message: removedBindings.length === 1
                 ? localize('这个待办已生成任务。确认后，待办和对应任务会一起移到已删除。', 'This todo has a linked task. Confirming moves both the todo and its task to Deleted.')
-                : localize(`这些待办已生成 ${removedTaskIds.length} 张任务。确认后，待办和对应任务会一起移到已删除。`, `These todos have ${removedTaskIds.length} linked tasks. Confirming moves the todos and their tasks to Deleted.`),
+                : localize(`这些待办已生成 ${removedBindings.length} 张任务。确认后，待办和对应任务会一起移到已删除。`, `These todos have ${removedBindings.length} linked tasks. Confirming moves the todos and their tasks to Deleted.`),
               confirmLabel: localize('删除', 'Delete'),
               cancelLabel: localize('取消', 'Cancel'),
               danger: true
             })
             if (!confirmed) return
             try {
-              for (const taskId of removedTaskIds) {
-                const cached = boundTaskCardsRef.current.get(taskId)
-                const context = cached ? null : await workspaceRepository.loadCardContext(taskId)
-                const card = cached || context?.board.cards.find((candidate) => candidate.id === taskId)
-                if (!card || card.lifecycleStatus === 'deleted' || card.status === 'deleted') continue
-                const result = await workspaceRepository.patchCard(taskId, {
-                  status: 'deleted',
-                  lifecycleStatus: 'deleted',
-                  statusBeforeDelete: card.status,
-                  statusChangedAt: new Date().toISOString()
-                }, card.recordVersion)
-                boundTaskCardsRef.current.set(taskId, result.card)
-              }
-              allowingConfirmedTaskDeletionRef.current = true
-              updatedEditor.view.dispatch(updatedEditor.state.tr.replaceWith(
-                0,
-                updatedEditor.state.doc.content.size,
-                requestedDocument.content
-              ).scrollIntoView())
-              allowingConfirmedTaskDeletionRef.current = false
+              await commitTodoRemoval(updatedEditor, requestedDocument, previousDocument, removedBindings)
             } catch (error) {
               console.error('Delete bound note todo failed', error)
               await showAppAlert({
@@ -735,7 +975,6 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
                 message: localize('未能同时删除待办和对应任务，请重试。', 'The todo and its linked task could not be deleted together. Please try again.')
               })
             } finally {
-              allowingConfirmedTaskDeletionRef.current = false
               pendingTaskDeletionConfirmationRef.current = false
               updatedEditor.setEditable(true)
               updatedEditor.commands.focus()
@@ -761,7 +1000,7 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
       window.setTimeout(() => setSlashMenu(null), 120)
       finalizeTaskItemsRef.current(blurredEditor)
     }
-  }, [noteId])
+  }, [commitTodoRemoval, noteId])
   editorInstanceRef.current = editor
 
   useEffect(() => () => {
@@ -770,6 +1009,8 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
     compositionActiveRef.current = false
     compositionChangedRef.current = false
     pendingReferenceNotificationRef.current = false
+    if (boundTaskSyncFrameRef.current !== null) window.cancelAnimationFrame(boundTaskSyncFrameRef.current)
+    boundTaskSyncFrameRef.current = null
     editorInstanceRef.current = null
     pendingBoundTaskCardsRef.current.clear()
     for (const timer of boundTaskSyncTimersRef.current.values()) window.clearTimeout(timer)
@@ -779,6 +1020,10 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
     pendingBoundTaskCommitIdsRef.current.clear()
     finalizeTaskItemsRef.current = () => undefined
   }, [])
+
+  useEffect(() => {
+    if (outlineOpen && editor) refreshDocumentOutline(editor)
+  }, [editor, outlineOpen, refreshDocumentOutline])
 
   const updateBoundTaskNode = useCallback((blockId: string, attributes: Record<string, unknown>): void => {
     if (!editor) return
@@ -983,10 +1228,10 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
             cancelLabel: localize('恢复原内容', 'Restore previous text'),
             danger: true
           })
-          const cached = boundTaskCardsRef.current.get(empty.taskId)
-          const context = cached ? null : await workspaceRepository.loadCardContext(empty.taskId).catch(() => null)
-          const card = cached || context?.board.cards.find((candidate) => candidate.id === empty.taskId)
           if (!confirmed) {
+            const cached = boundTaskCardsRef.current.get(empty.taskId)
+            const context = cached ? null : await workspaceRepository.loadCardContext(empty.taskId).catch(() => null)
+            const card = cached || context?.board.cards.find((candidate) => candidate.id === empty.taskId)
             const restoredText = card ? todoTextFromTask(card, '') : localize('未命名待办', 'Untitled todo')
             let textFrom = -1
             currentEditor.state.doc.descendants((node, pos) => {
@@ -1001,13 +1246,6 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
             if (textFrom >= 0) currentEditor.view.dispatch(currentEditor.state.tr.insertText(restoredText, textFrom, textFrom))
             continue
           }
-          if (card && card.lifecycleStatus !== 'deleted' && card.status !== 'deleted') {
-            const result = await workspaceRepository.patchCard(card.id, {
-              status: 'deleted', lifecycleStatus: 'deleted', statusBeforeDelete: card.status,
-              statusChangedAt: new Date().toISOString()
-            }, card.recordVersion)
-            boundTaskCardsRef.current.set(card.id, result.card)
-          }
           let found: { pos: number; nodeSize: number } | null = null
           currentEditor.state.doc.descendants((node, pos) => {
             if (node.type.name === 'taskItem' && node.attrs.id === empty.blockId) {
@@ -1018,9 +1256,12 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
           })
           if (found) {
             const target = found as { pos: number; nodeSize: number }
-            allowingConfirmedTaskDeletionRef.current = true
-            currentEditor.view.dispatch(currentEditor.state.tr.delete(target.pos, target.pos + target.nodeSize))
-            allowingConfirmedTaskDeletionRef.current = false
+            const previousDocument = currentEditor.state.doc
+            const requestedDocument = currentEditor.state.tr.delete(target.pos, target.pos + target.nodeSize).doc
+            await commitTodoRemoval(currentEditor, requestedDocument, previousDocument, [{
+              taskId: empty.taskId,
+              blockId: empty.blockId
+            }])
           }
         }
       })().catch(async (error) => {
@@ -1030,93 +1271,11 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
           message: localize('空白待办未能安全处理，请恢复内容后重试。', 'The empty todo could not be handled safely. Restore its text and try again.')
         })
       }).finally(() => {
-        allowingConfirmedTaskDeletionRef.current = false
         resolvingEmptyTaskItemsRef.current = false
       })
     }
     return () => { finalizeTaskItemsRef.current = () => undefined }
-  }, [editor])
-
-  useEffect(() => {
-    if (!editor) return
-    let frame = 0
-    const taskItemAt = (item: HTMLElement): { pos: number; node: ProseMirrorNode } | null => {
-      const view = editor.view
-      let inside: number
-      try { inside = view.posAtDOM(item, 0) } catch { return null }
-      for (const candidate of [inside, inside - 1]) {
-        if (candidate < 0) continue
-        const node = view.state.doc.nodeAt(candidate)
-        if (node?.type.name === 'taskItem') return { pos: candidate, node }
-      }
-      const resolved = view.state.doc.resolve(Math.max(0, Math.min(inside, view.state.doc.content.size)))
-      for (let depth = resolved.depth; depth > 0; depth -= 1) {
-        if (resolved.node(depth).type.name === 'taskItem') return { pos: resolved.before(depth), node: resolved.node(depth) }
-      }
-      return null
-    }
-    const synchronize = (): void => {
-      frame = 0
-      editor.view.dom.querySelectorAll<HTMLElement>('li[data-type="taskItem"], li[data-checked]').forEach((item) => {
-        const located = taskItemAt(item)
-        if (!located) return
-        const { node } = located
-        const bound = typeof node.attrs.boundTaskId === 'string' && Boolean(node.attrs.boundTaskId)
-        const bindingDeleted = node.attrs.bindingState === 'deleted'
-        item.dataset.type = 'taskItem'
-        item.dataset.boundState = bound ? 'bound' : 'unbound'
-        let action = item.querySelector<HTMLButtonElement>(':scope > .note-task-binding-action')
-        if (!action) {
-          action = document.createElement('button')
-          action.type = 'button'
-          action.className = 'note-task-binding-action'
-          action.contentEditable = 'false'
-          action.tabIndex = -1
-          item.append(action)
-        }
-        // Nodes created by ProseMirror already include the action. Assign the
-        // handler here as well as for repaired legacy DOM so it survives every
-        // editor redraw without accumulating duplicate event listeners.
-        action.onpointerdown = (event) => {
-          event.preventDefault()
-          event.stopPropagation()
-          const current = taskItemAt(item)
-          if (!current) return
-          const currentNode = current.node
-          const blockId = typeof currentNode.attrs.id === 'string' ? currentNode.attrs.id : ''
-          if (!blockId) return
-          const taskId = typeof currentNode.attrs.boundTaskId === 'string' ? currentNode.attrs.boundTaskId : ''
-          const rect = item.getBoundingClientRect()
-          if (taskId) setTaskBindingMenu({
-            blockId,
-            taskId,
-            title: typeof currentNode.attrs.boundTaskTitle === 'string' ? currentNode.attrs.boundTaskTitle : localize('已绑定任务', 'Bound task'),
-            anchor: rect
-          })
-          else setTaskBindingPicker({ blockId, text: currentNode.textContent.trim(), anchor: rect })
-        }
-        const label = bindingDeleted ? localize('任务已删除', 'Task deleted') : bound ? localize('打开任务', 'Open task') : localize('绑定任务', 'Bind task')
-        action.classList.toggle('missing', bindingDeleted)
-        action.textContent = label
-        action.title = label
-        action.setAttribute('aria-label', label)
-      })
-    }
-    const schedule = (): void => {
-      if (compositionActiveRef.current || editor.view.composing) return
-      if (frame) window.cancelAnimationFrame(frame)
-      frame = window.requestAnimationFrame(synchronize)
-    }
-    const scheduleAfterComposition = (): void => { window.requestAnimationFrame(schedule) }
-    editor.on('transaction', schedule)
-    editor.view.dom.addEventListener('compositionend', scheduleAfterComposition)
-    schedule()
-    return () => {
-      editor.off('transaction', schedule)
-      editor.view.dom.removeEventListener('compositionend', scheduleAfterComposition)
-      if (frame) window.cancelAnimationFrame(frame)
-    }
-  }, [editor])
+  }, [commitTodoRemoval, editor])
 
   const applyBoundTaskCard = useCallback((card: BoardCard, preserveEditorText = false): void => {
     if (!editor) return
@@ -2115,7 +2274,8 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
       <button type="button" onClick={() => setMathEditor(null)}>{localize('取消', 'Cancel')}</button>
       <button type="submit" disabled={!mathEditor.value.trim()}>{localize('应用', 'Apply')}</button>
     </form>}
-    <EditorContent editor={editor} className="note-block-editor" onPointerDownCapture={placeCaretAtDocumentEnd} />
+    <EditorContent editor={editor} className="note-block-editor" onMouseDownCapture={openTaskBindingAction}
+      onPointerDownCapture={placeCaretAtDocumentEnd} />
     {outlineOpen && <aside className="note-block-document-outline" aria-label={localize('文档大纲', 'Document outline')}>
       <header><strong>{localize('文档大纲', 'Document outline')}</strong><button type="button" aria-label={localize('关闭大纲', 'Close outline')}
         onClick={() => setOutlineOpen(false)}>×</button></header>
@@ -2231,15 +2391,19 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
       } : undefined}
       onClose={() => setTaskBindingPicker(null)} onSelect={bindTask} />}
     {taskBindingMenu && createPortal(<section className="note-task-binding-menu app-floating-menu app-floating-menu-portal"
-      style={{ left: Math.max(8, Math.min(taskBindingMenu.anchor.right - 210, window.innerWidth - 218)), top: Math.min(taskBindingMenu.anchor.bottom + 5, window.innerHeight - 112) }}>
-      <strong>{taskBindingMenu.title || localize('已绑定任务', 'Bound task')}</strong>
-      <button type="button" onClick={() => { navigateToReference({ targetType: 'card', targetId: taskBindingMenu.taskId }); setTaskBindingMenu(null) }}>
-        {localize('打开任务', 'Open task')}
-      </button>
-      <button type="button" className="danger" onClick={() => {
-        updateBoundTaskNode(taskBindingMenu.blockId, { boundTaskId: null, boundTaskTitle: null, reopenStatus: 'staged' })
+      style={{ left: Math.max(8, Math.min(taskBindingMenu.anchor.right - 210, window.innerWidth - 218)), top: Math.min(taskBindingMenu.anchor.bottom + 5, window.innerHeight - 150) }}>
+      {taskBindingMenu.taskId ? <>
+        <button type="button" onClick={() => { navigateToReference({ targetType: 'card', targetId: taskBindingMenu.taskId! }); setTaskBindingMenu(null) }}>
+          {localize('打开任务', 'Open task')}
+        </button>
+        <button type="button" className="danger" onClick={() => {
+          updateBoundTaskNode(taskBindingMenu.blockId, { boundTaskId: null, boundTaskTitle: null, reopenStatus: 'staged' })
+          setTaskBindingMenu(null)
+        }}>{localize('解除绑定', 'Unbind')}</button>
+      </> : <button type="button" onClick={() => {
+        setTaskBindingPicker({ blockId: taskBindingMenu.blockId, text: taskBindingMenu.text, anchor: taskBindingMenu.anchor })
         setTaskBindingMenu(null)
-      }}>{localize('解除绑定', 'Unbind')}</button>
+      }}>{localize('绑定任务', 'Bind task')}</button>}
     </section>, document.body)}
     {editor && selectionMenu && createPortal(<div className="note-block-selection-menu app-floating-menu app-floating-menu-portal" role="toolbar"
       aria-label={localize('所选文字格式', 'Selected text formatting')}
@@ -2257,10 +2421,6 @@ export function NoteBlockEditor({ noteId, source, onConvertSelection, boundTaskR
         onClick={() => editor.chain().focus().toggleCode().run()}>{'</>'}</button>
       <button type="button" className={editor.isActive('link') ? 'active' : ''} aria-label={localize('链接', 'Link')}
         onClick={openLinkEditor}>↗</button>
-      {onConvertSelection && <button type="button" className="selection-task-action" onClick={() => {
-        onConvertSelection(selectionMenu.text)
-        setSelectionMenu(null)
-      }}>{localize('转为任务', 'To tasks')}</button>}
     </div>, document.body)}
     {slashMenu && createPortal(<div className="note-block-slash-menu app-floating-menu app-floating-menu-portal" role="listbox"
       aria-label={localize('插入内容块', 'Insert block')}

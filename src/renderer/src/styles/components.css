@@ -391,3 +391,23 @@
 .app-dialog-popover-actions button.danger { color: #fff; background: #c65d57; }
 .app-dialog-popover-actions button.danger:hover { background: #ad4944; }
 .app-dialog-popover-actions button:disabled { opacity: .45; cursor: not-allowed; }
+.focus-end-assignment { display: grid; gap: 7px; padding-top: 3px; }
+.focus-end-assignment > input, .focus-end-assignment-selectors select { width: 100%; min-width: 0; height: 30px; padding: 0 8px; border: 1px solid var(--control-border); border-radius: 7px; color: var(--text); background: var(--control-surface); outline: none; }
+.focus-end-assignment > input:focus, .focus-end-assignment-selectors select:focus { border-color: var(--control-primary); box-shadow: 0 0 0 3px var(--control-focus-ring); }
+.focus-end-assignment-selectors { display: grid; gap: 6px; }
+.focus-end-assignment-field { display: grid; grid-template-columns: minmax(46px, max-content) minmax(0, 1fr); align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--font-small); }
+.focus-end-assignment-field > span { white-space: nowrap; }
+.focus-end-task-select { position: relative; width: 100%; }
+.focus-end-task-select > button { width: 100%; min-width: 0; height: 30px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px; border: 1px solid var(--control-border); border-radius: 7px; color: var(--text); background: var(--control-surface); text-align: left; }
+.focus-end-task-select > button:focus { border-color: var(--control-primary); box-shadow: 0 0 0 3px var(--control-focus-ring); outline: none; }
+.focus-end-task-select > button:disabled { color: var(--text-muted); opacity: .6; }
+.focus-end-task-select > button span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.focus-end-task-options { position: static; max-height: 210px; margin-top: 3px; overflow-y: auto; padding: 4px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--control-surface); box-shadow: 0 8px 18px rgba(35,45,42,.14); }
+.focus-end-task-options > button { width: 100%; padding: 6px 7px; overflow: hidden; border: 0; border-radius: 5px; color: var(--text); background: transparent; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.focus-end-task-options > button:hover, .focus-end-task-options > button[aria-selected="true"] { background: var(--control-soft-hover); }
+.focus-end-task-loading { display: block; padding: 7px; color: var(--text-muted); font-size: var(--font-tiny); text-align: center; }
+.focus-end-assignment-results { max-height: 190px; overflow-y: auto; }
+.focus-end-assignment-results button { width: 100%; display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 6px; padding: 6px; border: 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 62%, transparent); border-radius: 0; color: var(--text); background: transparent; text-align: left; }
+.focus-end-assignment-results button:hover, .focus-end-assignment-results button.selected { background: var(--control-soft-hover); }
+.focus-end-assignment-results span, .focus-end-assignment > small { color: var(--text-muted); font-size: var(--font-tiny); }
+.focus-end-assignment-results strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

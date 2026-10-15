@@ -24,6 +24,7 @@ export async function startKernel(executable: string, workspacePath: string, all
     stdio: ['ignore', 'pipe', 'pipe']
   })
   const ready = await waitForReady(child)
+  child.stderr.on('data', (chunk) => console.error(`[kernel] ${chunk.toString().trimEnd()}`))
   if (ready.protocolVersion !== 1 || !/^127\.0\.0\.1:\d+$/.test(ready.address)) {
     child.kill('SIGTERM')
     throw new Error('Kernel returned an unsupported startup response')
