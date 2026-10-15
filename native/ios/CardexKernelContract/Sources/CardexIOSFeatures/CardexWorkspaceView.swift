@@ -280,7 +280,7 @@ public struct CardexWorkspaceView: View {
       Button("好") { model.dismissError() }
     } message: { Text(model.errorMessage ?? "") }
     .confirmationDialog(completionPromptTitle, isPresented: Binding(
-      get: { model.completionPrompt != nil },
+      get: { selectedCard == nil && model.completionPrompt != nil },
       set: { visible in
         if !visible, model.completionPrompt != nil { model.resolveCompletionPrompt(confirmed: false) }
       }), titleVisibility: .visible) {
@@ -296,6 +296,17 @@ public struct CardexWorkspaceView: View {
         }
       } message: {
         Text(completionPromptMessage)
+      }
+    .confirmationDialog(waitingPromptTitle, isPresented: Binding(
+      get: { selectedCard == nil && model.waitingPrompt != nil },
+      set: { visible in
+        if !visible, model.waitingPrompt != nil { model.resolveWaitingPrompt(.cancel) }
+      }), titleVisibility: .visible) {
+        Button("立即开始") { model.resolveWaitingPrompt(.startNow) }
+        Button("仍然完成") { model.resolveWaitingPrompt(.completeAnyway) }
+        Button("取消", role: .cancel) { model.resolveWaitingPrompt(.cancel) }
+      } message: {
+        Text(waitingPromptMessage)
       }
     .confirmationDialog("确认删除项目", isPresented: Binding(
       get: { projectPendingDeletion != nil }, set: { if !$0 { clearPendingDeletion() } }),
@@ -356,6 +367,17 @@ public struct CardexWorkspaceView: View {
       let parent = (prompt.relatedTitle?.isEmpty == false ? prompt.relatedTitle : nil) ?? "未命名"
       return "“\(prompt.cardTitle.isEmpty ? "未命名" : prompt.cardTitle)”完成后，“\(parent)”已经没有未完成的后代。是否同时完成父卡片？"
     }
+  }
+
+  private var waitingPromptTitle: String {
+    let title = model.waitingPrompt?.cardTitle.isEmpty == false
+      ? model.waitingPrompt?.cardTitle ?? "" : "未命名"
+    return "“\(title)”正在等待"
+  }
+
+  private var waitingPromptMessage: String {
+    guard let prompt = model.waitingPrompt else { return "" }
+    return "等待原因：\n" + prompt.reasons.map { "• \($0)" }.joined(separator: "\n")
   }
 
   private var projectDeletionMessage: String {
@@ -5489,6 +5511,22 @@ private struct CardDetailSheet: View {
             ForEach(waitingReasons, id: \.self) { reason in
               Label(reason, systemImage: "hourglass").foregroundStyle(.orange)
             }
+            Button("立即开始", systemImage: "play.fill") {
+              Task {
+                if await model.startCardNow(card) {
+                  waitingReasons = await model.loadWaitingReasons(card)
+                }
+              }
+            }
+            Button("仍然完成", systemImage: "checkmark.circle") {
+              Task {
+                if await model.toggleCardCompletion(card.id, sourceCard: card,
+                  bypassWaitingPrompt: true) {
+                  status = .done
+                  waitingReasons = []
+                }
+              }
+            }
           }
         }
         Section("引用") {
@@ -5762,6 +5800,31 @@ private struct CardDetailSheet: View {
       } message: {
         Text("当前修改未能保存。你可以继续编辑并重试，或者放弃这次尚未保存的修改后返回。")
       }
+      .confirmationDialog(detailCompletionPromptTitle, isPresented: Binding(
+        get: { selectedChild == nil && model.completionPrompt != nil },
+        set: { visible in
+          if !visible, model.completionPrompt != nil { model.resolveCompletionPrompt(confirmed: false) }
+        }), titleVisibility: .visible) {
+          if let prompt = model.completionPrompt {
+            switch prompt.kind {
+            case .unfinishedDescendants:
+              Button("仍然完成") { model.resolveCompletionPrompt(confirmed: true) }
+              Button("取消", role: .cancel) { model.resolveCompletionPrompt(confirmed: false) }
+            case .completeParent:
+              Button("完成父卡片") { model.resolveCompletionPrompt(confirmed: true) }
+              Button("保留父卡片", role: .cancel) { model.resolveCompletionPrompt(confirmed: false) }
+            }
+          }
+        } message: { Text(detailCompletionPromptMessage) }
+      .confirmationDialog(detailWaitingPromptTitle, isPresented: Binding(
+        get: { selectedChild == nil && model.waitingPrompt != nil },
+        set: { visible in
+          if !visible, model.waitingPrompt != nil { model.resolveWaitingPrompt(.cancel) }
+        }), titleVisibility: .visible) {
+          Button("立即开始") { model.resolveWaitingPrompt(.startNow) }
+          Button("仍然完成") { model.resolveWaitingPrompt(.completeAnyway) }
+          Button("取消", role: .cancel) { model.resolveWaitingPrompt(.cancel) }
+        } message: { Text(detailWaitingPromptMessage) }
     }
     .task {
       async let loadedChildren = model.loadChildren(of: card.id)
@@ -5828,6 +5891,38 @@ private struct CardDetailSheet: View {
             set: { if !$0 { selectedReferenceCard = nil } }))
       }
     }
+  }
+
+  private var detailCompletionPromptTitle: String {
+    switch model.completionPrompt?.kind {
+    case .unfinishedDescendants: return "仍有未完成的子卡片"
+    case .completeParent: return "子卡片已全部完成"
+    case nil: return "确认完成卡片"
+    }
+  }
+
+  private var detailCompletionPromptMessage: String {
+    guard let prompt = model.completionPrompt else { return "" }
+    switch prompt.kind {
+    case .unfinishedDescendants:
+      let title = prompt.cardTitle.isEmpty ? "未命名" : prompt.cardTitle
+      return "“\(title)”还有 \(prompt.unfinishedCount) 张未完成的后代卡片。完成父卡片后，这些后代会被隐藏并停止操作。"
+    case .completeParent:
+      let parent = (prompt.relatedTitle?.isEmpty == false ? prompt.relatedTitle : nil) ?? "未命名"
+      let title = prompt.cardTitle.isEmpty ? "未命名" : prompt.cardTitle
+      return "“\(title)”完成后，“\(parent)”已经没有未完成的后代。是否同时完成父卡片？"
+    }
+  }
+
+  private var detailWaitingPromptTitle: String {
+    let title = model.waitingPrompt?.cardTitle.isEmpty == false
+      ? model.waitingPrompt?.cardTitle ?? "" : "未命名"
+    return "“\(title)”正在等待"
+  }
+
+  private var detailWaitingPromptMessage: String {
+    guard let prompt = model.waitingPrompt else { return "" }
+    return "等待原因：\n" + prompt.reasons.map { "• \($0)" }.joined(separator: "\n")
   }
 
   private var noteDraftDigest: String {
