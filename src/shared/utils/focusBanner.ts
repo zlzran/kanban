@@ -1,19 +1,19 @@
 export type FocusBannerTargetType = 'global' | 'project' | 'board' | 'card'
 
-export function formatFocusBannerTarget(
+export function formatFocusBannerHeading(
   targetType: FocusBannerTargetType,
-  targetTitle: string | null,
+  running: boolean,
   language: 'zh-CN' | 'en'
 ): string {
+  const scope = language === 'en'
+    ? ({ global: 'Global', project: 'Project', board: 'Kanban', card: 'Card' } as const)[targetType]
+    : ({ global: '全局', project: '项目', board: '看板', card: '卡片' } as const)[targetType]
   if (language === 'en') {
-    const target = targetType === 'global'
-      ? 'Global'
-      : `${({ project: 'Project', board: 'Kanban', card: 'Card' } as const)[targetType]}_${targetTitle || ''}`
-    return `Focus target: ${target}`
+    return running ? `${scope} focus in progress` : `${scope} focus paused`
   }
+  return running ? `正在进行${scope}推进` : `${scope}推进已暂停`
+}
 
-  const target = targetType === 'global'
-    ? '全局'
-    : `${({ project: '项目', board: '看板', card: '卡片' } as const)[targetType]}_${targetTitle || ''}`
-  return `推进目标：${target}`
+export function focusBannerTargetTitle(targetType: FocusBannerTargetType, targetTitle: string | null): string | null {
+  return targetType === 'global' ? null : targetTitle
 }

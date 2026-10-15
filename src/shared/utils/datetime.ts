@@ -322,7 +322,14 @@ export function expandRepeatCards(state: BoardState, at = new Date(), targetBoar
         if (!abandonIds.size) return
         const updatedAt = at.toISOString()
         cards = cards.map((card) => abandonIds.has(card.id)
-          ? { ...card, status: 'abandoned', executionStatus: 'paused', statusChangedAt: updatedAt, updatedAt }
+          ? {
+              ...card,
+              status: 'deleted',
+              lifecycleStatus: 'deleted',
+              statusBeforeDelete: 'in_progress',
+              statusChangedAt: updatedAt,
+              updatedAt
+            }
           : card)
         changed = true
         boardChanged = true

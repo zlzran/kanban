@@ -88,12 +88,22 @@ export function CardEditorPopover({ card, waiting, anchor, hasChildren, onChange
     const closeOnOutside = (event: PointerEvent): void => {
       const target = event.target as Element
       if (target.closest('.themed-picker-popover')) return
-      if (target.closest('[data-card-editor-trigger]')) {
+      const trigger = target.closest<HTMLElement>('[data-card-editor-trigger]')
+      if (trigger) {
         if (timeFieldsRef.current?.validate() === false) {
           event.preventDefault()
           event.stopPropagation()
+          return
         }
-        return
+        const triggerRect = trigger.getBoundingClientRect()
+        const isCurrentTrigger = Math.abs(triggerRect.left - anchor.left) < 1
+          && Math.abs(triggerRect.top - anchor.top) < 1
+          && Math.abs(triggerRect.width - anchor.width) < 1
+          && Math.abs(triggerRect.height - anchor.height) < 1
+        // Let the current trigger's own click handler toggle the menu closed.
+        // A different card trigger is outside this menu: close first, then let
+        // that trigger open its own card menu during the normal click phase.
+        if (isCurrentTrigger) return
       }
       if (!popoverRef.current?.contains(target) && timeFieldsRef.current?.validate() !== false) onClose()
     }
@@ -106,7 +116,7 @@ export function CardEditorPopover({ card, waiting, anchor, hasChildren, onChange
       document.removeEventListener('pointerdown', closeOnOutside, true)
       document.removeEventListener('keydown', closeOnEscape)
     }
-  }, [onClose])
+  }, [anchor, onClose])
 
   function changeRepeatUnit(repeatUnit: RepeatUnit): void {
     const nextRepeatBaseDate = card.repeatEnabled ? new Date() : repeatBaseDate
@@ -273,7 +283,7 @@ export function CardEditorPopover({ card, waiting, anchor, hasChildren, onChange
           </div>}
           {(card.repeatUnit === 'day' || card.repeatUnit === 'week' || card.repeatUnit === 'month') && <div className="repeat-start-row">
             <span>{localize("触发日的", "On the occurrence day at")}</span>
-            <input type="time" value={repeatStartParts.time} aria-label={localize("触发日的开始时间", "Start time on occurrence day")}
+            <input type="time" defaultValue={repeatStartParts.time} aria-label={localize("触发日的开始时间", "Start time on occurrence day")}
               onChange={(event) => {
                 if (!event.target.value) return
                 const nextStart = combineDateAndTime(repeatStartParts.date, event.target.value)
@@ -303,12 +313,12 @@ export function CardEditorPopover({ card, waiting, anchor, hasChildren, onChange
         </div>}
         {card.repeatEnabled && <div className="repeat-auto-abandon-row">
           <label className="check-label"><input type="checkbox" checked={card.repeatAutoAbandonEnabled}
-            onChange={(event) => onChange({ ...card, repeatAutoAbandonEnabled: event.target.checked })} />{localize("过期自动暂停", "Auto-pause overdue instances")}</label>
+            onChange={(event) => onChange({ ...card, repeatAutoAbandonEnabled: event.target.checked })} />{localize("过期自动取消", "Auto-cancel overdue instances")}</label>
           {card.repeatAutoAbandonEnabled && <>
             <input type="number" min="1" value={card.repeatAutoAbandonAfter}
-              aria-label={localize("自动暂停周期数", "Cycles before auto-pause")}
+              aria-label={localize("自动取消周期数", "Cycles before auto-cancel")}
               onChange={(event) => onChange({ ...card, repeatAutoAbandonAfter: Math.max(1, Math.floor(Number(event.target.value) || 1)) })} />
-            <span>{localize("个周期后暂停", "cycles before pausing")}</span>
+            <span>{localize("个周期后取消", "cycles before canceling")}</span>
           </>}
         </div>}
       </section>}

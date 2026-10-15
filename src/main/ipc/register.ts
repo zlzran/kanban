@@ -643,9 +643,11 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     finally { rebindSyncInBackground() }
   })
   ipcMain.handle('workspace:import', async () => {
+    const { workspaceDirectory } = storage.getDatabaseInfo()
     const result = await dialog.showOpenDialog({
       title: mainLocalize('从本地导入工作空间', 'Import workspace from local storage'),
       buttonLabel: mainLocalize('加载此工作空间', 'Load this workspace'),
+      defaultPath: workspaceDirectory,
       properties: ['openDirectory'],
       securityScopedBookmarks: true
     })

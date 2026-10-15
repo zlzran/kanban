@@ -6,7 +6,7 @@ import CardItem from './CardItem'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useCardStatusFeedback } from '../../contexts/CardStatusFeedbackContext'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
-import { metadataOnlyCardChange } from '../../hooks/useWorkspaceIndexes'
+import { classifyCardArrayChange } from '../../domain/cardArrayChange'
 import { OverflowIcon } from '../../components/icons/AppIcons'
 import { AutoLoadMore } from '../../components/AutoLoadMore'
 import { newCard } from '../../../../shared/normalizers'
@@ -126,10 +126,14 @@ export default function CardList(props: CardListProps): React.JSX.Element {
   const cardsByIdCacheRef = useRef<{ map: Map<string, BoardCard>; cards: BoardCard[] }>({ map: new Map(), cards: [] })
   const cardsById = useMemo(() => {
     const cached = cardsByIdCacheRef.current
-    const metadataCardId = cached.cards.length === board.cards.length ? metadataOnlyCardChange(board.cards) : undefined
-    if (metadataCardId && cached.map.size) {
-      const changed = board.cards.find((card) => card.id === metadataCardId)
+    const change = classifyCardArrayChange(cached.cards, board.cards)
+    if (change.kind === 'single-card' && cached.map.size) {
+      const changed = board.cards.find((card) => card.id === change.cardId)
       if (changed) cached.map.set(changed.id, changed)
+      cached.cards = board.cards
+      return cached.map
+    }
+    if (change.kind === 'unchanged' && cached.map.size) {
       cached.cards = board.cards
       return cached.map
     }
@@ -189,13 +193,6 @@ export default function CardList(props: CardListProps): React.JSX.Element {
     }, 60)
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [board.cards, hierarchyStatisticKey, overdueMinute])
-  const metadataCardId = metadataOnlyCardChange(board.cards)
-  if (metadataCardId) {
-    const changedCard = cardsById.get(metadataCardId)
-    const siblings = changedCard?.parentId ? childrenByParent.get(changedCard.parentId) : undefined
-    const siblingIndex = siblings?.findIndex((card) => card.id === metadataCardId) ?? -1
-    if (changedCard && siblings && siblingIndex >= 0) siblings[siblingIndex] = changedCard
-  }
   const descendantStatsFor = useMemo(() => {
     if (props.flat) return (): { count: number; completed: number; overdue: number } => ({ count: 0, completed: 0, overdue: 0 })
     const result = new Map<string, { count: number; completed: number; overdue: number }>()

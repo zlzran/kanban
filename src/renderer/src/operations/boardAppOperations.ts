@@ -12,7 +12,6 @@ import { formatLocalized, localize, localizeGeneratedName } from '../contexts/La
 import { applyCardPatch } from '../../../application/cards/applyCardPatch'
 import { workspaceRepository } from '../platform/electronWorkspaceRepository'
 import { syncService } from '../platform/electronSyncService'
-import { markMetadataOnlyCardChange } from '../hooks/useWorkspaceIndexes'
 import { cardMutationPatchBetween } from '../domain/cardMutationPatch'
 import { boardMutationPatchBetween } from '../domain/boardMutationPatch'
 
@@ -176,7 +175,6 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
         if ((existing.recordVersion || 0) > (card.recordVersion || 0)) return board
         const cards = [...board.cards]
         cards[index] = { ...existing, ...card }
-        markMetadataOnlyCardChange(cards, card.id)
         changed = true
         return { ...board, cards }
       })
@@ -439,7 +437,6 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
         if (cardIndex < 0) return current
         const cards = [...board.cards]
         cards[cardIndex] = { ...cards[cardIndex], tagIds, updatedAt }
-        markMetadataOnlyCardChange(cards, cardId)
         const boards = [...current.boards]
         boards[boardIndex] = { ...board, cards }
         return {
@@ -605,9 +602,6 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
           }
           return next
         })
-        if (!shouldExpandRepeats && patch.status !== 'deleted') {
-          markMetadataOnlyCardChange(cards, cardId)
-        }
         return { ...board, cards }
       }), focus: current.focus && (current.focus.targetType || 'card') === 'card' && deletedBranchIds.has(current.focus.cardId) ? null : current.focus }
       const result = shouldExpandRepeats ? expandRepeatCards(next) : next
@@ -2119,7 +2113,6 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       boards: current.boards.map((board) => {
         if (board.id !== currentCard.boardId) return board
         const cards = board.cards.map((card) => card.id === cardId ? nextCard : card)
-        markMetadataOnlyCardChange(cards, cardId)
         return { ...board, cards }
       }),
       incrementalPersistenceVersion: (current.incrementalPersistenceVersion || 0) + 1

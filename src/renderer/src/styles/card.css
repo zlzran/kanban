@@ -225,7 +225,22 @@
 .card-action-button svg.tomato-icon { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.85; }
 .delete-card-action > .card-action-button svg { width: 15px; height: 15px; }
 .focus-action.has-value { padding: 0 6px; gap: 3px; color: #858891; font-size: 9.5px; font-variant-numeric: tabular-nums; }
-.card-actions .waiting-action-badge { width: 24px; padding: 0; color: #d69a20; background: transparent; visibility: visible; opacity: 1; pointer-events: auto; }
+.card-actions .waiting-action-badge {
+  width: 24px;
+  padding: 0;
+  color: #d69a20;
+  background: transparent;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+.card-item:hover > .card-actions .waiting-action-badge,
+.card-item:focus-within > .card-actions .waiting-action-badge,
+.card-actions .waiting-action-badge.active {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+}
 .card-actions .note-task-source-action { color: var(--control-primary); visibility: visible; opacity: 1; pointer-events: auto; }
 .card-actions .note-task-source-action:hover { color: var(--control-primary-hover); background: var(--control-soft-hover); }
 .card-actions .note-task-source-action.missing { color: var(--warning, #c68a12); }

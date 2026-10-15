@@ -3,14 +3,14 @@ import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffec
 import { cardFilterStatus, cardStartBlockers, cardStartBlockersFromExecutionContext, dateTimeInputValue, defaultRepeatStartValue } from './domain/cardLifecycle'
 import { useBoardAppOperations } from './operations/boardAppOperations'
 import type { ActiveWorkspaceCounts, BoardCardPageCursor, BoardCardPageQuery, BoardShell, CardExecutionContext, DataManagementLocateTarget, DataManagementRecord, FocusStatisticsSummary, GlobalCardPage, GlobalCardPageCursor, HabitStatisticsSummary, ProjectStatusCardQuery, SearchResultType, TaskStatisticsSummary, VisitHistoryDestination } from '../../shared/types'
-import { formatFocusBannerTarget } from '../../shared/utils/focusBanner'
+import { focusBannerTargetTitle, formatFocusBannerHeading } from '../../shared/utils/focusBanner'
 import { APPLE_GLASS_THEME_ID, APPLE_GLASS_THEME_PALETTE, DEFAULT_FILTER, DEFAULT_PAGE_FILTER_SETTINGS, DEFAULT_THEME_PALETTE, DEFAULT_SHORTCUTS, INBOX_BOARD_ID, COLORS, NOTES_VIEW_ID, REPEAT_CHILD_DEFAULT_FILTER, STATUS_VIEW_ID, STATUS_VIEW_STATUSES, PRO_PRODUCT_ID, isProjectInboxBoardId, projectInboxBoardId } from '../../shared/constants'
 import { nextRepeatOccurrence, uid } from '../../shared/utils'
 import { isCardVisible } from '../../shared/utils/cardModel'
 import { useAppBootstrap } from './hooks/useAppBootstrap'
 import { useAutosave } from './hooks/useAutosave'
 import { useBoardsViewport } from './hooks/useBoardsViewport'
-import { markAppendedCardPage, markMetadataOnlyCardChange, useWorkspaceIndexes } from './hooks/useWorkspaceIndexes'
+import { useWorkspaceIndexes } from './hooks/useWorkspaceIndexes'
 import { useFocusTimer } from './hooks/useFocusTimer'
 import { useHoverTooltip, type HoverTooltip } from './hooks/useHoverTooltip'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
@@ -298,7 +298,6 @@ function App(): React.JSX.Element {
               const existingIndexes = new Map(board.cards.map((card, index) => [card.id, index]))
               const added = page.cards.filter((card) => !existingIndexes.has(card.id))
               let cards = board.cards
-              let updatedExisting = false
               for (const incoming of page.cards) {
                 const index = existingIndexes.get(incoming.id)
                 if (index === undefined) continue
@@ -309,11 +308,9 @@ function App(): React.JSX.Element {
                 if (!newer && !childCountChanged) continue
                 if (cards === board.cards) cards = [...board.cards]
                 cards[index] = newer ? incoming : { ...existing, directChildCount: incoming.directChildCount }
-                updatedExisting = true
               }
               if (added.length) cards = [...cards, ...added]
               if (cards === board.cards) return board
-              if (added.length && !updatedExisting) markAppendedCardPage(cards, board.cards, added)
               return { ...board, cards }
             }),
             deferredBoardIds: (latest.deferredBoardIds || []).filter((id) => id !== boardId),
@@ -399,7 +396,6 @@ function App(): React.JSX.Element {
           const existingIndexes = new Map(board.cards.map((card, index) => [card.id, index]))
           const added = page.cards.filter((card) => !existingIndexes.has(card.id))
           let cards = board.cards
-          let updatedExisting = false
           for (const incoming of page.cards) {
             const index = existingIndexes.get(incoming.id)
             if (index === undefined) continue
@@ -410,10 +406,8 @@ function App(): React.JSX.Element {
             if (!newer && !childCountChanged) continue
             if (cards === board.cards) cards = [...board.cards]
             cards[index] = newer ? incoming : { ...existing, directChildCount: incoming.directChildCount }
-            updatedExisting = true
           }
           if (added.length) cards = [...cards, ...added]
-          if (added.length && !updatedExisting) markAppendedCardPage(cards, board.cards, added)
           const parentIndex = cards.findIndex((card) => card.id === parentId)
           if (parentIndex >= 0 && cards[parentIndex].directChildCount !== page.rootCount) {
             cards = [...cards]
@@ -818,12 +812,10 @@ function App(): React.JSX.Element {
         const existingIds = new Set(board.cards.map((card) => card.id))
         const added = incoming.filter((card) => !existingIds.has(card.id))
         if (trackGlobalInjection) for (const card of added) globalInjectedCardIdsRef.current.add(card.id)
-        const updatesExisting = incoming.some((card) => existingIds.has(card.id))
         const cards = [...board.cards.map((card) => {
           const incomingCard = incomingById.get(card.id)
           return incomingCard && (incomingCard.recordVersion || 0) >= (card.recordVersion || 0) ? incomingCard : card
         }), ...added]
-        if (added.length && !updatesExisting) markAppendedCardPage(cards, board.cards, added)
         return { ...board, cards }
       })
       for (const [boardId, incoming] of cardsByBoard) {
@@ -1331,9 +1323,6 @@ function App(): React.JSX.Element {
         } else {
           const cards = [...sourceBoard.cards]
           cards[cardIndex] = nextCard
-          // Parent changes affect two hierarchy buckets and must take the full
-          // board reconciliation path instead of the one-entity fast path.
-          if (existing.parentId === nextCard.parentId) markMetadataOnlyCardChange(cards, card.id)
           boards[sourceBoardIndex] = { ...sourceBoard, cards }
         }
         return { ...current, boards, deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1 }
@@ -2353,7 +2342,8 @@ function App(): React.JSX.Element {
     : focusBoard ? localizeGeneratedName(focusBoard.title || '未命名看板', focusBoard.titleAutoGenerated)
       : focusCard ? localizeGeneratedName(focusCard.title || '无标题', focusCard.titleAutoGenerated || !focusCard.title) : null
   const focusBannerTargetType = focusProject ? 'project' : focusBoard ? 'board' : focusCard ? 'card' : 'global'
-  const focusTargetLabel = formatFocusBannerTarget(focusBannerTargetType, focusTargetTitle, state.displaySettings.language)
+  const focusHeading = formatFocusBannerHeading(focusBannerTargetType, state.focus?.running !== false, state.displaySettings.language)
+  const visibleFocusTargetTitle = focusBannerTargetTitle(focusBannerTargetType, focusTargetTitle)
   const fixedBoardWidthPixels = state.displaySettings.boardWidth === 'auto' ? null : ({ narrow: 220, medium: 276, wide: 340, 'extra-wide': 420 } as const)[state.displaySettings.boardWidth]
   const fixedBoardColumns = state.displaySettings.boardColumns === 'auto' ? null : state.displaySettings.boardColumns
   const boardLayoutTestingEnabled = import.meta.env.DEV
@@ -2653,7 +2643,8 @@ function App(): React.JSX.Element {
         activeTags={activeTags}
         tagViewSettings={activeProjectTagViews}
         focus={state.focus}
-        focusTargetLabel={focusTargetLabel}
+        focusHeading={focusHeading}
+        focusTargetTitle={visibleFocusTargetTitle}
         inAppFocusBannerEnabled={state.displaySettings.inAppFocusBannerEnabled}
         shortcuts={shortcuts}
         searchShortcut={shortcuts.search}
