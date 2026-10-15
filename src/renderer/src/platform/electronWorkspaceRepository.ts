@@ -218,8 +218,17 @@ export const workspaceRepository: WorkspaceRepository = {
     // its descendants, and sequential siblings without changing their stored
     // status. Publish the authoritative moved entities so bounded query
     // surfaces invalidate execution-context and placement caches immediately.
-    const cards = await window.api.loadCardEntities([...new Set(positions.map((position) => position.id))])
-    cards.forEach(publishCardMutation)
+    const cardIds = [...new Set(positions.map((position) => position.id))]
+    const boardIds = [...new Set(positions.map((position) => position.boardId))]
+    publishWorkspaceMutation({ cardIds, boardIds, affectsExecution: true })
+    // Refreshing cached projections is supplementary to the committed write.
+    // A transient read failure must never turn a successful reorder into a
+    // user-facing save failure. The scoped invalidation above is sufficient
+    // to make execution contexts reload; authoritative entities follow when
+    // this narrow read succeeds.
+    void window.api.loadCardEntities(cardIds).then((cards) => {
+      cards.forEach(publishCardMutation)
+    }).catch((error) => console.error('刷新卡片位置缓存失败', error))
     return saved
   })()),
   saveNavigation: (lastProjectId, lastView) => trackWrite(window.api.saveNavigation(lastProjectId, lastView)),
