@@ -238,20 +238,28 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       const patch = cardMutationPatchBetween(before, card)
       return Object.keys(patch).length ? [{ before, patch }] : []
     })
-    const writes: Array<Promise<unknown>> = []
-    if (created.length) writes.push(workspaceRepository.createCards(created).catch(async (error) => {
-      await Promise.all(created.map((card) => reconcileCardFromStorage(card.id, true)))
-      throw error
-    }))
-    for (const { before, patch } of updates) {
-      writes.push(workspaceRepository.patchCard(before.id, patch, before.recordVersion).then((result) => {
+    if (!created.length && !updates.length) return
+    // A newly enabled recurrence creates generated children whose structural
+    // parent must already be stored as a recurrence rule. Persist mutations
+    // before creations so a query-backed card cannot race its first instance.
+    void Promise.all(updates.map(async ({ before, patch }) => {
+      try {
+        const result = await workspaceRepository.patchCard(before.id, patch, before.recordVersion)
         applyAuthoritativeCard(result.card)
-      }).catch(async (error) => {
+        if (result.status === 'conflict') throw new Error('CARD_VERSION_CONFLICT')
+      } catch (error) {
         await reconcileCardFromStorage(before.id)
         throw error
-      }))
-    }
-    if (writes.length) void Promise.all(writes).catch((error) => {
+      }
+    })).then(async () => {
+      if (!created.length) return
+      try {
+        await workspaceRepository.createCards(created)
+      } catch (error) {
+        await Promise.all(created.map((card) => reconcileCardFromStorage(card.id, true)))
+        throw error
+      }
+    }).catch((error) => {
       console.error(label, error)
       ctx.showImportantNotice(localize('卡片保存失败，请重试', 'The card could not be saved. Please try again.'))
     })
