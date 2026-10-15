@@ -118,6 +118,31 @@ public struct IOSCompletionPrompt: Identifiable, Sendable, Equatable {
   public let unfinishedCount: Int64
 }
 
+public enum IOSWaitingDecision: Sendable, Equatable {
+  case startNow
+  case completeAnyway
+  case cancel
+}
+
+public struct IOSWaitingPrompt: Identifiable, Sendable, Equatable {
+  public let id = UUID()
+  public let cardTitle: String
+  public let reasons: [String]
+}
+
+struct IOSCardExecutionSnapshot {
+  let kanban: KanbanShell
+  let cards: [BoardCard]
+  let unfinishedDependencyTitles: [String]
+}
+
+struct IOSStartNowPlan {
+  let timeCardIds: [String]
+  let positions: [CardPosition]
+  var changedTime: Bool { !timeCardIds.isEmpty }
+  var changedOrder: Bool { !positions.isEmpty }
+}
+
 public struct IOSVisitHistoryEntry: Codable, Sendable, Identifiable, Equatable {
   public let id: String
   public let label: String
@@ -183,6 +208,7 @@ public final class CardexWorkspaceModel: ObservableObject {
   @Published public private(set) var reminderAuthorization = "unknown"
   @Published public private(set) var importantNotice: String?
   @Published public private(set) var completionPrompt: IOSCompletionPrompt?
+  @Published public private(set) var waitingPrompt: IOSWaitingPrompt?
   @Published public private(set) var remoteChangeVersion: UInt64 = 0
   @Published public private(set) var remotelyChangedKanbanIds: Set<String> = []
   @Published public private(set) var canUndo = false
@@ -192,6 +218,7 @@ public final class CardexWorkspaceModel: ObservableObject {
   @Published public var isPro = false
   public var onLocalMutation: (() async -> Void)?
   private var completionPromptContinuation: CheckedContinuation<Bool, Never>?
+  private var waitingPromptContinuation: CheckedContinuation<IOSWaitingDecision, Never>?
 
   private let client: KernelClient
   private var activeWorkspaceId: String?
@@ -250,6 +277,7 @@ public final class CardexWorkspaceModel: ObservableObject {
 
   public func close() async {
     resolveCompletionPrompt(confirmed: false)
+    resolveWaitingPrompt(.cancel)
     await client.close()
     activeWorkspaceId = nil
     projects = []
@@ -984,14 +1012,23 @@ public final class CardexWorkspaceModel: ObservableObject {
   }
 
   @discardableResult
-  public func toggleCardCompletion(_ id: String, sourceCard: BoardCard? = nil) async -> Bool {
-    guard completionPrompt == nil,
+  public func toggleCardCompletion(_ id: String, sourceCard: BoardCard? = nil,
+                                   bypassWaitingPrompt: Bool = false) async -> Bool {
+    guard completionPrompt == nil, waitingPrompt == nil,
           let card = cards.first(where: { $0.id == id }) ?? sourceCard else { return false }
     let nextStatus: CardStatus = card.status == .done ? .inProgress : .done
     var parentCompletionCandidate: BoardCard?
 
     if nextStatus == .done {
       do {
+        let executionSnapshot = try await loadExecutionSnapshot(cardId: card.id)
+        let blockers = Self.waitingReasons(cardId: card.id, snapshot: executionSnapshot, now: Date())
+        if !bypassWaitingPrompt, !blockers.isEmpty {
+          let decision = await requestWaitingDecision(IOSWaitingPrompt(
+            cardTitle: card.title, reasons: blockers))
+          if decision == .startNow { return await startCardNow(card) }
+          guard decision == .completeAnyway else { return false }
+        }
         let summary = try await client.hierarchySummary(cardId: card.id)
         if Self.requiresDescendantCompletionConfirmation(summary) {
           let confirmed = await requestCompletionConfirmation(IOSCompletionPrompt(
@@ -1053,11 +1090,26 @@ public final class CardexWorkspaceModel: ObservableObject {
     continuation?.resume(returning: confirmed)
   }
 
+  public func resolveWaitingPrompt(_ decision: IOSWaitingDecision) {
+    let continuation = waitingPromptContinuation
+    waitingPromptContinuation = nil
+    waitingPrompt = nil
+    continuation?.resume(returning: decision)
+  }
+
   private func requestCompletionConfirmation(_ prompt: IOSCompletionPrompt) async -> Bool {
     guard completionPromptContinuation == nil else { return false }
     return await withCheckedContinuation { continuation in
       completionPrompt = prompt
       completionPromptContinuation = continuation
+    }
+  }
+
+  private func requestWaitingDecision(_ prompt: IOSWaitingPrompt) async -> IOSWaitingDecision {
+    guard waitingPromptContinuation == nil else { return .cancel }
+    return await withCheckedContinuation { continuation in
+      waitingPrompt = prompt
+      waitingPromptContinuation = continuation
     }
   }
 
@@ -1752,25 +1804,161 @@ public final class CardexWorkspaceModel: ObservableObject {
   }
 
   public func loadWaitingReasons(_ card: BoardCard) async -> [String] {
-    var reasons: [String] = []
-    let availableAt = card.availableAt == nil ? nil : Self.parseKernelDate(card.availableAt!)
-    if let availableAt, availableAt > Date() {
-      let formatter = DateFormatter(); formatter.locale = Locale(identifier: "zh_CN")
-      formatter.dateFormat = "yyyy年M月d日 HH:mm"
-      reasons.append("将在 \(formatter.string(from: availableAt)) 开始")
-    }
     do {
-      let context = try await client.cardExecutionContext(cardId: card.id)
-      if case .object(let root) = context,
-         case .array(let dependencies) = root["unfinishedDependencies"] {
-        for dependency in dependencies {
-          guard case .object(let value) = dependency,
-                case .string(let title) = value["title"] else { continue }
-          reasons.append("依赖任务“\(title.isEmpty ? "未命名" : title)”尚未完成")
+      return Self.waitingReasons(cardId: card.id,
+        snapshot: try await loadExecutionSnapshot(cardId: card.id), now: Date())
+    } catch {
+      errorMessage = Self.safeMessage(for: error)
+      return []
+    }
+  }
+
+  public func startCardNow(_ card: BoardCard) async -> Bool {
+    do {
+      let snapshot = try await loadExecutionSnapshot(cardId: card.id)
+      let plan = Self.startNowPlan(cardId: card.id, snapshot: snapshot, now: Date())
+      let availableAt = Self.kernelTimestamp(Date().addingTimeInterval(-60))
+      var updatedCards: [String: BoardCard] = [:]
+      for id in plan.timeCardIds {
+        guard let source = snapshot.cards.first(where: { $0.id == id }) else { continue }
+        let result = try await client.patchCard(commandId: UUID().uuidString.lowercased(),
+          cardId: id, expectedRecordVersion: source.recordVersion ?? 1,
+          patch: ["availableAt": .string(availableAt)])
+        updatedCards[id] = result.card
+      }
+      if !plan.positions.isEmpty {
+        _ = try await client.reorderCards(commandId: UUID().uuidString.lowercased(),
+          positions: plan.positions)
+      }
+      for (id, updated) in updatedCards {
+        if let index = cards.firstIndex(where: { $0.id == id }) { cards[index] = updated }
+      }
+      if plan.changedTime && plan.changedOrder {
+        importantNotice = "已将开始时间改为当前时间前一分钟，并移到顺序队列第一位。"
+      } else if plan.changedTime {
+        importantNotice = "已将开始时间改为当前时间前一分钟。"
+      } else if plan.changedOrder {
+        importantNotice = "已将卡片移到顺序队列第一位。"
+      } else if !snapshot.unfinishedDependencyTitles.isEmpty {
+        importantNotice = "当前依赖无法通过调整时间或顺序解除，请先处理依赖任务。"
+      } else {
+        importantNotice = "卡片已可以执行。"
+      }
+      if (plan.changedTime || plan.changedOrder), let onLocalMutation {
+        Task { await onLocalMutation() }
+      }
+      return true
+    } catch {
+      errorMessage = Self.safeMessage(for: error)
+      return false
+    }
+  }
+
+  private func loadExecutionSnapshot(cardId: String) async throws -> IOSCardExecutionSnapshot {
+    let context = try await client.cardExecutionContext(cardId: cardId)
+    guard case .object(let root) = context,
+          case .object(let boardValue) = root["board"],
+          case .array(let cardValues) = boardValue["cards"] else {
+      throw NSError(domain: "CardexIOS", code: 1,
+        userInfo: [NSLocalizedDescriptionKey: "卡片执行信息格式不正确"])
+    }
+    let kanban: KanbanShell = try Self.decodeJSONValue(.object(boardValue))
+    let contextCards: [BoardCard] = try cardValues.map { try Self.decodeJSONValue($0) }
+    let dependencyTitles: [String]
+    if case .array(let values) = root["unfinishedDependencies"] {
+      dependencyTitles = values.compactMap { value in
+        guard case .object(let object) = value,
+              case .string(let title) = object["title"] else { return nil }
+        return title.isEmpty ? "未命名" : title
+      }
+    } else {
+      dependencyTitles = []
+    }
+    return IOSCardExecutionSnapshot(kanban: kanban, cards: contextCards,
+      unfinishedDependencyTitles: dependencyTitles)
+  }
+
+  static func waitingReasons(cardId: String, snapshot: IOSCardExecutionSnapshot,
+                             now: Date) -> [String] {
+    let cardsById = Dictionary(uniqueKeysWithValues: snapshot.cards.map { ($0.id, $0) })
+    let chain = ancestorChain(cardId: cardId, cardsById: cardsById)
+    var reasons: [String] = []
+    for (index, item) in chain.enumerated() {
+      let displayTitle = item.title.isEmpty ? "未命名" : item.title
+      if let value = item.availableAt, let date = parseKernelDate(value), date > now {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy年M月d日 HH:mm"
+        reasons.append(index == 0
+          ? "将在 \(formatter.string(from: date)) 开始"
+          : "上级卡片“\(displayTitle)”将在 \(formatter.string(from: date)) 开始")
+      }
+      if index > 0 {
+        if item.status == .staged { reasons.append("上级卡片“\(displayTitle)”尚未开始") }
+        if item.status == .abandoned { reasons.append("上级卡片“\(displayTitle)”已暂停") }
+        if item.status == .done { reasons.append("上级卡片“\(displayTitle)”已完成") }
+      }
+      let parent = item.parentId.flatMap { cardsById[$0] }
+      let sequential = parent?.childMode == "serial"
+        || (parent == nil && snapshot.kanban.executionMode == "serial")
+      if sequential {
+        let siblings = snapshot.cards.filter {
+          $0.parentId == item.parentId && ($0.lifecycleStatus ?? .normal) == .normal
+            && $0.status != .staged && $0.status != .done
+            && $0.status != .abandoned && $0.status != .deleted
+        }.sorted { $0.sort == $1.sort ? $0.id < $1.id : $0.sort < $1.sort }
+        if let first = siblings.first, first.id != item.id {
+          reasons.append("顺序队列需先完成“\(first.title.isEmpty ? "未命名" : first.title)”")
         }
       }
-    } catch { errorMessage = Self.safeMessage(for: error) }
-    return reasons
+    }
+    reasons.append(contentsOf: snapshot.unfinishedDependencyTitles.map {
+      "依赖任务“\($0)”尚未完成"
+    })
+    var seen = Set<String>()
+    return reasons.filter { seen.insert($0).inserted }
+  }
+
+  static func startNowPlan(cardId: String, snapshot: IOSCardExecutionSnapshot,
+                           now: Date) -> IOSStartNowPlan {
+    let cardsById = Dictionary(uniqueKeysWithValues: snapshot.cards.map { ($0.id, $0) })
+    let chain = ancestorChain(cardId: cardId, cardsById: cardsById)
+    var timeCardIds: [String] = []
+    var positions: [CardPosition] = []
+    for item in chain {
+      if let value = item.availableAt, let date = parseKernelDate(value), date > now {
+        timeCardIds.append(item.id)
+      }
+      let parent = item.parentId.flatMap { cardsById[$0] }
+      let sequential = parent?.childMode == "serial"
+        || (parent == nil && snapshot.kanban.executionMode == "serial")
+      guard sequential else { continue }
+      let siblings = snapshot.cards.filter {
+        $0.parentId == item.parentId && ($0.lifecycleStatus ?? .normal) == .normal
+          && $0.status != .staged && $0.status != .done
+          && $0.status != .abandoned && $0.status != .deleted
+      }
+      guard let firstSort = siblings.map(\.sort).min(), item.sort > firstSort else { continue }
+      positions.append(CardPosition(id: item.id, boardId: item.boardId,
+        parentId: item.parentId, sort: firstSort - 1))
+    }
+    return IOSStartNowPlan(timeCardIds: timeCardIds, positions: positions)
+  }
+
+  private static func ancestorChain(cardId: String,
+                                    cardsById: [String: BoardCard]) -> [BoardCard] {
+    var result: [BoardCard] = []
+    var currentId: String? = cardId
+    var visited = Set<String>()
+    while let id = currentId, visited.insert(id).inserted, let card = cardsById[id] {
+      result.append(card)
+      currentId = card.parentId
+    }
+    return result
+  }
+
+  private static func decodeJSONValue<T: Decodable>(_ value: JSONValue) throws -> T {
+    try JSONDecoder().decode(T.self, from: JSONEncoder().encode(value))
   }
 
   public var canLoadMoreProjects: Bool { projectCursor != nil }
