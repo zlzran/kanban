@@ -159,6 +159,10 @@ body.sidebar-manager-open * { -webkit-app-region: no-drag !important; }
 .project-tab { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; padding: 5px 8px; border: 0; border-radius: 7px; color: #8a8d95; background: transparent; font-size: 12px; font-weight: 600; -webkit-app-region: no-drag; }
 .project-tab > .project-tab-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; }
 .project-tab > .project-tab-title { width: auto; height: auto; min-width: 0; border-radius: 0; white-space: nowrap; }
+.project-name-with-privacy { min-width: 0; display: inline-flex; align-items: center; gap: 4px; }
+.project-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-privacy-mark { flex: 0 0 14px; width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; color: currentColor; opacity: .78; }
+.project-privacy-mark .privacy-lock-icon { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .project-tab:hover { color: #62656d; background: #f0f1f3; }
 .project-tab.active { color: #45484f; background: #e9eaed; }
 .project-tab[draggable="true"] { cursor: grab; }
@@ -291,6 +295,7 @@ body.sidebar-manager-open * { -webkit-app-region: no-drag !important; }
 .now-card-reasons em + em::before { content: '·'; margin-right: 5px; color: color-mix(in srgb, var(--muted) 62%, transparent); }
 .now-card-actions { position: absolute; top: 9px; right: 8px; display: flex; gap: 2px; padding: 0; border: 0; }
 .now-card-actions button { width: 26px; height: 26px; display: inline-grid; place-items: center; padding: 0; border: 0; border-radius: 7px; gap: 0; opacity: 0; pointer-events: none; transition: opacity .12s ease, background .12s ease; }
+.now-card:not(:hover):not(:focus-within) .now-card-actions button:disabled { opacity: 0; pointer-events: none; }
 .now-card-actions button:is(.now-add-today-action, .now-skip-action) { opacity: 1; pointer-events: auto; }
 .now-card:hover .now-card-actions button, .now-card:focus-within .now-card-actions button { opacity: 1; pointer-events: auto; }
 .now-card-actions button svg { width: 13px; height: 13px; }

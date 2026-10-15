@@ -17,7 +17,7 @@ import {
   shouldShowOperationNotice,
   takeUndoSnapshot
 } from '../domain/history'
-import { metadataOnlyCardChange } from './useWorkspaceIndexes'
+import { classifyCardArrayChange } from '../domain/cardArrayChange'
 
 export interface UseUndoRedoParams {
   state: BoardState | null
@@ -142,9 +142,10 @@ export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
     const metadataCardIds: string[] = []
     const previousBoardsById = new Map(previous.boards.map((board) => [board.id, board]))
     for (const board of state.boards) {
-      if (previousBoardsById.get(board.id)?.cards === board.cards) continue
-      const cardId = metadataOnlyCardChange(board.cards)
-      if (cardId) metadataCardIds.push(cardId)
+      const previousCards = previousBoardsById.get(board.id)?.cards
+      if (!previousCards || previousCards === board.cards) continue
+      const change = classifyCardArrayChange(previousCards, board.cards)
+      if (change.kind === 'single-card') metadataCardIds.push(change.cardId)
     }
     const mergeKey = operationMergeKey(inverse, forward, metadataCardIds)
     const createdAt = Date.now()

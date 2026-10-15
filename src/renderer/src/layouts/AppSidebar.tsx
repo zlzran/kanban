@@ -124,7 +124,17 @@ export const AppSidebar = memo(function AppSidebar({
   </aside>
 })
 
-export interface FocusPanelProps { running: boolean; heading: string; title: string | null; endsAt: number; pausedRemainingMs: number; onToggleRun: () => void; onStop: () => void; onLocate?: () => void; formatDuration: (ms: number) => string }
+export interface FocusPanelProps {
+  running: boolean
+  heading: string
+  title: string | null
+  endsAt: number
+  pausedRemainingMs: number
+  onToggleRun: () => void
+  onStop: () => void
+  onLocate?: () => void
+  formatDuration: (ms: number) => string
+}
 
 export function FocusPanel({ running, heading, title, endsAt, pausedRemainingMs, onToggleRun, onStop, onLocate, formatDuration }: FocusPanelProps): React.JSX.Element {
   const [clock, setClock] = useState(Date.now())
@@ -139,7 +149,9 @@ export function FocusPanel({ running, heading, title, endsAt, pausedRemainingMs,
   return <section className="focus-panel">
     <span className={running ? 'focus-pulse' : 'focus-pulse paused'} />
     <div className="focus-copy"><small>{heading}</small>
-      {title && onLocate ? <button type="button" className="focus-target-title" onClick={onLocate} title={localize('在项目中定位', 'Locate in project')}><strong>{title}</strong></button> : title ? <strong>{title}</strong> : null}
+      {title && onLocate
+        ? <button type="button" className="focus-target-title" onClick={onLocate} title={localize('在项目中定位', 'Locate in project')}><strong>{title}</strong></button>
+        : title ? <strong>{title}</strong> : null}
     </div>
     <span className="focus-time">{formatDuration(remainingMs)}</span>
     <button onClick={onToggleRun}>{running ? localize('暂停', 'Pause') : localize('继续', 'Continue')}</button>

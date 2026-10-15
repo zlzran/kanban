@@ -88,12 +88,22 @@ export function CardEditorPopover({ card, waiting, anchor, hasChildren, onChange
     const closeOnOutside = (event: PointerEvent): void => {
       const target = event.target as Element
       if (target.closest('.themed-picker-popover')) return
-      if (target.closest('[data-card-editor-trigger]')) {
+      const trigger = target.closest<HTMLElement>('[data-card-editor-trigger]')
+      if (trigger) {
         if (timeFieldsRef.current?.validate() === false) {
           event.preventDefault()
           event.stopPropagation()
+          return
         }
-        return
+        const triggerRect = trigger.getBoundingClientRect()
+        const isCurrentTrigger = Math.abs(triggerRect.left - anchor.left) < 1
+          && Math.abs(triggerRect.top - anchor.top) < 1
+          && Math.abs(triggerRect.width - anchor.width) < 1
+          && Math.abs(triggerRect.height - anchor.height) < 1
+        // Let the current trigger's own click handler toggle the menu closed.
+        // A different card trigger is outside this menu: close first, then let
+        // that trigger open its own card menu during the normal click phase.
+        if (isCurrentTrigger) return
       }
       if (!popoverRef.current?.contains(target) && timeFieldsRef.current?.validate() !== false) onClose()
     }
@@ -106,7 +116,7 @@ export function CardEditorPopover({ card, waiting, anchor, hasChildren, onChange
       document.removeEventListener('pointerdown', closeOnOutside, true)
       document.removeEventListener('keydown', closeOnEscape)
     }
-  }, [onClose])
+  }, [anchor, onClose])
 
   function changeRepeatUnit(repeatUnit: RepeatUnit): void {
     const nextRepeatBaseDate = card.repeatEnabled ? new Date() : repeatBaseDate
