@@ -4,7 +4,7 @@ import { useScheduleSettings } from '../../contexts/ScheduleSettingsContext'
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import ThemedDateTimePicker from './ThemedDateTimePicker'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
-import type { CardReminderSpec } from '../../../../shared/types'
+import { CARD_REMINDER_OFFSET_MINUTES, type CardReminderAnchor, type CardReminderSpec } from '../../../../shared/types'
 
 interface CardTimeFieldsProps {
   card: BoardCard
@@ -132,16 +132,31 @@ const CardTimeFields = forwardRef<CardTimeFieldsHandle, CardTimeFieldsProps>(fun
     setReminders(next)
     void workspaceRepository.flushPendingWrites()
       .then(() => workspaceRepository.saveCardReminderSettings(card.id, next))
-      .then(setReminders)
+      .then((saved) => {
+        setReminders(saved)
+        if (!saved.length) return
+        void window.api.getReminderSystemStatus()
+          .then((status) => status.authorization === 'not_determined' ? window.api.requestReminderPermission() : undefined)
+          .catch((error) => console.error('检查系统提醒权限失败', error))
+      })
       .catch((error) => { console.error('保存卡片提醒失败', error); setReminders(reminders) })
   }
 
-  const reminderOptions: Array<{ spec: CardReminderSpec; label: string; disabled: boolean }> = [
-    { spec: { anchor: 'start', offsetMinutes: 0 }, label: localize('开始时', 'At start'), disabled: !startEnabled },
-    { spec: { anchor: 'due', offsetMinutes: 0 }, label: localize('截止时', 'At due time'), disabled: !dueEnabled },
-    { spec: { anchor: 'due', offsetMinutes: 10 }, label: localize('提前10分钟', '10 min before'), disabled: !dueEnabled },
-    { spec: { anchor: 'due', offsetMinutes: 60 }, label: localize('提前1小时', '1 hour before'), disabled: !dueEnabled },
-    { spec: { anchor: 'due', offsetMinutes: 1440 }, label: localize('提前1天', '1 day before'), disabled: !dueEnabled }
+  const startReminderAvailable = startEnabled || Boolean(card.repeatEnabled && card.repeatStart)
+  const dueReminderAvailable = dueEnabled || Boolean(card.repeatEnabled && card.repeatDueEnabled)
+
+  function reminderLabel(anchor: CardReminderAnchor, offsetMinutes: number): string {
+    if (offsetMinutes === 0) return anchor === 'start' ? localize('开始时', 'At start') : localize('截止时', 'At due time')
+    const prefix = anchor === 'start' ? localize('开始前', 'Before start: ') : localize('截止前', 'Before due: ')
+    const duration = offsetMinutes === 1440 ? localize('1天', '1 day')
+      : offsetMinutes === 60 ? localize('1小时', '1 hour')
+        : localize(`${offsetMinutes}分钟`, `${offsetMinutes} min`)
+    return `${prefix}${duration}`
+  }
+
+  const reminderGroups: Array<{ anchor: CardReminderAnchor; disabled: boolean }> = [
+    { anchor: 'start', disabled: !startReminderAvailable },
+    { anchor: 'due', disabled: !dueReminderAvailable }
   ]
 
   return <section ref={sectionRef}
@@ -174,11 +189,17 @@ const CardTimeFields = forwardRef<CardTimeFieldsHandle, CardTimeFieldsProps>(fun
     {startEnabled && !validationError && <small className="field-hint">{localize('到达开始时间后自动进入进行中', 'Automatically becomes In Progress at the start time')}</small>}
     <div className="card-reminder-settings" aria-label={localize('提醒', 'Reminders')}>
       <strong>{localize('提醒', 'Reminders')}</strong>
-      <div>{reminderOptions.map(({ spec, label, disabled }) => {
-        const selected = reminders.some((item) => item.anchor === spec.anchor && item.offsetMinutes === spec.offsetMinutes)
-        return <button type="button" key={`${spec.anchor}:${spec.offsetMinutes}`} className={selected ? 'selected' : ''}
-          disabled={remindersLoading || disabled} aria-pressed={selected} onClick={() => toggleReminder(spec)}>{label}</button>
-      })}</div>
+      {card.repeatEnabled && <small className="field-hint">{localize('重复规则的提醒会自动应用到之后生成的任务', 'Rule reminders apply automatically to future generated tasks')}</small>}
+      {reminderGroups.map(({ anchor, disabled }) => <div key={anchor} className="card-reminder-group">
+        {CARD_REMINDER_OFFSET_MINUTES.map((offsetMinutes) => {
+          const spec: CardReminderSpec = { anchor, offsetMinutes }
+          const selected = reminders.some((item) => item.anchor === anchor && item.offsetMinutes === offsetMinutes)
+          return <button type="button" key={`${anchor}:${offsetMinutes}`} className={selected ? 'selected' : ''}
+            disabled={remindersLoading || disabled} aria-pressed={selected} onClick={() => toggleReminder(spec)}>
+            {reminderLabel(anchor, offsetMinutes)}
+          </button>
+        })}
+      </div>)}
     </div>
   </section>
 })

@@ -9,7 +9,7 @@ import type { Project } from '../../../shared/types'
 import { NOTES_VIEW_ID, STATUS_VIEW_ID } from '../../../shared/constants'
 import { workspaceRepository } from '../platform/electronWorkspaceRepository'
 
-type AppView = 'boards' | 'inbox' | 'flagged' | 'overdue' | 'habits' | 'tags' | 'statistics' | 'settings'
+type AppView = 'boards' | 'inbox' | 'now' | 'flagged' | 'overdue' | 'habits' | 'tags' | 'statistics' | 'settings'
 type ScheduleTab = 'calendar' | 'schedule' | 'overdue'
 
 export interface UseKeyboardShortcutsParams {
@@ -88,6 +88,11 @@ export function useKeyboardShortcuts(params: UseKeyboardShortcutsParams): void {
       if (!editingText && shortcutMatches(event, shortcuts.important)) {
         event.preventDefault()
         setView('flagged')
+        return
+      }
+      if (!editingText && shortcutMatches(event, shortcuts.habits)) {
+        event.preventDefault()
+        setView('habits')
         return
       }
       if (!editingText && shortcutMatches(event, shortcuts.tags)) {

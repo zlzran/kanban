@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useState } from 'react'
 import type { BoardCard, StoredNoteDocument } from '../../../../shared/types'
 import { localize } from '../../contexts/LanguageContext'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
@@ -8,9 +8,8 @@ const NoteBlockEditor = lazy(async () => {
   return { default: module.NoteBlockEditor }
 })
 
-export function NoteEditorHost(props: {
+export const NoteEditorHost = memo(function NoteEditorHost(props: {
   noteId: string
-  onConvertSelection?: (text: string) => void
   boundTaskRootParentId?: string | null
   onCreateBoundTask?: (title: string, content: string, blockId: string, parentTaskId: string | null) => BoardCard | null
   onMoveBoundTask?: (taskId: string, parentTaskId: string | null) => void
@@ -53,11 +52,11 @@ export function NoteEditorHost(props: {
 
   if (document) return <div className="note-editor-host"><Suspense fallback={<div className="note-editor-loading" role="status">
     {localize('正在加载块编辑器…', 'Loading block editor…')}
-  </div>}><NoteBlockEditor key={`${props.noteId}:blocks`} noteId={props.noteId} onConvertSelection={props.onConvertSelection}
+  </div>}><NoteBlockEditor key={`${props.noteId}:blocks`} noteId={props.noteId}
     boundTaskRootParentId={props.boundTaskRootParentId} onCreateBoundTask={props.onCreateBoundTask}
     onMoveBoundTask={props.onMoveBoundTask} onOpenVersionHistory={props.onOpenVersionHistory} source={document} /></Suspense></div>
 
   return <div className="note-editor-host"><span className="note-block-load-error">
     {localize('无法加载块笔记，请重试', 'Could not load the block note. Please try again.')}
   </span></div>
-}
+})

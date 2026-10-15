@@ -2,7 +2,7 @@
 // guards live inside — callers can invoke on every OS safely.
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { app, BrowserWindow, Menu, nativeImage, Tray } from 'electron'
+import { app, BrowserWindow, Menu, nativeImage, Notification, Tray } from 'electron'
 import { focusDisplaySettings, mainWindow, statusBarFocus, statusBarTray, setStatusBarFocus, setStatusBarTray, type DockFocusState, type StatusBarFocus } from './appState'
 import { mainLocalize } from './localize'
 
@@ -17,6 +17,17 @@ export function createStatusBarIcon(appIconPath: string): Electron.NativeImage {
   const icon = nativeImage.createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`).resize({ width: 18, height: 18 })
   icon.setTemplateImage(true)
   return icon
+}
+
+export function showFocusCompletionNotification(showWindow: () => void): void {
+  if (!Notification.isSupported()) return
+  const notification = new Notification({
+    title: mainLocalize('推进完成', 'Focus completed'),
+    body: mainLocalize('本次推进已经完成并记录。', 'This focus session has been completed and recorded.'),
+    silent: false
+  })
+  notification.on('click', showWindow)
+  notification.show()
 }
 
 function formatStatusBarDuration(milliseconds: number): string {
@@ -159,7 +170,7 @@ export function syncStatusBarFocus(value: unknown): StatusBarFocus | null {
   }
   setStatusBarFocus({
     cardId: focus.cardId,
-    targetType: focus.targetType === 'board' || focus.targetType === 'project' ? focus.targetType : 'card',
+    targetType: focus.targetType === 'board' || focus.targetType === 'project' || focus.targetType === 'global' ? focus.targetType : 'card',
     startedAt: Number(focus.startedAt), endsAt: Number(focus.endsAt),
     remainingMs: Number(focus.remainingMs), durationMs: Number(focus.durationMs), running: focus.running
   })

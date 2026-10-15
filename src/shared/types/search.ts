@@ -121,6 +121,11 @@ export interface FocusStatisticsSummary {
   yearMinutes: number
 }
 
+export interface GlobalFocusStatistics {
+  totalPomodoros: number
+  totalMinutes: number
+}
+
 export interface TaskStatisticsSummary {
   started: number
   important: number
@@ -174,6 +179,33 @@ export interface ImportantCardQuery {
   statuses: Array<'waiting' | 'staged' | 'in_progress' | 'done' | 'abandoned'>
   mergeRepeats: boolean
   now: string
+}
+
+export interface NowCardQuery {
+  projectIds: string[]
+  now: string
+  focusCardId?: string | null
+  /** Persisted user choices that must remain renderable even when they are not current suggestions. */
+  todayCardIds?: string[]
+  /** Cards suppressed by the user for the current day. They are excluded before queue limits are applied. */
+  skippedCardIds?: string[]
+}
+
+export type NowQueue = 'focused_unfinished' | 'quadrant_1' | 'quadrant_2' | 'quadrant_3' | 'backlog'
+export type NowSignal = 'overdue' | 'due_24h' | 'due_3d' | 'flagged' | 'focused' | 'recent_focus' | 'in_progress' | 'unblocks_tasks' | 'backlog' | 'ready'
+
+export interface NowCandidate {
+  cardId: string
+  queue: NowQueue
+  signals: NowSignal[]
+  unblocksTaskCount: number
+  recentlyFocusedAt: string | null
+}
+
+export interface NowCardPage extends GlobalCardPage {
+  candidates: NowCandidate[]
+  /** Three most recently edited active note documents, ordered newest first. */
+  recentNoteIds: string[]
 }
 
 export interface ScheduleCardQuery {

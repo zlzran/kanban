@@ -28,6 +28,7 @@ type FocusCreditResult struct {
 }
 
 type FocusCompletion struct {
+	RecordID    string  `json:"recordId"`
 	CardID      string  `json:"cardId"`
 	TargetType  string  `json:"targetType"`
 	EndsAt      float64 `json:"endsAt"`
@@ -123,7 +124,7 @@ func (repository *Repository) SaveFocusState(commandID string, focus *FocusState
 }
 
 func validFocusState(focus FocusState) bool {
-	return focus.CardID != "" && (focus.TargetType == "" || focus.TargetType == "card" || focus.TargetType == "board" || focus.TargetType == "project") &&
+	return focus.CardID != "" && (focus.TargetType == "" || focus.TargetType == "card" || focus.TargetType == "board" || focus.TargetType == "project" || focus.TargetType == "global") &&
 		finiteNumber(focus.StartedAt) && finiteNumber(focus.EndsAt) && finiteNumber(focus.RemainingMS) && finiteNumber(focus.DurationMS)
 }
 
@@ -134,7 +135,7 @@ func (repository *Repository) RecordFocusCredit(commandID string, record FocusRe
 		return FocusCreditResult{}, ErrReadOnly
 	}
 	if !validCommandID(commandID) || record.ID == "" || record.TargetID == "" ||
-		(record.TargetType != "card" && record.TargetType != "board" && record.TargetType != "project") ||
+		(record.TargetType != "card" && record.TargetType != "board" && record.TargetType != "project" && record.TargetType != "global") ||
 		!validStatisticsTime(record.CompletedAt) || math.IsNaN(record.Minutes) || math.IsInf(record.Minutes, 0) || record.Minutes < 0 ||
 		math.IsNaN(record.Pomodoros) || math.IsInf(record.Pomodoros, 0) || record.Pomodoros < 0 {
 		return FocusCreditResult{}, ErrInvalidTaskCard
@@ -176,6 +177,24 @@ func applyFocusCredit(tx *sql.Tx, commandID string, record FocusRecord) (FocusCr
 	}
 	result := FocusCreditResult{Applied: true, Events: []ChangeEvent{}}
 	if exists == 0 {
+		if record.TargetType == "global" {
+			record.ProjectID = nil
+			if _, err := tx.Exec(`INSERT INTO focus_records
+				(id,target_type,target_id,project_id,completed_at,minutes,pomodoros,record_version,sync_revision)
+				VALUES(?,?,?,NULL,?,?,?,1,0)`, record.ID, record.TargetType, record.TargetID,
+				record.CompletedAt, record.Minutes, record.Pomodoros); err != nil {
+				return FocusCreditResult{}, err
+			}
+			if err := enqueueGenericSync(tx, "focus_record", record.ID, "upsert", record, 0, 1); err != nil {
+				return FocusCreditResult{}, err
+			}
+			focusEvent, eventErr := insertScopedEvent(tx, commandID, "focus_record", record.ID, "created", []string{"*"}, sql.NullString{}, sql.NullString{}, record.CompletedAt)
+			if eventErr != nil {
+				return FocusCreditResult{}, eventErr
+			}
+			result.Events = append(result.Events, *focusEvent)
+			return result, nil
+		}
 		table, entityType := focusTargetTable(record.TargetType)
 		var boardID, projectID sql.NullString
 		lookup := `SELECT id,NULL,NULL FROM projects WHERE id=?`
@@ -245,8 +264,8 @@ func (repository *Repository) CompleteFocusSession(commandID string, completion 
 	if completion.TargetType == "" {
 		completion.TargetType = "card"
 	}
-	if !validCommandID(commandID) || completion.CardID == "" ||
-		(completion.TargetType != "card" && completion.TargetType != "board" && completion.TargetType != "project") ||
+	if !validCommandID(commandID) || completion.RecordID == "" || completion.CardID == "" ||
+		(completion.TargetType != "card" && completion.TargetType != "board" && completion.TargetType != "project" && completion.TargetType != "global") ||
 		math.IsNaN(completion.EndsAt) || math.IsInf(completion.EndsAt, 0) ||
 		math.IsNaN(completion.DurationMS) || math.IsInf(completion.DurationMS, 0) || completion.DurationMS < 0 ||
 		!validStatisticsTime(completion.CompletedAt) {
@@ -283,7 +302,7 @@ func (repository *Repository) CompleteFocusSession(commandID string, completion 
 	result := FocusCreditResult{Applied: false, Events: []ChangeEvent{}}
 	if matched {
 		result, err = applyFocusCredit(tx, commandID, FocusRecord{
-			ID: uuid.NewString(), TargetType: completion.TargetType, TargetID: completion.CardID,
+			ID: completion.RecordID, TargetType: completion.TargetType, TargetID: completion.CardID,
 			CompletedAt: completion.CompletedAt, Minutes: completion.DurationMS / 60000, Pomodoros: 1,
 		})
 		if err != nil {

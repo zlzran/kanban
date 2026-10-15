@@ -87,6 +87,12 @@ export const KERNEL_V1_OPERATIONS = [
     "mobile": "important.cards.list"
   },
   {
+    "id": "listNowCards",
+    "method": "POST",
+    "path": "/v1/now/cards/query",
+    "mobile": "now.cards.list"
+  },
+  {
     "id": "listTagCards",
     "method": "POST",
     "path": "/v1/tags/cards/query",
@@ -470,7 +476,7 @@ export interface HabitInput { "title": string; "kind": "boolean" | "count" | "du
 
 export interface Habit { "id": string; "title": string; "kind": "boolean" | "count" | "duration"; "targetValue": number; "unit": string; "color": string; "weekdays": number[]; "monthDays": number[]; "startDate": string; "endDate": string | null; "projectId": string | null; "archivedAt": string | null; "deletedAt"?: string | null; "createdAt": string; "updatedAt": string; "recordVersion": number; "syncRevision": number }
 
-export interface HabitWithStats { "id": string; "title": string; "kind": "boolean" | "count" | "duration"; "targetValue": number; "unit": string; "color": string; "weekdays": number[]; "monthDays": number[]; "startDate": string; "endDate": string | null; "projectId": string | null; "archivedAt": string | null; "deletedAt"?: string | null; "createdAt": string; "updatedAt": string; "recordVersion": number; "syncRevision": number; "currentStreak": number; "longestStreak": number; "completionRate30": number }
+export interface HabitWithStats { "id": string; "title": string; "kind": "boolean" | "count" | "duration"; "targetValue": number; "unit": string; "color": string; "weekdays": number[]; "monthDays": number[]; "startDate": string; "endDate": string | null; "projectId": string | null; "archivedAt": string | null; "deletedAt"?: string | null; "createdAt": string; "updatedAt": string; "recordVersion": number; "syncRevision": number; "currentStreak": number; "longestStreak": number; "completionRate30": number; "statisticsPlannedDays": number; "statisticsCompletedDays": number; "statisticsCompletionRate": number; "statisticsTotalValue": number; "statisticsAverageValue": number }
 
 export interface HabitCheckin { "habitId": string; "date": string; "value": number; "completed": boolean; "note": string; "completedAt": string | null; "updatedAt": string; "recordVersion": number; "syncRevision": number }
 
@@ -546,7 +552,13 @@ export interface OverdueCardQuery { "projectIds": string[]; "statuses": ("waitin
 
 export interface ImportantCardQuery { "projectIds": string[]; "statuses": ("waiting" | "staged" | "in_progress" | "done" | "abandoned")[]; "mergeRepeats": boolean; "now": string; "cursor": GlobalCardPageCursor | null; "limit": number }
 
-export interface TagCardQuery { "tagIds": string[]; "projectIds": string[]; "statuses": ("waiting" | "staged" | "in_progress" | "done" | "abandoned")[]; "now": string; "cursor": GlobalCardPageCursor | null; "limit": number }
+export interface NowCardQuery { "projectIds": string[]; "now": string; "focusCardId"?: string | null; "todayCardIds": string[]; "skippedCardIds"?: string[]; "limit": number }
+
+export interface NowCandidate { "cardId": string; "queue": "focused_unfinished" | "quadrant_1" | "quadrant_2" | "quadrant_3" | "backlog"; "signals": ("overdue" | "due_24h" | "due_3d" | "flagged" | "focused" | "recent_focus" | "in_progress" | "unblocks_tasks" | "backlog" | "ready")[]; "unblocksTaskCount": number; "recentlyFocusedAt": string | null }
+
+export interface NowCardPage { "cards": BoardCard[]; "boards": KanbanShell[]; "candidates": NowCandidate[]; "recentNoteIds": string[]; "total": number; "nextCursor": GlobalCardPageCursor | null }
+
+export interface TagCardQuery { "tagIds": string[]; "projectIds": string[]; "tagGroups"?: string[][]; "excludedTagGroups"?: string[][]; "statuses": ("waiting" | "staged" | "in_progress" | "done" | "abandoned")[]; "matchAll"?: boolean; "now": string; "cursor": GlobalCardPageCursor | null; "limit": number }
 
 export interface ProjectStatusCardQuery { "projectId": string; "now": string; "mergeWaitingRepeats": boolean; "statuses"?: ("waiting" | "staged" | "in_progress" | "done" | "abandoned")[]; "cardTypes"?: ("task" | "directory" | "recurrence_rule")[]; "cursor": GlobalCardPageCursor | null; "limit": number }
 

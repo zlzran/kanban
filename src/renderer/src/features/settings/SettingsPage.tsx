@@ -2,7 +2,7 @@ import { formatLocalized, localize, localizeGeneratedName } from '../../contexts
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { acceleratorFromEvent, canonicalShortcut, formatIndexedShortcut, formatShortcut, indexedShortcutMatches, normalizeIndexedShortcut } from '../../utils/shortcuts'
-import type { DataManagementItem, DataManagementLocateTarget, DataManagementRecord, PermanentDeletionImpact, RemoteSyncWorkspace, SyncConflictItem, SyncConnectionInfo, SyncProviderType, SyncStatusSummary, WorkspaceSyncSetting } from '../../../../shared/types'
+import type { DataManagementItem, DataManagementLocateTarget, DataManagementRecord, PermanentDeletionImpact, ReminderSystemStatus, RemoteSyncWorkspace, SyncConflictItem, SyncConnectionInfo, SyncProviderType, SyncStatusSummary, WorkspaceSyncSetting } from '../../../../shared/types'
 import { APPLE_GLASS_THEME_ID, APPLE_GLASS_THEME_PALETTE, DEFAULT_SHORTCUTS, DEFAULT_THEME_PALETTE } from '../../../../shared/constants'
 import { normalizeThemePalette } from '../../../../shared/normalizers'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
@@ -13,11 +13,72 @@ import { deletionImpactBoardName } from '../../domain/deletionImpact'
 type AppShortcutKey = Exclude<keyof ShortcutSettings, 'inbox'>
 const DATA_MANAGEMENT_PAGE_SIZE = 120
 
+function SyncProviderMenu({ value, disabled, onChange }: {
+  value: SyncProviderType
+  disabled: boolean
+  onChange: (value: SyncProviderType) => void
+}): React.JSX.Element {
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+  const [open, setOpen] = useState(false)
+  const [position, setPosition] = useState({ left: 8, top: 8, width: 180 })
+  const options: Array<{ value: SyncProviderType; label: string }> = [
+    { value: 's3', label: localize('S3 兼容对象存储', 'S3-compatible object storage') }
+  ]
+  const selectedLabel = options.find((option) => option.value === value)?.label || options[0].label
+
+  useEffect(() => {
+    if (!open) return
+    const closeOutside = (event: PointerEvent): void => {
+      const target = event.target as Node
+      if (!triggerRef.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false)
+    }
+    const closeOnEscape = (event: KeyboardEvent): void => { if (event.key === 'Escape') setOpen(false) }
+    const closeOnViewportChange = (): void => setOpen(false)
+    document.addEventListener('pointerdown', closeOutside, true)
+    document.addEventListener('keydown', closeOnEscape, true)
+    document.addEventListener('scroll', closeOnViewportChange, true)
+    window.addEventListener('resize', closeOnViewportChange)
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside, true)
+      document.removeEventListener('keydown', closeOnEscape, true)
+      document.removeEventListener('scroll', closeOnViewportChange, true)
+      window.removeEventListener('resize', closeOnViewportChange)
+    }
+  }, [open])
+
+  const toggle = (): void => {
+    if (disabled) return
+    if (open) { setOpen(false); return }
+    const rect = triggerRef.current?.getBoundingClientRect()
+    if (!rect) return
+    setPosition({
+      left: Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - rect.width - 8)),
+      top: rect.bottom,
+      width: rect.width
+    })
+    setOpen(true)
+  }
+
+  return <span className="sync-provider-menu">
+    <button ref={triggerRef} type="button" className={`sync-provider-trigger${open ? ' open' : ''}`}
+      disabled={disabled} aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
+      <span>{selectedLabel}</span><i aria-hidden="true" />
+    </button>
+    {open && createPortal(<div ref={menuRef} className="sync-provider-popover app-floating-menu app-floating-menu-portal"
+      style={position} role="menu" aria-label={localize('服务类型', 'Service type')} onPointerDown={(event) => event.stopPropagation()}>
+      {options.map((option) => <button type="button" role="menuitemradio" aria-checked={option.value === value}
+        className={option.value === value ? 'selected' : ''} key={option.value}
+        onClick={() => { onChange(option.value); setOpen(false) }}>{option.label}</button>)}
+    </div>, document.body)}
+  </span>
+}
+
 const dataTypeLabel = (type: DataManagementItem['type']): string => ({
   项目: localize('项目', 'Project'), 看板: localize('看板', 'Board'), 卡片: localize('卡片', 'Card'), 习惯: localize('习惯', 'Habit'), Tag: 'Tag'
 })[type]
 const dataStatusLabel = (status: DataManagementItem['projectStatus']): string => ({
-  '': '', 正常: localize('正常', 'Active'), 已归档: localize('已归档', 'Archived'), 已删除: localize('已删除', 'Deleted')
+  '': '', 正常: localize('正常', 'Active'), 已归档: localize('已归档', 'Archived'), 已删除: localize('已取消', 'Canceled')
 })[status]
 
 function hexToRgb(color: string): { r: number; g: number; b: number } {
@@ -272,10 +333,11 @@ function workspaceErrorMessage(error: unknown): string {
     || fallback
 }
 
-export function SettingsPage({ projectCount, boardCount, cardCount, switching, purchaseStatus, locateTarget, requestedLocation, onLocationChange, onCreate, onChoose, onUseDefault, onDeleteWorkspace, onOpenBoardLayoutTuner, language, boardColumns, boardWidth, customBoardLayoutEnabled, boardHeight, fontSize, themeSettings, dockTimerEnabled, statusBarTimerEnabled, inAppFocusBannerEnabled, focusDurationMinutes, defaultStartTime, defaultDueTime, repeatDefaultStartTime, repeatHourlyStartMinute, repeatHourlyDurationMinutes, repeatLongDurationHours, repeatEarlyCompletionLimit, inboxShortcut, appShortcuts, onLanguageChange, onBoardColumnsChange, onBoardWidthChange, onCustomBoardLayoutEnabledChange, onBoardHeightChange, onFontSizeChange, onThemeSettingsChange, onCreateTheme, onEditTheme, onDeleteTheme, onDockTimerChange, onStatusBarTimerChange, onInAppFocusBannerChange, onFocusDurationChange, onDefaultStartTimeChange, onDefaultDueTimeChange, onRepeatDefaultStartTimeChange, onRepeatHourlyStartMinuteChange, onRepeatHourlyDurationMinutesChange, onRepeatLongDurationHoursChange, onRepeatEarlyCompletionLimitChange, onInboxShortcutChange, onAppShortcutChange, onPermanentlyDelete, onShowNotice }: {
+export function SettingsPage({ projectCount, boardCount, cardCount, hiddenProjectIds, switching, purchaseStatus, locateTarget, requestedLocation, onLocationChange, onCreate, onChoose, onUseDefault, onDeleteWorkspace, onOpenBoardLayoutTuner, language, boardColumns, boardWidth, customBoardLayoutEnabled, boardHeight, fontSize, themeSettings, dockTimerEnabled, statusBarTimerEnabled, focusDurationMinutes, defaultStartTime, defaultDueTime, repeatDefaultStartTime, repeatHourlyStartMinute, repeatHourlyDurationMinutes, repeatLongDurationHours, repeatEarlyCompletionLimit, inboxShortcut, appShortcuts, onLanguageChange, onBoardColumnsChange, onBoardWidthChange, onCustomBoardLayoutEnabledChange, onBoardHeightChange, onFontSizeChange, onThemeSettingsChange, onCreateTheme, onEditTheme, onDeleteTheme, onDockTimerChange, onStatusBarTimerChange, onFocusDurationChange, onDefaultStartTimeChange, onDefaultDueTimeChange, onRepeatDefaultStartTimeChange, onRepeatHourlyStartMinuteChange, onRepeatHourlyDurationMinutesChange, onRepeatLongDurationHoursChange, onRepeatEarlyCompletionLimitChange, onInboxShortcutChange, onAppShortcutChange, onPermanentlyDelete, onShowNotice }: {
   projectCount: number
   boardCount: number
   cardCount: number
+  hiddenProjectIds: Set<string>
   switching: boolean
   purchaseStatus: PurchaseStatus
   locateTarget: DataManagementLocateTarget | null
@@ -295,7 +357,6 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
   themeSettings: ThemeSettings
   dockTimerEnabled: boolean
   statusBarTimerEnabled: boolean
-  inAppFocusBannerEnabled: boolean
   focusDurationMinutes: number
   defaultStartTime: string
   defaultDueTime: string
@@ -318,7 +379,6 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
   onDeleteTheme: (themeId: string) => void
   onDockTimerChange: (value: boolean) => void
   onStatusBarTimerChange: (value: boolean) => void
-  onInAppFocusBannerChange: (value: boolean) => void
   onFocusDurationChange: (value: number) => void
   onDefaultStartTimeChange: (value: string) => void
   onDefaultDueTimeChange: (value: string) => void
@@ -335,6 +395,7 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
   const isMacOS = navigator.platform.toLowerCase().includes('mac')
   const [databaseInfo, setDatabaseInfo] = useState<DatabaseInfo | null>(null)
   const [databaseError, setDatabaseError] = useState('')
+  const [backupExporting, setBackupExporting] = useState(false)
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState('')
   const [newWorkspaceName, setNewWorkspaceName] = useState('')
   const [newWorkspacePath, setNewWorkspacePath] = useState('')
@@ -377,6 +438,8 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
   const [capturingAppShortcut, setCapturingAppShortcut] = useState<AppShortcutKey | null>(null)
   const [appShortcutError, setAppShortcutError] = useState('')
   const [displaySettingNotice, setDisplaySettingNotice] = useState('')
+  const [reminderSystemStatus, setReminderSystemStatus] = useState<ReminderSystemStatus | null>(null)
+  const [reminderPermissionBusy, setReminderPermissionBusy] = useState(false)
   const [purchaseBusy, setPurchaseBusy] = useState(false)
   const [purchaseError, setPurchaseError] = useState('')
   const shortcutButtonRef = useRef<HTMLButtonElement | null>(null)
@@ -386,8 +449,24 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
   const dataManagementActionsRef = useRef({ onPermanentlyDelete })
   const applyingRequestedLocationRef = useRef(false)
   dataManagementActionsRef.current = { onPermanentlyDelete }
+  const selectedProviderConnection = syncConnection?.configured
+    && syncConnection.provider === syncProviderType ? syncConnection : null
+  const selectedProviderIsConfigured = Boolean(selectedProviderConnection)
 
   useEffect(() => { lastSettingsTab = activeTab }, [activeTab])
+
+  useEffect(() => {
+    if (activeTab !== 'display') return
+    let cancelled = false
+    void window.api.getReminderSystemStatus().then((status) => { if (!cancelled) setReminderSystemStatus(status) })
+    return () => { cancelled = true }
+  }, [activeTab])
+
+  async function enableReminderNotifications(): Promise<void> {
+    setReminderPermissionBusy(true)
+    try { setReminderSystemStatus(await window.api.requestReminderPermission()) }
+    finally { setReminderPermissionBusy(false) }
+  }
 
   useEffect(() => {
     if (!requestedLocation) return
@@ -436,7 +515,7 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
     void syncService.connection().then((connection) => {
       if (cancelled) return
       setSyncConnection(connection)
-      if (connection.provider) setSyncProviderType(connection.provider)
+      setSyncProviderType('s3')
       setSyncConnectionLoaded(true)
     }).catch(() => {
       if (!cancelled) setSyncConnectionLoaded(true)
@@ -451,7 +530,7 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
       setSyncStatus(status)
       setSyncConflicts(conflicts.items)
       setSyncConnection(connection)
-      if (connection.provider) setSyncProviderType(connection.provider)
+      setSyncProviderType('s3')
       setSyncConnectionLoaded(true)
       setWorkspaceSyncSettings(workspaceSettings)
     }).catch((error) => {
@@ -465,7 +544,7 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
     setSyncConnectionBusy(true)
     setSyncConnectionError('')
     try {
-      const connection = await syncService.configureProvider({ provider: syncProviderType, settings: {
+      const connection = await syncService.configureProvider({ provider: 's3', settings: {
         endpoint: s3Endpoint, region: s3Region, bucket: s3Bucket, prefix: s3Prefix,
         pathStyle: s3PathStyle, accessKeyId: s3AccessKeyId,
         secretAccessKey: s3SecretAccessKey, sessionToken: s3SessionToken
@@ -562,13 +641,16 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
     void workspaceRepository.loadDataManagementPage(dataManagementTab, dataManagementLimit, locate).then((page) => {
       if (cancelled) return
       const records = (page.located && !page.records.some((record) => record.type === page.located?.type && record.id === page.located.id)
-        ? [page.located, ...page.records] : page.records).sort((left, right) =>
+        ? [page.located, ...page.records] : page.records).filter((record) => {
+          const projectId = record.type === 'project' ? record.id : record.projectId
+          return !projectId || !hiddenProjectIds.has(projectId)
+        }).sort((left, right) =>
         (right.changedAt || '').localeCompare(left.changedAt || '') || left.id.localeCompare(right.id))
       setDataManagementRecords(records)
-      setDataManagementTotal(page.total)
+      setDataManagementTotal(hiddenProjectIds.size ? records.length : page.total)
     }).catch((error) => console.error('加载数据管理列表失败', error))
     return () => { cancelled = true }
-  }, [activeTab, dataManagementLimit, dataManagementRefresh, dataManagementTab, locateTarget])
+  }, [activeTab, dataManagementLimit, dataManagementRefresh, dataManagementTab, hiddenProjectIds, locateTarget])
 
   useEffect(() => {
     void window.api.getDatabaseInfo().then(setDatabaseInfo).catch(() => setDatabaseError(localize('无法读取数据库信息', 'Could not read database information')))
@@ -765,6 +847,23 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
     }
   }
 
+  async function exportWorkspaceBackup(): Promise<void> {
+    setBackupExporting(true)
+    try {
+      const exported = await window.api.exportWorkspaceBackup()
+      if (!exported) return
+      setDatabaseInfo(await window.api.getDatabaseInfo())
+      onShowNotice(localize('工作空间备份已导出', 'Workspace backup exported'))
+    } catch {
+      onShowNotice(localize(
+        '无法导出工作空间备份，请检查保存位置后重试',
+        'Could not export the workspace backup. Check the save location and try again.'
+      ))
+    } finally {
+      setBackupExporting(false)
+    }
+  }
+
   async function runPurchase(action: 'buy' | 'restore'): Promise<void> {
     setPurchaseBusy(true)
     setPurchaseError('')
@@ -932,6 +1031,9 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
                 setNewWorkspaceAnchor(event.currentTarget.getBoundingClientRect())
               }} disabled={switching}>{localize("新建空间", "New workspace")}</button>
               <button onClick={() => void switchDatabase(onChoose)} disabled={switching}>{localize("从本地导入", "Import from local storage")}</button>
+              <button onClick={() => void exportWorkspaceBackup()} disabled={switching || backupExporting || !databaseInfo}>
+                {backupExporting ? localize('正在导出…', 'Exporting…') : localize('导出备份', 'Export backup')}
+              </button>
               <button ref={remoteWorkspaceButtonRef} disabled={switching || syncConnectionBusy || !syncConnection?.configured}
                 title={!syncConnection?.configured ? localize('请先连接云同步服务', 'Connect a cloud sync service first') : undefined}
                 onClick={(event) => {
@@ -1039,13 +1141,13 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
       <section className="data-management-section bottom-docked-surface">
         <nav className="data-management-tabs" aria-label={localize("数据管理分类", "Data management category")}>
           <button className={dataManagementTab === 'archived' ? 'active' : ''} onClick={() => setDataManagementTab('archived')}>{localize("已归档", "Archived")}</button>
-          <button className={dataManagementTab === 'deleted' ? 'active' : ''} onClick={() => setDataManagementTab('deleted')}>{localize("已删除", "Deleted")}</button>
+          <button className={dataManagementTab === 'deleted' ? 'active' : ''} onClick={() => setDataManagementTab('deleted')}>{localize("已取消", "Canceled")}</button>
         </nav>
         <div className="data-management-list">
           {managedData.length > 0 && <div className={`data-management-header ${dataManagementTab === 'archived' ? 'with-project' : 'with-relations'}`}>
-            <span>{localize("类型", "Type")}</span><span>{localize("名称", "Name")}</span><span>{localize("所属项目", "Project")}</span>{dataManagementTab === 'deleted' && <span>{localize("所属看板", "Board")}</span>}<span>{dataManagementTab === 'archived' ? localize('归档时间', 'Archived at') : localize('删除时间', 'Deleted at')}</span><span>{localize("操作", "Actions")}</span>
+            <span>{localize("类型", "Type")}</span><span>{localize("名称", "Name")}</span><span>{localize("所属项目", "Project")}</span>{dataManagementTab === 'deleted' && <span>{localize("所属看板", "Board")}</span>}<span>{dataManagementTab === 'archived' ? localize('归档时间', 'Archived at') : localize('取消时间', 'Canceled at')}</span><span>{localize("操作", "Actions")}</span>
           </div>}
-          {managedData.length === 0 && <div className="data-management-empty">{dataManagementTab === 'archived' ? localize('暂无已归档数据', 'No archived data') : localize('暂无已删除数据', 'No deleted data')}</div>}
+          {managedData.length === 0 && <div className="data-management-empty">{dataManagementTab === 'archived' ? localize('暂无已归档数据', 'No archived data') : localize('暂无已取消数据', 'No canceled data')}</div>}
           {visibleManagedData.map((item) => {
             const entityType = item.type === '项目' ? 'project' : item.type === '看板' ? 'board' : item.type === '卡片' ? 'card' : 'tag'
             const located = Boolean(locateTarget && entityType === locateTarget.type && item.id === locateTarget.id && highlightedLocateRequestId === locateTarget.requestId)
@@ -1076,28 +1178,30 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
       <div className="settings-panel sync-settings-page">
         {!syncConnectionLoaded ? <div className="data-management-empty">{localize('正在读取同步状态…', 'Loading sync status…')}</div> : <>
         <div className="settings-section-label">{localize('云端配置', 'Cloud configuration')}</div>
-        <div className={`sync-connection-form${syncConnection?.configured && syncConnectionMode !== 'edit' ? ' summary' : ''}`}>
-          <label className="sync-service-type"><span>{localize('服务类型', 'Service type')}</span><select value={syncProviderType}
-            disabled={syncConnectionBusy}
-            onChange={(event) => setSyncProviderType(event.target.value as SyncProviderType)}>
-            <option value="s3">{localize('S3 兼容对象存储', 'S3-compatible object storage')}</option>
-          </select></label>
-          {syncConnection?.configured && syncConnectionMode !== 'edit' ? <>
-            <div className="sync-folder-location"><strong title={syncConnection.location}>{syncConnection.location}</strong></div>
+        <div className={`sync-connection-form${selectedProviderIsConfigured && syncConnectionMode !== 'edit' ? ' summary' : ''}`}>
+          <label className="sync-service-type"><span>{localize('服务类型', 'Service type')}</span><SyncProviderMenu value={syncProviderType}
+            disabled={syncConnectionBusy} onChange={(value) => {
+              setSyncProviderType(value)
+              setSyncConnectionMode('summary')
+              setSyncConnectionError('')
+            }} /></label>
+          {selectedProviderConnection && syncConnectionMode !== 'edit' ? <>
+            <div className="sync-folder-location"><strong title={selectedProviderConnection.location}>{selectedProviderConnection.location}</strong></div>
             <div className="sync-inline-actions">
-              <button className="secondary-button" disabled={syncConnectionBusy}
+              {selectedProviderConnection.details && <button className="secondary-button" disabled={syncConnectionBusy}
                 onClick={() => setSyncConnectionMode((current) => current === 'view' ? 'summary' : 'view')}>{syncConnectionMode === 'view' ? localize('收起', 'Hide') : localize('查看', 'View')}</button>
+              }
               <button className="secondary-button" disabled={syncConnectionBusy}
                 onClick={beginEditingSyncConnection}>{localize('编辑', 'Edit')}</button>
             </div>
-            {syncConnectionMode === 'view' && syncConnection.details && <div className="sync-connection-details">
-              <div><span>{localize('服务地址', 'Endpoint')}</span><strong>{syncConnection.details.endpoint || localize('AWS 默认地址', 'AWS default endpoint')}</strong></div>
-              <div><span>{localize('区域', 'Region')}</span><strong>{syncConnection.details.region}</strong></div>
-              <div><span>{localize('存储桶', 'Bucket')}</span><strong>{syncConnection.details.bucket}</strong></div>
-              <div><span>{localize('路径前缀', 'Path prefix')}</span><strong>{syncConnection.details.prefix || localize('未设置', 'Not set')}</strong></div>
-              <div><span>{localize('寻址方式', 'Addressing')}</span><strong>{syncConnection.details.pathStyle ? localize('路径样式', 'Path style') : localize('虚拟主机样式', 'Virtual-hosted style')}</strong></div>
-              <div><span>{localize('访问密钥', 'Access key')}</span><strong>{syncConnection.details.accessKeyIdHint}</strong></div>
-              <div><span>{localize('临时会话令牌', 'Session token')}</span><strong>{syncConnection.details.hasSessionToken ? localize('已设置', 'Configured') : localize('未设置', 'Not set')}</strong></div>
+            {syncConnectionMode === 'view' && selectedProviderConnection.details && <div className="sync-connection-details">
+              <div><span>{localize('服务地址', 'Endpoint')}</span><strong>{selectedProviderConnection.details.endpoint || localize('AWS 默认地址', 'AWS default endpoint')}</strong></div>
+              <div><span>{localize('区域', 'Region')}</span><strong>{selectedProviderConnection.details.region}</strong></div>
+              <div><span>{localize('存储桶', 'Bucket')}</span><strong>{selectedProviderConnection.details.bucket}</strong></div>
+              <div><span>{localize('路径前缀', 'Path prefix')}</span><strong>{selectedProviderConnection.details.prefix || localize('未设置', 'Not set')}</strong></div>
+              <div><span>{localize('寻址方式', 'Addressing')}</span><strong>{selectedProviderConnection.details.pathStyle ? localize('路径样式', 'Path style') : localize('虚拟主机样式', 'Virtual-hosted style')}</strong></div>
+              <div><span>{localize('访问密钥', 'Access key')}</span><strong>{selectedProviderConnection.details.accessKeyIdHint}</strong></div>
+              <div><span>{localize('临时会话令牌', 'Session token')}</span><strong>{selectedProviderConnection.details.hasSessionToken ? localize('已设置', 'Configured') : localize('未设置', 'Not set')}</strong></div>
             </div>}
           </> : <>
               <label>{localize('服务地址（AWS 可留空）', 'Endpoint (empty for AWS)')}<input value={s3Endpoint} onChange={(event) => setS3Endpoint(event.target.value)} placeholder={localize('https://s3.example.com', 'https://s3.example.com')} /></label>
@@ -1152,7 +1256,7 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
             return <div className="theme-summary"><span><i style={{ background: theme.color }} />{formatLocalized('RGB {red}, {green}, {blue}', 'RGB {red}, {green}, {blue}', { red: rgb.r, green: rgb.g, blue: rgb.b })}</span>
               <span>{localize("项目", "Project")}{theme.projectBrightness}</span><span>{localize("看板", "Board")}{theme.boardBrightness}</span><span>{localize("卡片", "Cards")}{theme.cardBrightness}</span><span>{localize("圆角", "Corner radius")}{theme.cornerRadius}{localize('px', 'px')}</span>
               <div className="theme-actions"><button type="button" onClick={() => onEditTheme(theme.id)}>{localize("编辑", "Edit")}</button>
-                <button type="button" className="danger" onClick={() => onDeleteTheme(theme.id)}>{localize("删除", "Delete")}</button></div></div>
+                <button type="button" className="danger" onClick={() => onDeleteTheme(theme.id)}>{localize("取消", "Cancel")}</button></div></div>
           })()}
         </section>
         <div className="settings-row"><div><strong>{localize("每行看板列数", "Boards per row")}</strong><span>{localize("项目主页同时展示的看板数量", "Number of boards shown together on the project page")}</span></div>
@@ -1226,6 +1330,7 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
             ['boards', localize('进入项目主页', 'Open project home'), localize('无论当前在哪个页面，都返回项目主界面', 'Return to the main project view from any page')],
             ['inboxView', localize('进入收件箱', 'Open Inbox'), localize('打开侧边栏的系统收件箱', 'Open the system Inbox from the sidebar')],
             ['important', localize('进入重要页面', 'Open Important'), localize('打开所有标记为重要的卡片', 'Open all cards marked as important')],
+            ['habits', localize('进入习惯页面', 'Open Habits'), localize('打开侧边栏的习惯页面', 'Open the Habits page from the sidebar')],
             ['tags', localize('进入 Tag 页面', 'Open Tags'), localize('打开 Tag 管理与相关卡片页面', 'Open tag management and related cards')],
             ['settings', localize('进入设置页面', 'Open Settings'), localize('打开应用设置页面', 'Open application settings')],
             ['plan', localize('进入计划页面', 'Open Plan'), localize('打开日历、日程和过期任务页面', 'Open Calendar, Schedule, and Overdue tasks')],
@@ -1233,6 +1338,7 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
             ['visitHistory', localize('打开足迹', 'Open visit history'), localize('打开最近访问记录', 'Open recent visit history')],
             ['projectFocus', localize('打开聚焦', 'Open project focus'), localize('打开或关闭底栏的项目聚焦菜单', 'Open or close the project focus menu in the bottom bar')],
             ['syncWorkspace', localize('同步当前空间', 'Sync current workspace'), localize('立即同步当前工作空间', 'Sync the current workspace now')],
+            ['globalFocus', localize('全局推进', 'Global focus'), localize('开始不归属于项目、看板或卡片的全局番茄钟', 'Start a global focus timer without a project, kanban, or card')],
             ['newSiblingCard', localize('在上方新增同级卡片', 'Add sibling card above'), localize('在当前焦点卡片上方新增一张同级卡片', 'Add a sibling card above the focused card')],
             ['newChildCard', localize('新增子卡片', 'Add child card'), localize('为当前焦点卡片新增一张子卡片', 'Add a child card to the focused card')],
             ['editCardContent', localize('编辑卡片内容', 'Edit card content'), localize('进入当前选中卡片的内容编辑框', 'Focus the content editor of the selected card')],
@@ -1329,6 +1435,24 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
               : formatLocalized('{minutes} 分钟', '{minutes} minutes', { minutes })}</option>)}
           </select>
         </div>
+        <div className="settings-section-label">{localize('系统提醒', 'System reminders')}</div>
+        <div className="settings-row"><div><strong>{localize('macOS 通知权限', 'macOS notification permission')}</strong><span>{!reminderSystemStatus
+          ? localize('正在检查系统通知状态…', 'Checking the system notification status…')
+          : reminderSystemStatus.authorization === 'denied'
+            ? localize('系统通知已关闭，提醒会保留为待投递，不会被误记为已发送。', 'System notifications are off. Reminders remain pending instead of being marked as delivered.')
+            : reminderSystemStatus.canDeliver
+              ? localize('通知权限正常，卡片提醒可以投递。', 'Notification permission is ready and card reminders can be delivered.')
+              : reminderSystemStatus.authorization === 'not_determined'
+                ? localize('尚未授权系统通知。', 'System notification permission has not been requested yet.')
+                : localize('当前无法确认通知权限，请检查系统设置。', 'Notification permission could not be confirmed. Check System Settings.')}</span></div>
+          {reminderSystemStatus?.authorization === 'not_determined'
+            ? <button className="secondary-button settings-compact-button" disabled={reminderPermissionBusy}
+              onClick={() => void enableReminderNotifications()}>{localize('启用提醒', 'Enable reminders')}</button>
+            : reminderSystemStatus?.authorization === 'denied'
+              ? <button className="secondary-button settings-compact-button"
+                onClick={() => void window.api.openReminderSystemSettings()}>{localize('打开系统设置', 'Open System Settings')}</button>
+              : null}
+        </div>
         <div className="settings-section-label">{localize("推进提示", "Focus indicators")}</div>
         <div className="settings-row"><div><strong>{localize("Dock 推进提示", "Dock focus indicator")}</strong><span>{localize("推进时在 macOS Dock 图标显示剩余时间", "Show remaining focus time on the macOS Dock icon")}</span></div>
           <button className={dockTimerEnabled ? 'switch-control active' : 'switch-control'} role="switch" aria-checked={dockTimerEnabled}
@@ -1337,10 +1461,6 @@ export function SettingsPage({ projectCount, boardCount, cardCount, switching, p
         <div className="settings-row"><div><strong>{localize("状态栏推进提示", "Menu bar focus indicator")}</strong><span>{localize("推进时在 macOS 状态栏显示剩余时间", "Show remaining focus time in the macOS menu bar")}</span></div>
           <button className={statusBarTimerEnabled ? 'switch-control active' : 'switch-control'} role="switch" aria-checked={statusBarTimerEnabled}
             onClick={() => onStatusBarTimerChange(!statusBarTimerEnabled)}><span /></button>
-        </div>
-        <div className="settings-row"><div><strong>{localize("应用内 Banner 推进提示", "In-app focus banner")}</strong><span>{localize("推进时在应用内部显示计时 Banner", "Show the focus timer banner inside the app")}</span></div>
-          <button className={inAppFocusBannerEnabled ? 'switch-control active' : 'switch-control'} role="switch" aria-checked={inAppFocusBannerEnabled}
-            onClick={() => onInAppFocusBannerChange(!inAppFocusBannerEnabled)}><span /></button>
         </div>
       </div>}
   </section>

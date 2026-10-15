@@ -108,6 +108,9 @@ func (repository *Repository) ExpandRecurrenceRule(commandID, ruleID string, exp
 		if err := insertGeneratedCardTx(tx, card); err != nil {
 			return CardBatchMutationResult{}, err
 		}
+		if err := rebuildReminderRows(tx, card.ID, now); err != nil {
+			return CardBatchMutationResult{}, err
+		}
 		if err := enqueueCardSync(tx, "upsert", card, card); err != nil {
 			return CardBatchMutationResult{}, err
 		}

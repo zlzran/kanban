@@ -105,8 +105,8 @@ export class KernelWriteRuntime {
   setCardReference(cardId:string,targetType:'note'|'note_block'|'card',targetId:string,add:boolean):Promise<boolean>{return this.enqueue(async()=>{const result=await(await this.ensureRunning()).client.setCardReference(cardId,targetType,targetId,add);if(!result.ok)throw kernelMutationError(result.error.code);return result.data.applied})}
   patchAppState(key:string,patch:Record<string,unknown>):Promise<boolean>{return this.enqueue(async()=>{const result=await(await this.ensureRunning()).client.patchAppState(key,patch);if(!result.ok)throw kernelMutationError(result.error.code);return result.data.applied})}
 
-  loadHabitPage(start: string, end: string): Promise<HabitPage> {
-    return this.enqueue(async () => { const result = await (await this.ensureRunning()).client.loadHabitPage(start, end); if (!result.ok) throw kernelMutationError(result.error.code); return result.data })
+  loadHabitPage(start: string, end: string, statisticsRange?: unknown, statisticsEnd?: unknown): Promise<HabitPage> {
+    return this.enqueue(async () => { const result = await (await this.ensureRunning()).client.loadHabitPage(start, end, statisticsRange, statisticsEnd); if (!result.ok) throw kernelMutationError(result.error.code); return result.data })
   }
 
   createHabit(input: HabitInput): Promise<Habit> {
@@ -165,7 +165,10 @@ export class KernelWriteRuntime {
       if (!this.canCreateTaskCards(cards)) throw kernelMutationError('validation_failed')
       const commandId = randomUUID(); const running = await this.ensureRunning()
       const result = await this.retryTransportOnce(() => running.client.createTaskCards(commandId, cards))
-      if (!result.ok) throw kernelMutationError(result.error.code)
+      if (!result.ok) {
+        console.error('[kernel] create task cards rejected', result.error)
+        throw kernelMutationError(result.error.code)
+      }
       return { success: true, cards: result.data.cards, events: result.data.events }
     })
   }
@@ -273,7 +276,7 @@ export class KernelWriteRuntime {
     if (!record || typeof record !== 'object' || Array.isArray(record)) return false
     const value = record as Partial<FocusRecord>
     return typeof value.id === 'string' && Boolean(value.id) && typeof value.targetId === 'string' && Boolean(value.targetId)
-      && (value.targetType === 'card' || value.targetType === 'board' || value.targetType === 'project')
+      && (value.targetType === 'card' || value.targetType === 'board' || value.targetType === 'project' || value.targetType === 'global')
       && typeof value.completedAt === 'string' && Number.isFinite(value.minutes) && (value.minutes || 0) >= 0
       && Number.isFinite(value.pomodoros) && (value.pomodoros || 0) >= 0
       && (value.projectId === null || typeof value.projectId === 'string')
@@ -294,7 +297,7 @@ export class KernelWriteRuntime {
     if (!focus || typeof focus !== 'object' || Array.isArray(focus)) return false
     const value = focus as Partial<FocusSession>
     return typeof value.cardId === 'string' && Boolean(value.cardId)
-      && (value.targetType === undefined || value.targetType === 'card' || value.targetType === 'board' || value.targetType === 'project')
+      && (value.targetType === undefined || value.targetType === 'card' || value.targetType === 'board' || value.targetType === 'project' || value.targetType === 'global')
       && typeof value.running === 'boolean' && Number.isFinite(value.startedAt) && Number.isFinite(value.endsAt)
       && Number.isFinite(value.remainingMs) && Number.isFinite(value.durationMs)
   }
@@ -304,7 +307,7 @@ export class KernelWriteRuntime {
       if (!this.canSaveFocusState(focus)) throw kernelMutationError('validation_failed')
       const normalized = focus === null ? null : {
         ...focus,
-        targetType: focus.targetType === 'board' || focus.targetType === 'project' ? focus.targetType : 'card' as const
+        targetType: focus.targetType === 'board' || focus.targetType === 'project' || focus.targetType === 'global' ? focus.targetType : 'card' as const
       }
       const running = await this.ensureRunning()
       const result = await this.retryTransportOnce(() => running.client.saveFocusState(randomUUID(), normalized))

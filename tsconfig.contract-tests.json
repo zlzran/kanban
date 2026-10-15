@@ -16,10 +16,15 @@
     "src/application/cards/applyCardPatch.ts",
     "src/application/kernel/contracts.ts",
     "src/main/storage/schema.ts",
+    "src/renderer/src/domain/cardArrayChange.ts",
+    "src/renderer/src/domain/workspaceTaskIndex.ts",
     "src/shared/types/**/*.ts",
     "src/shared/utils/cardModel.ts",
     "src/shared/utils/cardRelations.ts",
+    "src/shared/utils/childPagination.ts",
     "src/shared/utils/datetime.ts",
+    "src/shared/utils/focusBanner.ts",
+    "src/shared/utils/noteTaskBinding.ts",
     "src/shared/utils/uid.ts"
   ]
 }

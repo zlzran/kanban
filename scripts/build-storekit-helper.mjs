@@ -36,7 +36,7 @@ for (const arch of ['arm64', 'x86_64']) {
   const addonObject = join(archRoot, 'addon.o')
   const output = join(archRoot, 'storekit-entitlement.node')
   execFileSync('xcrun', ['swiftc', '-target', target, '-O', '-parse-as-library', '-emit-object', join(sourceRoot, 'StoreKitEntitlement.swift'), '-o', swiftObject], { stdio: 'inherit', env: buildEnvironment })
-  execFileSync('xcrun', ['clang++', '-target', target, '-std=c++17', '-fPIC', '-DNAPI_VERSION=8', `-I${nodeInclude}`, '-c', join(sourceRoot, 'addon.cc'), '-o', addonObject], { stdio: 'inherit', env: buildEnvironment })
+  execFileSync('xcrun', ['clang++', '-target', target, '-std=c++20', '-fPIC', '-DNAPI_VERSION=8', `-I${nodeInclude}`, '-c', join(sourceRoot, 'addon.cc'), '-o', addonObject], { stdio: 'inherit', env: buildEnvironment })
   execFileSync('xcrun', ['swiftc', '-target', target, '-emit-library', swiftObject, addonObject, '-framework', 'Foundation', '-framework', 'StoreKit', '-Xlinker', '-undefined', '-Xlinker', 'dynamic_lookup', '-o', output], { stdio: 'inherit', env: buildEnvironment })
   outputs.push(output)
 }

@@ -67,7 +67,7 @@ export interface KernelClient {
   stageRemoteSyncBatch(batch: import('../sync/types').SyncPullResult): Promise<KernelResult<{ applied: boolean }>>
   applyStagedCoreSync(limit: number): Promise<KernelResult<{ applied: number; conflicts: number; changes: import('../sync/types').SyncEntityChange[]; remaining: boolean }>>
   recordSyncRuntimeStatus(message: string | null): Promise<KernelResult<{ applied: boolean }>>
-  loadHabitPage(start: string, end: string): Promise<KernelResult<import('../../shared/types').HabitPage>>
+  loadHabitPage(start: string, end: string, statisticsRange?: unknown, statisticsEnd?: unknown): Promise<KernelResult<import('../../shared/types').HabitPage>>
   createHabit(commandId: string, input: import('../../shared/types').HabitInput): Promise<KernelResult<{ habit: import('../../shared/types').Habit; event: KernelChangeEvent | null }>>
   updateHabit(commandId: string, habitId: string, expectedRecordVersion: number, input: import('../../shared/types').HabitInput): Promise<KernelResult<{ habit: import('../../shared/types').Habit; event: KernelChangeEvent | null }>>
   setHabitLifecycle(commandId: string, habitId: string, expectedRecordVersion: number, archived: boolean): Promise<KernelResult<{ habit: import('../../shared/types').Habit; event: KernelChangeEvent | null }>>

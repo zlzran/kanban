@@ -892,6 +892,7 @@ export function createCards(value: unknown): boolean {
           block: document.blocks[0], deletedAt: null, updatedAt: noteUpdatedAt
         })
       }
+      if (card.repeatInstance && card.generatedByRuleId) reconcileCardReminders(target, card.id)
       enqueueSyncChange(target, 'card', card.id, 'upsert', { ...card })
     }
     target.exec('COMMIT')
@@ -980,8 +981,9 @@ function replaceNoteBlockPrimaryText(block: NoteBlock, text: string): NoteBlock 
 
 function taskTodoText(title: string, content: string, previousText: string): string {
   const trimmedContent = content.trim()
-  const derivedTitle = Array.from(trimmedContent).slice(0, 6).join('')
-  if (!/[|｜]/.test(previousText) && title === derivedTitle) return trimmedContent
+  const characters = Array.from(trimmedContent)
+  const generatedTitles = new Set([characters.slice(0, 10).join(''), characters.slice(0, 6).join('')])
+  if (!/[|｜]/.test(previousText) && generatedTitles.has(title)) return trimmedContent
   return trimmedContent ? `${title} | ${trimmedContent}` : title
 }
 
@@ -1234,7 +1236,7 @@ export function deleteCards(value: unknown): boolean {
 export function recordFocusCredit(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid focus credit')
   const record = value as FocusRecord
-  const targetType = record.targetType === 'project' || record.targetType === 'board' ? record.targetType : 'card'
+  const targetType = record.targetType === 'project' || record.targetType === 'board' || record.targetType === 'global' ? record.targetType : 'card'
   if (typeof record.id !== 'string' || !record.id || typeof record.targetId !== 'string' || !record.targetId
     || typeof record.completedAt !== 'string' || !Number.isFinite(record.minutes) || record.minutes < 0
     || !Number.isFinite(record.pomodoros) || record.pomodoros < 0) throw new TypeError('Invalid focus credit')
@@ -1250,17 +1252,88 @@ export function recordFocusCredit(value: unknown): boolean {
       target.exec('COMMIT')
       return true
     }
-    const table = targetType === 'project' ? 'projects' : targetType === 'board' ? 'boards' : 'cards'
-    target.prepare(`UPDATE ${table}
-      SET focus_minutes = focus_minutes + ?, pomodoro_count = pomodoro_count + ?,
-        record_version = record_version + 1, updated_at = ? WHERE id = ?`)
-      .run(record.minutes, record.pomodoros, record.completedAt, record.targetId)
     enqueueSyncChange(target, 'focus_record', record.id, 'upsert', { ...record, targetType })
-    enqueueSyncChange(target, targetType, record.targetId, 'patch', {
-      focusMinutesDelta: record.minutes, pomodoroCountDelta: record.pomodoros, updatedAt: record.completedAt
-    })
+    if (targetType !== 'global') {
+      const table = targetType === 'project' ? 'projects' : targetType === 'board' ? 'boards' : 'cards'
+      target.prepare(`UPDATE ${table}
+        SET focus_minutes = focus_minutes + ?, pomodoro_count = pomodoro_count + ?,
+          record_version = record_version + 1, updated_at = ? WHERE id = ?`)
+        .run(record.minutes, record.pomodoros, record.completedAt, record.targetId)
+      enqueueSyncChange(target, targetType, record.targetId, 'patch', {
+        focusMinutesDelta: record.minutes, pomodoroCountDelta: record.pomodoros, updatedAt: record.completedAt
+      })
+    }
     target.exec('COMMIT')
     return true
+  } catch (error) {
+    try { target.exec('ROLLBACK') } catch { /* transaction already closed */ }
+    throw error
+  }
+}
+
+/** Move one just-completed global focus record onto a concrete target without double-counting it. */
+export function assignGlobalFocusRecord(recordIdValue: unknown, targetTypeValue: unknown, targetIdValue: unknown): FocusRecord {
+  if (typeof recordIdValue !== 'string' || !recordIdValue || typeof targetIdValue !== 'string' || !targetIdValue
+    || targetTypeValue !== 'project' && targetTypeValue !== 'board' && targetTypeValue !== 'card') {
+    throw new TypeError('Invalid global focus assignment')
+  }
+  const recordId = recordIdValue
+  const targetType = targetTypeValue
+  const targetId = targetIdValue
+  const target = currentDatabase()
+  const existing = target.prepare(`
+    SELECT id, target_type AS targetType, target_id AS targetId, project_id AS projectId,
+      completed_at AS completedAt, minutes, pomodoros
+    FROM focus_records WHERE id = ?
+  `).get(recordId) as FocusRecord | undefined
+  if (!existing) throw new Error('Focus record not found')
+  if (existing.targetType !== 'global') {
+    if (existing.targetType === targetType && existing.targetId === targetId) return existing
+    throw new Error('Focus record was already assigned')
+  }
+
+  let projectId: string | null = null
+  let targetExists = false
+  if (targetType === 'project') {
+    targetExists = Boolean(target.prepare('SELECT 1 FROM projects WHERE id = ? AND deleted_at IS NULL AND archived_at IS NULL').get(targetId))
+    projectId = targetId
+  } else if (targetType === 'board') {
+    const row = target.prepare(`SELECT b.project_id AS projectId FROM boards b JOIN projects p ON p.id = b.project_id
+      WHERE b.id = ? AND b.deleted_at IS NULL AND b.status NOT IN ('archived', 'deleted')
+        AND p.deleted_at IS NULL AND p.archived_at IS NULL`).get(targetId) as { projectId: string } | undefined
+    targetExists = Boolean(row)
+    projectId = row?.projectId || null
+  } else {
+    const row = target.prepare(`SELECT NULLIF(b.project_id, '') AS projectId FROM cards c JOIN boards b ON b.id = c.board_id
+      LEFT JOIN projects p ON p.id = b.project_id
+      WHERE c.id = ? AND c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.status <> 'deleted'
+        AND COALESCE(c.card_type, CASE WHEN c.is_directory = 1 THEN 'directory' WHEN c.repeat_enabled = 1 THEN 'recurrence_rule'
+          WHEN c.kind = 'note' THEN 'note' ELSE 'task' END) = 'task'
+        AND b.deleted_at IS NULL AND b.status NOT IN ('archived', 'deleted')
+        AND (b.project_id = '' OR (p.deleted_at IS NULL AND p.archived_at IS NULL))`).get(targetId) as { projectId: string | null } | undefined
+    targetExists = Boolean(row)
+    projectId = row?.projectId || null
+  }
+  if (!targetExists) throw new Error('Focus assignment target is unavailable')
+
+  const now = new Date().toISOString()
+  const assigned: FocusRecord = { ...existing, targetType, targetId, projectId }
+  target.exec('BEGIN IMMEDIATE')
+  try {
+    const updated = target.prepare(`UPDATE focus_records SET target_type = ?, target_id = ?, project_id = ?,
+      record_version = record_version + 1 WHERE id = ? AND target_type = 'global'`)
+      .run(targetType, targetId, projectId, recordId)
+    if (updated.changes !== 1) throw new Error('Focus record was already assigned')
+    const table = targetType === 'project' ? 'projects' : targetType === 'board' ? 'boards' : 'cards'
+    target.prepare(`UPDATE ${table} SET focus_minutes = focus_minutes + ?, pomodoro_count = pomodoro_count + ?,
+      record_version = record_version + 1, updated_at = ? WHERE id = ?`)
+      .run(existing.minutes, existing.pomodoros, now, targetId)
+    enqueueSyncChange(target, 'focus_record', recordId, 'upsert', { ...assigned })
+    enqueueSyncChange(target, targetType, targetId, 'patch', {
+      focusMinutesDelta: existing.minutes, pomodoroCountDelta: existing.pomodoros, updatedAt: now
+    })
+    target.exec('COMMIT')
+    return assigned
   } catch (error) {
     try { target.exec('ROLLBACK') } catch { /* transaction already closed */ }
     throw error
@@ -1437,7 +1510,7 @@ export function patchPageFilterSettings(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid page filter settings patch')
   const patch = value as Record<string, unknown>
   const allowed = new Set([
-    'collapsedCardIds', 'settingsLocation', 'scheduleTab', 'calendarView', 'calendarProjectIds', 'scheduleProjectIds', 'overdueProjectIds', 'statisticsProjectIds',
+    'collapsedCardIds', 'nowSkippedUntil', 'nowTodayDate', 'nowTodayCardIds', 'nowPrimaryCardId', 'nowPrimaryExpiresAt', 'habitView', 'settingsLocation', 'scheduleTab', 'calendarView', 'calendarProjectIds', 'scheduleProjectIds', 'overdueProjectIds', 'statisticsProjectIds',
     'calendarFilter', 'scheduleFilter', 'overdueFilter', 'calendarFlaggedOnly', 'scheduleFlaggedOnly', 'overdueFlaggedOnly',
     'importantProjectIds', 'tagProjectIds', 'tagFilter', 'childDisplaySettings', 'mergeRepeats', 'search'
   ])
@@ -1447,6 +1520,22 @@ export function patchPageFilterSettings(value: unknown): boolean {
     || patch.collapsedCardIds.some((id) => typeof id !== 'string' || !id || id.length > 128))) {
     throw new TypeError('Invalid collapsed card ids')
   }
+  if (patch.nowSkippedUntil !== undefined) {
+    if (!patch.nowSkippedUntil || typeof patch.nowSkippedUntil !== 'object' || Array.isArray(patch.nowSkippedUntil)) throw new TypeError('Invalid Now skip settings')
+    const entries = Object.entries(patch.nowSkippedUntil as Record<string, unknown>)
+    if (entries.length > 1000 || entries.some(([cardId, until]) => !cardId || cardId.length > 128
+      || typeof until !== 'string' || !Number.isFinite(new Date(until).getTime()))) throw new TypeError('Invalid Now skip settings')
+  }
+  if (patch.nowTodayDate !== undefined && patch.nowTodayDate !== null
+    && (typeof patch.nowTodayDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(patch.nowTodayDate))) throw new TypeError('Invalid Now date')
+  if (patch.nowTodayCardIds !== undefined && (!Array.isArray(patch.nowTodayCardIds)
+    || patch.nowTodayCardIds.length > 100
+    || patch.nowTodayCardIds.some((id) => typeof id !== 'string' || !id || id.length > 128))) throw new TypeError('Invalid Now card ids')
+  if (patch.nowPrimaryCardId !== undefined && patch.nowPrimaryCardId !== null
+    && (typeof patch.nowPrimaryCardId !== 'string' || !patch.nowPrimaryCardId || patch.nowPrimaryCardId.length > 128)) throw new TypeError('Invalid Now primary card')
+  if (patch.nowPrimaryExpiresAt !== undefined && patch.nowPrimaryExpiresAt !== null
+    && (typeof patch.nowPrimaryExpiresAt !== 'string' || !Number.isFinite(new Date(patch.nowPrimaryExpiresAt).getTime()))) throw new TypeError('Invalid Now primary expiry')
+  if (patch.habitView !== undefined && patch.habitView !== 'week' && patch.habitView !== 'month') throw new TypeError('Invalid habit view')
   if (patch.settingsLocation !== undefined) {
     if (!patch.settingsLocation || typeof patch.settingsLocation !== 'object' || Array.isArray(patch.settingsLocation)) {
       throw new TypeError('Invalid settings location')
@@ -1492,10 +1581,11 @@ export function saveFocusState(value: unknown): boolean {
 
 export function completeFocusSession(value: unknown): boolean {
   if (!value || typeof value !== 'object') throw new TypeError('Invalid completed focus')
-  const focus = value as Partial<StoredFocus> & { completedAt?: unknown }
+  const focus = value as Partial<StoredFocus> & { completedAt?: unknown; recordId?: unknown }
   if (typeof focus.cardId !== 'string' || !focus.cardId || !Number.isFinite(focus.endsAt)
-    || !Number.isFinite(focus.durationMs) || typeof focus.completedAt !== 'string') throw new TypeError('Invalid completed focus')
-  const targetType = focus.targetType === 'board' || focus.targetType === 'project' ? focus.targetType : 'card'
+    || !Number.isFinite(focus.durationMs) || typeof focus.completedAt !== 'string'
+    || typeof focus.recordId !== 'string' || !focus.recordId) throw new TypeError('Invalid completed focus')
+  const targetType = focus.targetType === 'board' || focus.targetType === 'project' || focus.targetType === 'global' ? focus.targetType : 'card'
   const target = currentDatabase()
   const focusRow = target.prepare("SELECT value_json FROM app_state WHERE key = 'focus'").get() as { value_json: string } | undefined
   let storedFocus: Partial<StoredFocus> | null = null
@@ -1509,7 +1599,7 @@ export function completeFocusSession(value: unknown): boolean {
       : (target.prepare('SELECT b.project_id FROM cards c JOIN boards b ON b.id = c.board_id WHERE c.id = ?').get(focus.cardId) as { project_id?: string } | undefined)?.project_id || null
   target.exec('BEGIN IMMEDIATE')
   try {
-    const focusRecordId = crypto.randomUUID()
+    const focusRecordId = focus.recordId
     target.prepare(`
       INSERT INTO focus_records (id, target_type, target_id, project_id, completed_at, minutes, pomodoros)
       VALUES (?, ?, ?, ?, ?, ?, 1)
@@ -1523,11 +1613,11 @@ export function completeFocusSession(value: unknown): boolean {
     } else if (targetType === 'board') {
       target.prepare('UPDATE boards SET focus_minutes = focus_minutes + ?, pomodoro_count = pomodoro_count + 1, record_version = record_version + 1, updated_at = ? WHERE id = ?')
         .run(minutes, focus.completedAt, focus.cardId)
-    } else {
+    } else if (targetType === 'card') {
       target.prepare('UPDATE cards SET focus_minutes = focus_minutes + ?, pomodoro_count = pomodoro_count + 1, record_version = record_version + 1, updated_at = ? WHERE id = ?')
         .run(minutes, focus.completedAt, focus.cardId)
     }
-    enqueueSyncChange(target, targetType, focus.cardId, 'patch', { focusMinutesDelta: minutes, pomodoroCountDelta: 1, updatedAt: focus.completedAt })
+    if (targetType !== 'global') enqueueSyncChange(target, targetType, focus.cardId, 'patch', { focusMinutesDelta: minutes, pomodoroCountDelta: 1, updatedAt: focus.completedAt })
     target.prepare(`
       INSERT INTO app_state (key, value_json, updated_at) VALUES ('focus', 'null', ?)
       ON CONFLICT(key) DO UPDATE SET value_json='null', updated_at=excluded.updated_at,

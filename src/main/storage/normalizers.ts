@@ -17,6 +17,19 @@ import {
 import { DEFAULT_PAGE_FILTER_SETTINGS, DEFAULT_SCHEDULE_SETTINGS, isPersistedAppView } from '../../shared/constants'
 import { DEFAULT_CUSTOM_BOARD_LAYOUT } from '../../shared/types'
 
+const SIDEBAR_ITEMS = ['boards', 'inbox', 'now', 'overdue', 'habits', 'tags', 'statistics'] as const
+function normalizeSidebarOrder(value: unknown): Array<typeof SIDEBAR_ITEMS[number]> {
+  const valid = new Set<string>(SIDEBAR_ITEMS)
+  const selected = Array.isArray(value)
+    ? value.filter((id): id is typeof SIDEBAR_ITEMS[number] => typeof id === 'string' && valid.has(id)) : []
+  return [...new Set([...selected, ...SIDEBAR_ITEMS])]
+}
+function normalizeSidebarPinned(value: unknown): Array<typeof SIDEBAR_ITEMS[number]> {
+  if (!Array.isArray(value)) return [...DEFAULT_PAGE_FILTER_SETTINGS.sidebarPinned]
+  const valid = new Set<string>(SIDEBAR_ITEMS)
+  return [...new Set(value.filter((id): id is typeof SIDEBAR_ITEMS[number] => typeof id === 'string' && valid.has(id)))]
+}
+
 function normalizeCardHierarchy(cards: StoredCard[]): StoredCard[] {
   const cardsById = new Map(cards.map((card) => [card.id, card]))
   return cards.map((card) => {
@@ -176,7 +189,7 @@ export function normalizeState(value: StoredState): StoredState {
   })
   const focusRecords: StoredState['focusRecords'] = Array.isArray(value.focusRecords) ? value.focusRecords.flatMap((record) => {
     if (!record || typeof record !== 'object' || typeof record.id !== 'string' || !record.id
-      || (record.targetType !== 'card' && record.targetType !== 'board' && record.targetType !== 'project')
+      || (record.targetType !== 'card' && record.targetType !== 'board' && record.targetType !== 'project' && record.targetType !== 'global')
       || typeof record.targetId !== 'string' || !record.targetId || typeof record.completedAt !== 'string') return []
     return [{
       id: record.id,
@@ -238,12 +251,28 @@ export function normalizeState(value: StoredState): StoredState {
       deleted: false
     },
     pageFilterSettings: {
+      sidebarOrder: normalizeSidebarOrder(pageFilterSettings?.sidebarOrder),
+      sidebarPinned: normalizeSidebarPinned(pageFilterSettings?.sidebarPinned),
       projectFocusEnabled: pageFilterSettings?.projectFocusEnabled === true,
       projectFocusIds: normalizeIds(pageFilterSettings?.projectFocusIds),
       focusedProjectFilters: pageFilterSettings?.focusedProjectFilters && typeof pageFilterSettings.focusedProjectFilters === 'object'
         ? Object.fromEntries(Object.entries(pageFilterSettings.focusedProjectFilters).map(([key, ids]) => [key, normalizeIds(ids)])) : {},
       pageFocusTargets,
       collapsedCardIds: normalizeIds(pageFilterSettings?.collapsedCardIds).slice(0, 10000),
+      nowSkippedUntil: pageFilterSettings?.nowSkippedUntil && typeof pageFilterSettings.nowSkippedUntil === 'object'
+        ? Object.fromEntries(Object.entries(pageFilterSettings.nowSkippedUntil).flatMap(([cardId, until]) =>
+          cardId && typeof until === 'string' && Number.isFinite(new Date(until).getTime()) ? [[cardId, until]] : []).slice(0, 1000))
+        : {},
+      nowTodayDate: typeof pageFilterSettings?.nowTodayDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(pageFilterSettings.nowTodayDate)
+        ? pageFilterSettings.nowTodayDate : null,
+      nowTodayCardIds: normalizeIds(pageFilterSettings?.nowTodayCardIds).slice(0, 100),
+      nowPrimaryCardId: typeof pageFilterSettings?.nowPrimaryCardId === 'string' && pageFilterSettings.nowPrimaryCardId ? pageFilterSettings.nowPrimaryCardId : null,
+      nowPrimaryExpiresAt: typeof pageFilterSettings?.nowPrimaryExpiresAt === 'string' && Number.isFinite(new Date(pageFilterSettings.nowPrimaryExpiresAt).getTime())
+        ? pageFilterSettings.nowPrimaryExpiresAt
+        : null,
+      habitView: pageFilterSettings?.habitView === 'month' ? 'month' : 'week',
+      habitStatisticsRange: ['7d', '30d', '90d', '1y'].includes(String(pageFilterSettings?.habitStatisticsRange))
+        ? pageFilterSettings?.habitStatisticsRange as import('../../shared/types').HabitStatisticsRange : 'all',
       settingsLocation,
       scheduleTab,
       calendarView,

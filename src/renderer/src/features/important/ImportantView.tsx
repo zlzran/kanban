@@ -11,6 +11,7 @@ import { dateTimeInputValue } from '../../../../shared/utils'
 import { usePagedCardExecutionFacts } from '../../hooks/usePagedCardExecutionFacts'
 
 export interface ImportantViewProps {
+  hideHeader?: boolean
   state: BoardState
   now: number
   activeProjects: Project[]
@@ -46,7 +47,7 @@ export interface ImportantViewProps {
 
 export function ImportantView(props: ImportantViewProps): React.JSX.Element {
   const {
-    now,
+    hideHeader = false, now,
     activeProjects, activeTags, state, collapsed, dragCardId, dragCardTargetId,
     dragCardTargetBoardId, inlineEditingCardId, inlineEditingCardField,
     childDisplaySelections, importantProjectIds, importantFilter,
@@ -153,9 +154,9 @@ export function ImportantView(props: ImportantViewProps): React.JSX.Element {
     filter: { ...importantFilter, deleted: false }, cards: displayedFlaggedCards
   }), [displayedFlaggedCards, importantFilter, state.displaySettings.language])
   return <>
-    <header className="topbar page-top-region">
+    {!hideHeader && <header className="topbar page-top-region">
       <div className="topbar-title"><h1>{localize("重要", "Important")}</h1><span>{totalCount}</span></div>
-    </header>
+    </header>}
     <section className="page-filter-region">
       <section className="overdue-display-bar compact">
         <div className="page-display-leading" />

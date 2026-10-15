@@ -21,17 +21,23 @@ interface StoredS3SyncConfig {
   encryptedCredentials: string
 }
 
+interface StoredICloudSyncConfig {
+  provider: 'icloud'
+  deviceId: string
+}
+
 export interface S3SyncConfig extends Omit<StoredS3SyncConfig, 'encryptedCredentials'> {
   accessKeyId: string
   secretAccessKey: string
   sessionToken?: string
 }
 
-export type SyncProviderConfig = S3SyncConfig
-type StoredConfig = LegacyLocalFolderSyncConfig | StoredS3SyncConfig
+export type SyncProviderConfig = S3SyncConfig | StoredICloudSyncConfig
+type StoredConfig = LegacyLocalFolderSyncConfig | StoredS3SyncConfig | StoredICloudSyncConfig
 type StoredConfigs = Record<string, StoredConfig>
 let configPath = ''
-const GLOBAL_PROVIDER_KEY = '__global_s3__'
+const GLOBAL_PROVIDER_KEY = '__global_sync__'
+const LEGACY_GLOBAL_PROVIDER_KEY = '__global_s3__'
 
 export function initializeSyncProviderStore(userDataPath: string): void {
   configPath = join(userDataPath, 'sync-providers.json')
@@ -58,6 +64,10 @@ export async function loadSyncProvider(workspaceId: string): Promise<SyncProvide
   const stored = (await readConfigs())[workspaceId]
   if (!stored) return null
   if (stored.provider === 'local_folder') return null
+  // iCloud is intentionally dormant in the current product. Preserve its
+  // stored record so it can be restored by a future migration, but never
+  // install it as an active transport.
+  if (stored.provider === 'icloud') return null
   try {
     if (!safeStorage.isEncryptionAvailable()) return null
     const credentials = JSON.parse(safeStorage.decryptString(Buffer.from(stored.encryptedCredentials, 'base64'))) as unknown
@@ -74,20 +84,25 @@ export async function loadSyncProvider(workspaceId: string): Promise<SyncProvide
  * compatibility migration remains readable. */
 export async function loadGlobalSyncProvider(): Promise<SyncProviderConfig | null> {
   const configs = await readConfigs()
-  const workspaceId = configs[GLOBAL_PROVIDER_KEY]?.provider === 's3' ? GLOBAL_PROVIDER_KEY
-    : Object.keys(configs).find((id) => id !== GLOBAL_PROVIDER_KEY && configs[id]?.provider === 's3')
+  const workspaceId = configs[GLOBAL_PROVIDER_KEY]?.provider === 's3'
+    ? GLOBAL_PROVIDER_KEY
+    : configs[LEGACY_GLOBAL_PROVIDER_KEY]?.provider === 's3' ? LEGACY_GLOBAL_PROVIDER_KEY
+    : Object.keys(configs).find((id) => id !== GLOBAL_PROVIDER_KEY && id !== LEGACY_GLOBAL_PROVIDER_KEY
+      && configs[id]?.provider === 's3')
   return workspaceId ? loadSyncProvider(workspaceId) : null
 }
 
 export async function listSyncEnabledWorkspaceIds(): Promise<string[]> {
   const configs = await readConfigs()
-  return Object.entries(configs).flatMap(([id, config]) => id !== GLOBAL_PROVIDER_KEY && config.provider === 's3' ? [id] : [])
+  return Object.entries(configs).flatMap(([id, config]) => id !== GLOBAL_PROVIDER_KEY && id !== LEGACY_GLOBAL_PROVIDER_KEY
+    && config.provider === 's3' ? [id] : [])
 }
 
 export async function saveS3Provider(workspaceId: string, settings: S3SyncSettings): Promise<S3SyncConfig> {
   if (!safeStorage.isEncryptionAvailable()) throw new Error('Secure credential storage is unavailable')
   const current = await readConfigs()
-  const deviceId = current[workspaceId]?.deviceId || current[GLOBAL_PROVIDER_KEY]?.deviceId || createDeviceId()
+  const deviceId = current[workspaceId]?.deviceId || current[GLOBAL_PROVIDER_KEY]?.deviceId
+    || current[LEGACY_GLOBAL_PROVIDER_KEY]?.deviceId || createDeviceId()
   const credentials = { accessKeyId: settings.accessKeyId, secretAccessKey: settings.secretAccessKey,
     ...(settings.sessionToken ? { sessionToken: settings.sessionToken } : {}) }
   const stored: StoredS3SyncConfig = { provider: 's3', endpoint: settings.endpoint, region: settings.region,
@@ -96,17 +111,34 @@ export async function saveS3Provider(workspaceId: string, settings: S3SyncSettin
   // Updating the device-wide connection updates every enabled workspace while
   // preserving each legacy replica id until the config file moves to v2.
   for (const [id, value] of Object.entries(current)) {
-    if (id === GLOBAL_PROVIDER_KEY) continue
-    if (value.provider !== 's3') continue
+    if (id === GLOBAL_PROVIDER_KEY || id === LEGACY_GLOBAL_PROVIDER_KEY) continue
+    if (value.provider !== 's3' && value.provider !== 'icloud') continue
     current[id] = { ...stored, deviceId: value.deviceId }
   }
   current[GLOBAL_PROVIDER_KEY] = stored
+  delete current[LEGACY_GLOBAL_PROVIDER_KEY]
   // Connecting object storage configures the device only. Do not implicitly
   // opt the current local workspace into upload; an existing enabled entry is
   // preserved by the loop above, while a new local workspace stays local.
   await writeConfigs(current)
   return { provider: 's3', endpoint: stored.endpoint, region: stored.region, bucket: stored.bucket,
     prefix: stored.prefix, pathStyle: stored.pathStyle, deviceId, ...credentials }
+}
+
+export async function saveICloudProvider(): Promise<StoredICloudSyncConfig> {
+  const current = await readConfigs()
+  const deviceId = current[GLOBAL_PROVIDER_KEY]?.deviceId || current[LEGACY_GLOBAL_PROVIDER_KEY]?.deviceId
+    || Object.values(current).find((value) => value.provider !== 'local_folder')?.deviceId || createDeviceId()
+  const stored: StoredICloudSyncConfig = { provider: 'icloud', deviceId }
+  for (const [id, value] of Object.entries(current)) {
+    if (id === GLOBAL_PROVIDER_KEY || id === LEGACY_GLOBAL_PROVIDER_KEY) continue
+    if (value.provider !== 's3' && value.provider !== 'icloud') continue
+    current[id] = { ...stored, deviceId: value.deviceId }
+  }
+  current[GLOBAL_PROVIDER_KEY] = stored
+  delete current[LEGACY_GLOBAL_PROVIDER_KEY]
+  await writeConfigs(current)
+  return stored
 }
 
 export async function setWorkspaceSyncEnabled(workspaceId: string, enabled: boolean): Promise<void> {
@@ -121,8 +153,10 @@ export async function setWorkspaceSyncEnabled(workspaceId: string, enabled: bool
   }
   if (current[workspaceId]?.provider === 's3') return
   const source = current[GLOBAL_PROVIDER_KEY]?.provider === 's3' ? current[GLOBAL_PROVIDER_KEY]
-    : Object.entries(current).find(([id, value]) => id !== GLOBAL_PROVIDER_KEY && value.provider === 's3')?.[1] as StoredS3SyncConfig | undefined
-  if (!source) throw new Error('S3 sync is not configured')
+    : current[LEGACY_GLOBAL_PROVIDER_KEY]?.provider === 's3' ? current[LEGACY_GLOBAL_PROVIDER_KEY]
+    : Object.entries(current).find(([id, value]) => id !== GLOBAL_PROVIDER_KEY && id !== LEGACY_GLOBAL_PROVIDER_KEY
+      && value.provider === 's3')?.[1]
+  if (!source || source.provider !== 's3') throw new Error('Sync provider is not configured')
   current[workspaceId] = { ...source, deviceId: createDeviceId() }
   await writeConfigs(current)
 }
@@ -135,7 +169,9 @@ export async function removeSyncProvider(workspaceId: string): Promise<void> {
 
 export async function removeGlobalSyncProvider(): Promise<void> {
   const current = await readConfigs()
-  for (const [id, config] of Object.entries(current)) if (config.provider === 's3') delete current[id]
+  for (const [id, config] of Object.entries(current)) {
+    if (config.provider === 's3' || config.provider === 'icloud') delete current[id]
+  }
   await writeConfigs(current)
 }
 
@@ -153,6 +189,7 @@ function isStoredConfig(value: unknown): value is StoredConfig {
   const row = value as Record<string, unknown>
   if (row.provider === 'local_folder') return typeof row.path === 'string' && typeof row.deviceId === 'string'
     && (row.securityScopedBookmark === undefined || typeof row.securityScopedBookmark === 'string')
+  if (row.provider === 'icloud') return typeof row.deviceId === 'string'
   return row.provider === 's3' && typeof row.endpoint === 'string' && typeof row.region === 'string'
     && typeof row.bucket === 'string' && typeof row.prefix === 'string' && typeof row.pathStyle === 'boolean'
     && typeof row.deviceId === 'string' && typeof row.encryptedCredentials === 'string'

@@ -135,8 +135,9 @@ export interface KernelFocusStateResult {
 }
 
 export interface KernelFocusCompletion {
+  recordId: string
   cardId: string
-  targetType: 'card' | 'board' | 'project'
+  targetType: 'card' | 'board' | 'project' | 'global'
   endsAt: number
   durationMs: number
   completedAt: string

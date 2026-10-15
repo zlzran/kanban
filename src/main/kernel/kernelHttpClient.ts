@@ -146,8 +146,8 @@ export class KernelHttpClient implements KernelClient {
     return this.request('/v1/sync/runtime-status', { method: 'POST', body: JSON.stringify({ message }) })
   }
 
-  loadHabitPage(start: string, end: string): Promise<KernelResult<import('../../shared/types').HabitPage>> {
-    return this.request(`/v1/habits?${new URLSearchParams({ start, end })}`)
+  loadHabitPage(start: string, end: string, statisticsRange: unknown = 'all', statisticsEnd: unknown = end): Promise<KernelResult<import('../../shared/types').HabitPage>> {
+    return this.request(`/v1/habits?${new URLSearchParams({ start, end, statisticsRange: String(statisticsRange), statisticsEnd: String(statisticsEnd) })}`)
   }
 
   createHabit(commandId: string, input: import('../../shared/types').HabitInput): Promise<KernelResult<{ habit: import('../../shared/types').Habit; event: KernelChangeEvent | null }>> {

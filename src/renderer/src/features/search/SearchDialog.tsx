@@ -215,11 +215,11 @@ function SearchDialogComponent({ state, filterSettings, projectScopeIds, initial
     setContentPopover({ id: result.id, content: result.content, left, top, width })
   }
 
-  const lifecycleLabels: Record<SearchLifecycle, string> = { active: localize('正常', 'Active'), archived: localize('已归档', 'Archived'), deleted: localize('已删除', 'Deleted') }
+  const lifecycleLabels: Record<SearchLifecycle, string> = { active: localize('正常', 'Active'), archived: localize('已归档', 'Archived'), deleted: localize('已取消', 'Canceled') }
   const typeLabels: Record<SearchResultType, string> = { project: localize('项目', 'Project'), board: localize('看板', 'Board'), card: localize('卡片', 'Card') }
   const cardStatusLabels: Record<keyof BoardFilter, string> = {
     waiting: localize('等待中', 'Waiting'), in_progress: localize('进行中', 'In progress'), done: localize('已完成', 'Completed'),
-    staged: localize('将来某时', 'Someday'), abandoned: localize('已暂停', 'Paused'), deleted: localize('已删除', 'Deleted')
+    staged: localize('将来某时', 'Someday'), abandoned: localize('已暂停', 'Paused'), deleted: localize('已取消', 'Canceled')
   }
   const formatUpdatedAt = (value: string | null): string => value
     ? new Date(value).toLocaleString(document.documentElement.lang === 'en' ? 'en-US' : 'zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })

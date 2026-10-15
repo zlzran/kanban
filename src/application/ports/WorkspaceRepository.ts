@@ -1,4 +1,4 @@
-import type { ActiveWorkspaceCounts, BoardCard, BoardCardPage, BoardCardPageCursor, BoardCardPageQuery, BoardMetadata, BoardMutationPatch, BoardShell, BoardState, BoardStatistics, CalendarCardQuery, CardExecutionContext, CardHierarchyStatistics, CardHierarchySummary, CardLoadContext, CardMutationPatch, CardMutationResult, CardReference, CardTag, DataManagementPage, EntityBacklink, FocusRecord, FocusStatisticsSummary, GlobalCardPage, GlobalCardPageCursor, ImportantCardQuery, NoteReferenceTarget, NoteVersion, NoteVersionPage, OverdueCardQuery, PermanentDeletionImpact, Project, ProjectMutationPatch, ProjectStatusCardQuery, ReferenceTargetLocation, SaveNoteBlockDocumentInput, ScheduleCardQuery, SearchFilterSettings, SearchPage, SearchPageCursor, StoredNoteDocument, SyncConflictPage, SyncStatusSummary, TagCardQuery, TagMutationPatch, TaskStatisticsSummary, VisitHistoryDestination } from '../../shared/types'
+import type { ActiveWorkspaceCounts, BoardCard, BoardCardPage, BoardCardPageCursor, BoardCardPageQuery, BoardMetadata, BoardMutationPatch, BoardShell, BoardState, BoardStatistics, CalendarCardQuery, CardExecutionContext, CardHierarchyStatistics, CardHierarchySummary, CardLoadContext, CardMutationPatch, CardMutationResult, CardReference, CardTag, DataManagementPage, EntityBacklink, FocusRecord, FocusStatisticsSummary, GlobalCardPage, GlobalCardPageCursor, ImportantCardQuery, NoteReferenceTarget, NoteVersion, NoteVersionPage, NowCardPage, NowCardQuery, OverdueCardQuery, PermanentDeletionImpact, Project, ProjectMutationPatch, ProjectStatusCardQuery, ReferenceTargetLocation, SaveNoteBlockDocumentInput, ScheduleCardQuery, SearchFilterSettings, SearchPage, SearchPageCursor, StoredNoteDocument, SyncConflictPage, SyncStatusSummary, TagCardQuery, TagMutationPatch, TaskStatisticsSummary, VisitHistoryDestination } from '../../shared/types'
 
 export type WorkspaceAppSettingKey = 'board_display_settings' | 'theme_settings' | 'shortcuts' | 'focus_settings' | 'schedule_settings' | 'note_task_destination' | 'assignment_destinations'
 
@@ -36,11 +36,12 @@ export interface WorkspaceRepository {
   loadDataManagementPage(lifecycle: 'archived' | 'deleted', limit: number, locate?: { type: 'project' | 'board' | 'card' | 'tag'; id: string } | null): Promise<DataManagementPage>
   loadPermanentDeletionImpact(type: 'project' | 'board' | 'card' | 'habit' | 'tag', id: string): Promise<PermanentDeletionImpact>
   loadFocusStatistics(projectIds: string[], todayStart: string, weekStart: string, monthStart: string, yearStart: string): Promise<FocusStatisticsSummary>
+  loadGlobalFocusStatistics(): Promise<import('../../shared/types').GlobalFocusStatistics>
   loadTaskStatistics(projectIds: string[], now: string, todayStart: string, weekStart: string, monthStart: string, yearStart: string): Promise<TaskStatisticsSummary>
   loadHabitStatistics(projectIds: string[], todayStart: string, weekStart: string, monthStart: string, yearStart: string): Promise<import('../../shared/types').HabitStatisticsSummary>
   loadCardReminderSettings(cardId: string): Promise<import('../../shared/types').CardReminderSpec[]>
   saveCardReminderSettings(cardId: string, specs: import('../../shared/types').CardReminderSpec[]): Promise<import('../../shared/types').CardReminderSpec[]>
-  loadHabitPage(start: string, end: string, projectIds?: string[]): Promise<import('../../shared/types').HabitPage>
+  loadHabitPage(start: string, end: string, projectIds?: string[], statisticsRange?: import('../../shared/types').HabitStatisticsRange, statisticsEnd?: string): Promise<import('../../shared/types').HabitPage>
   createHabit(input: import('../../shared/types').HabitInput): Promise<import('../../shared/types').Habit>
   updateHabit(id: string, input: import('../../shared/types').HabitInput): Promise<import('../../shared/types').Habit>
   archiveHabit(id: string): Promise<boolean>
@@ -48,6 +49,7 @@ export interface WorkspaceRepository {
   setHabitCheckin(habitId: string, date: string, value: number, note?: string): Promise<import('../../shared/types').HabitCheckin>
   loadOverdueCards(query: OverdueCardQuery, cursor?: GlobalCardPageCursor | null, limit?: number): Promise<GlobalCardPage>
   loadImportantCards(query: ImportantCardQuery, cursor?: GlobalCardPageCursor | null, limit?: number): Promise<GlobalCardPage>
+  loadNowCards(query: NowCardQuery, limit?: number): Promise<NowCardPage>
   loadScheduleCards(query: ScheduleCardQuery, cursor?: GlobalCardPageCursor | null, limit?: number): Promise<GlobalCardPage>
   loadTagCards(query: TagCardQuery, cursor?: GlobalCardPageCursor | null, limit?: number): Promise<GlobalCardPage>
   loadTagCardCount(query: TagCardQuery): Promise<number>
@@ -94,6 +96,8 @@ export interface WorkspaceRepository {
   patchCard(cardId: string, patch: CardMutationPatch, expectedVersion?: number): Promise<CardMutationResult>
   deleteCards(cardIds: string[]): Promise<boolean>
   recordFocusCredit(record: FocusRecord): Promise<boolean>
+  searchFocusAllocationTargets(query: string, projectIds: string[], limit?: number, boardId?: string | null, offset?: number): Promise<import('../../shared/types').FocusAllocationTarget[]>
+  assignGlobalFocusRecord(recordId: string, targetType: 'project' | 'board' | 'card', targetId: string): Promise<FocusRecord>
   saveCardPositions(positions: Array<{ id: string; boardId: string; parentId: string | null; sort: number }>): Promise<boolean>
   saveNavigation(lastProjectId: string | null, lastView: BoardState['lastView']): Promise<boolean>
   patchViewSettings(settings: Partial<BoardState['tagViewSettings']>): Promise<boolean>

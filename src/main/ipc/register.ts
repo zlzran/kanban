@@ -11,6 +11,8 @@ import * as storage from '../storage'
 import { getPurchaseStatus, purchasePro, restorePurchases } from '../system/purchaseManager'
 import { finishMainWindowClose } from '../windows/mainWindow'
 import type { KernelWriteRuntime } from '../kernel/kernelWriteRuntime'
+import * as projectPrivacy from '../privacy/projectPrivacy'
+import { loadReminderSystemStatus, requestReminderPermission } from '../system/macReminderNotifications'
 
 export interface IpcCapabilities {
   setDockMenu: (state: DockFocusState) => void
@@ -24,6 +26,7 @@ export interface IpcCapabilities {
   suspendSyncTransport: () => void
   loadSyncConnection: () => Promise<import('../../shared/types').SyncConnectionInfo>
   configureS3Sync: (settings: unknown) => Promise<import('../../shared/types').SyncConnectionInfo>
+  configureICloudSync: () => Promise<import('../../shared/types').SyncConnectionInfo>
   listRemoteSyncWorkspaces: () => Promise<import('../../shared/types').RemoteSyncWorkspace[]>
   importRemoteSyncWorkspace: (workspaceId: unknown) => Promise<string>
   deleteRemoteSyncWorkspace: (workspaceId: unknown) => Promise<boolean>
@@ -59,6 +62,18 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     platform: process.platform,
     arch: process.arch
   }))
+  ipcMain.handle('privacy:get-state', () => projectPrivacy.getProjectPrivacyState())
+  ipcMain.handle('privacy:setup', async (_event, password: unknown) => { const result = await projectPrivacy.setupProjectPrivacy(password); capabilities.refreshReminders(); return result })
+  ipcMain.handle('privacy:unlock', async (_event, password: unknown) => { const result = await projectPrivacy.unlockProjectPrivacy(password); capabilities.refreshReminders(); return result })
+  ipcMain.handle('privacy:lock', () => { const result = projectPrivacy.lockProjectPrivacy(); capabilities.refreshReminders(); return result })
+  ipcMain.handle('privacy:recover', async (_event, code: unknown, password: unknown) => { const result = await projectPrivacy.recoverProjectPrivacy(code, password); capabilities.refreshReminders(); return result })
+  ipcMain.handle('privacy:rotate-recovery', (_event, password: unknown) => projectPrivacy.rotateProjectPrivacyRecoveryCode(password))
+  ipcMain.handle('privacy:change-password', (_event, currentPassword: unknown, newPassword: unknown) => projectPrivacy.changeProjectPrivacyPassword(currentPassword, newPassword))
+  ipcMain.handle('privacy:set-project', (_event, projectId: unknown, isPrivate: unknown) => {
+    const result = projectPrivacy.setProjectPrivate(projectId, isPrivate)
+    capabilities.refreshReminders()
+    return result
+  })
 
   ipcMain.handle('app:set-dock-icon', (_event, dataUrl: unknown) => {
     if (process.platform !== 'darwin' || !app.dock) return false
@@ -141,8 +156,9 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     storage.loadNoteTaskGroupCards(noteId, boardId, cursor, limit, query))
 
   ipcMain.handle('workspace:search', async (_event, query: unknown, filters: unknown, cursor: unknown, limit: unknown) => {
-    if (capabilities.kernelWriter) try { return await capabilities.kernelWriter.searchWorkspace(String(query ?? ''), filters as import('../../shared/types').SearchFilterSettings, cursor as import('../../shared/types').SearchPageCursor | null, Number(limit)) } catch (error) { console.error('[kernel] search fallback', error) }
-    return storage.searchWorkspace(query, filters, cursor, limit)
+    const scopedFilters = projectPrivacy.scopeProjectQuery(filters)
+    if (capabilities.kernelWriter) try { return await capabilities.kernelWriter.searchWorkspace(String(query ?? ''), scopedFilters as import('../../shared/types').SearchFilterSettings, cursor as import('../../shared/types').SearchPageCursor | null, Number(limit)) } catch (error) { console.error('[kernel] search fallback', error) }
+    return storage.searchWorkspace(query, scopedFilters, cursor, limit)
   })
   ipcMain.handle('cards:load-context', async (_event, cardId: unknown) => {if(capabilities.kernelWriter&&typeof cardId==='string')try{return await capabilities.kernelWriter.loadCardContext(cardId)}catch(error){console.error('[kernel] card context fallback',error)}return storage.loadCardContext(cardId)})
   ipcMain.handle('cards:load-execution-context', async (_event, cardId: unknown) => {if(capabilities.kernelWriter&&typeof cardId==='string')try{return await capabilities.kernelWriter.loadCardExecutionContext(cardId)}catch(error){console.error('[kernel] execution context fallback',error)}return storage.loadCardExecutionContext(cardId)})
@@ -156,6 +172,7 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
   ipcMain.handle('sync:load-status', async () => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadSyncStatus()}catch(error){console.error('[kernel] sync status fallback',error)}return storage.loadSyncStatus()})
   ipcMain.handle('sync:get-connection', () => capabilities.loadSyncConnection())
   ipcMain.handle('sync:configure-s3', (_event, settings: unknown) => capabilities.configureS3Sync(settings))
+  ipcMain.handle('sync:configure-icloud', () => capabilities.configureICloudSync())
   ipcMain.handle('sync:list-remote-workspaces', () => capabilities.listRemoteSyncWorkspaces())
   ipcMain.handle('sync:import-remote-workspace', (_event, workspaceId: unknown) => capabilities.importRemoteSyncWorkspace(workspaceId))
   ipcMain.handle('sync:delete-remote-workspace', (_event, workspaceId: unknown) => capabilities.deleteRemoteSyncWorkspace(workspaceId))
@@ -177,6 +194,7 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
   })
   ipcMain.handle('data-management:deletion-impact', async (_event, type: unknown, id: unknown) => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadDeletionImpact(type as 'project'|'board'|'card'|'habit'|'tag',String(id??''))}catch(error){console.error('[kernel] deletion impact fallback',error)}return storage.loadPermanentDeletionImpact(type,id)})
   ipcMain.handle('statistics:load-focus', async (_event, projectIds: unknown, todayStart: unknown, weekStart: unknown, monthStart: unknown, yearStart: unknown) => {
+    projectIds = projectPrivacy.scopeProjectIds(projectIds)
     if (capabilities.kernelWriter && Array.isArray(projectIds) && projectIds.every((id) => typeof id === 'string')
       && [todayStart, weekStart, monthStart, yearStart].every((value) => typeof value === 'string')) {
       try {
@@ -189,7 +207,9 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     }
     return storage.loadFocusStatistics(projectIds, todayStart, weekStart, monthStart, yearStart)
   })
+  ipcMain.handle('statistics:load-global-focus', () => storage.loadGlobalFocusStatistics())
   ipcMain.handle('statistics:load-tasks', async (_event, projectIds: unknown, now: unknown, todayStart: unknown, weekStart: unknown, monthStart: unknown, yearStart: unknown) => {
+    projectIds = projectPrivacy.scopeProjectIds(projectIds)
     if (capabilities.kernelWriter && Array.isArray(projectIds) && projectIds.every((id) => typeof id === 'string')
       && [now, todayStart, weekStart, monthStart, yearStart].every((value) => typeof value === 'string')) {
       try {
@@ -203,19 +223,34 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     return storage.loadTaskStatistics(projectIds, now, todayStart, weekStart, monthStart, yearStart)
   })
   ipcMain.handle('statistics:load-habits', (_event, projectIds: unknown, todayStart: unknown, weekStart: unknown, monthStart: unknown, yearStart: unknown) =>
-    storage.loadHabitStatistics(projectIds, todayStart, weekStart, monthStart, yearStart))
+    storage.loadHabitStatistics(projectPrivacy.scopeProjectIds(projectIds), todayStart, weekStart, monthStart, yearStart))
   ipcMain.handle('reminders:load-card', (_event, cardId: unknown) => storage.loadCardReminderSettings(cardId))
+  ipcMain.handle('reminders:load-activity', (_event, limit: unknown) => storage.loadReminderActivity(limit))
+  ipcMain.handle('reminders:mark-activity-read', () => storage.markReminderActivityRead())
+  ipcMain.handle('reminders:clear-activity', () => storage.clearReminderActivity())
+  ipcMain.handle('reminders:system-status', () => loadReminderSystemStatus())
+  ipcMain.handle('reminders:request-permission', async () => {
+    const result = await requestReminderPermission()
+    capabilities.refreshReminders()
+    return result
+  })
+  ipcMain.handle('reminders:open-system-settings', async () => {
+    if (process.platform !== 'darwin') return false
+    await shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension')
+    return true
+  })
   ipcMain.handle('reminders:save-card', (_event, cardId: unknown, specs: unknown) => {
     const result = storage.saveCardReminderSettings(cardId, specs)
     capabilities.refreshReminders()
     return result
   })
-  ipcMain.handle('habits:load-page', async (_event, start: unknown, end: unknown, projectIds: unknown) => {
-    const scopedIds = Array.isArray(projectIds) && projectIds.every((id) => typeof id === 'string') ? projectIds : []
+  ipcMain.handle('habits:load-page', async (_event, start: unknown, end: unknown, projectIds: unknown, statisticsRange: unknown, statisticsEnd: unknown) => {
+    const includeUnassigned = Array.isArray(projectIds) && projectIds.length === 0
+    const scopedIds = projectPrivacy.scopeProjectIds(projectIds)
     if (!scopedIds.length && capabilities.kernelWriter && typeof start === 'string' && typeof end === 'string') {
-      try { return await capabilities.kernelWriter.loadHabitPage(start, end) } catch (error) { console.error('[kernel] habit page fallback', error) }
+      try { return await capabilities.kernelWriter.loadHabitPage(start, end, statisticsRange, statisticsEnd) } catch (error) { console.error('[kernel] habit page fallback', error) }
     }
-    return storage.loadHabitPage(start, end, scopedIds)
+    return storage.loadHabitPage(start, end, scopedIds, statisticsRange, statisticsEnd, includeUnassigned)
   })
   ipcMain.handle('habits:create', async (_event, input: unknown) => {
     if (capabilities.kernelWriter) try { return await capabilities.kernelWriter.createHabit(input as import('../../shared/types').HabitInput) } catch (error) { console.error('[kernel] create habit fallback', error) }
@@ -240,37 +275,47 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     return storage.setHabitCheckin(habitId, date, value, note)
   })
   ipcMain.handle('global-cards:load-overdue', async (_event, query: unknown, cursor: unknown, limit: unknown) => {
-    if (capabilities.kernelWriter) try { return await capabilities.kernelWriter.loadOverdueCards(query as import('../../shared/types').OverdueCardQuery, cursor as import('../../shared/types').GlobalCardPageCursor | null, Number(limit)) } catch (error) { console.error('[kernel] overdue query fallback', error) }
-    return storage.loadOverdueCards(query, cursor, limit)
+    const scopedQuery = projectPrivacy.scopeProjectQuery(query)
+    if (capabilities.kernelWriter) try { return await capabilities.kernelWriter.loadOverdueCards(scopedQuery as import('../../shared/types').OverdueCardQuery, cursor as import('../../shared/types').GlobalCardPageCursor | null, Number(limit)) } catch (error) { console.error('[kernel] overdue query fallback', error) }
+    return storage.loadOverdueCards(scopedQuery, cursor, limit)
   })
   ipcMain.handle('global-cards:load-important', async (_event, query: unknown, cursor: unknown, limit: unknown) => {
-    if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadImportantCards(query as import('../../shared/types').ImportantCardQuery,cursor as import('../../shared/types').GlobalCardPageCursor|null,Number(limit))}catch(error){console.error('[kernel] important query fallback',error)}
-    return storage.loadImportantCards(query,cursor,limit)
+    const scopedQuery=projectPrivacy.scopeProjectQuery(query)
+    if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadImportantCards(scopedQuery as import('../../shared/types').ImportantCardQuery,cursor as import('../../shared/types').GlobalCardPageCursor|null,Number(limit))}catch(error){console.error('[kernel] important query fallback',error)}
+    return storage.loadImportantCards(scopedQuery,cursor,limit)
+  })
+  ipcMain.handle('global-cards:load-now', (_event, query: unknown, limit: unknown) => {
+    const scopedQuery = projectPrivacy.scopeProjectQuery(query)
+    return storage.loadNowCards(scopedQuery, limit)
   })
   ipcMain.handle('global-cards:load-schedule', async (_event, query: unknown, cursor: unknown, limit: unknown) => {
-    if (capabilities.kernelWriter) try { return await capabilities.kernelWriter.loadScheduleCards(query as import('../../shared/types').ScheduleCardQuery, cursor as import('../../shared/types').GlobalCardPageCursor | null, Number(limit)) } catch (error) { console.error('[kernel] schedule query fallback', error) }
-    return storage.loadScheduleCards(query, cursor, limit)
+    const scopedQuery=projectPrivacy.scopeProjectQuery(query)
+    if (capabilities.kernelWriter) try { return await capabilities.kernelWriter.loadScheduleCards(scopedQuery as import('../../shared/types').ScheduleCardQuery, cursor as import('../../shared/types').GlobalCardPageCursor | null, Number(limit)) } catch (error) { console.error('[kernel] schedule query fallback', error) }
+    return storage.loadScheduleCards(scopedQuery, cursor, limit)
   })
   ipcMain.handle('global-cards:load-tag', async (_event, query: unknown, cursor: unknown, limit: unknown) => {
-    if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadTagCards(query as import('../../shared/types').TagCardQuery,cursor as import('../../shared/types').GlobalCardPageCursor|null,Number(limit))}catch(error){console.error('[kernel] tag query fallback',error)}
-    return storage.loadTagCards(query,cursor,limit)
+    const scopedQuery=projectPrivacy.scopeProjectQuery(query)
+    if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadTagCards(scopedQuery as import('../../shared/types').TagCardQuery,cursor as import('../../shared/types').GlobalCardPageCursor|null,Number(limit))}catch(error){console.error('[kernel] tag query fallback',error)}
+    return storage.loadTagCards(scopedQuery,cursor,limit)
   })
   ipcMain.handle('global-cards:count-tag', async (_event, query: unknown) => {
-    if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.countTagCards(query as import('../../shared/types').TagCardQuery)}catch(error){console.error('[kernel] tag count fallback',error)}
-    return storage.loadTagCardCount(query)
+    const scopedQuery=projectPrivacy.scopeProjectQuery(query)
+    if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.countTagCards(scopedQuery as import('../../shared/types').TagCardQuery)}catch(error){console.error('[kernel] tag count fallback',error)}
+    return storage.loadTagCardCount(scopedQuery)
   })
   ipcMain.handle('global-cards:load-project-status', async (_event, query: unknown, cursor: unknown, limit: unknown) => {
     if (capabilities.kernelWriter) try { return await capabilities.kernelWriter.loadProjectStatusCards(query as import('../../shared/types').ProjectStatusCardQuery, cursor as import('../../shared/types').GlobalCardPageCursor | null, Number(limit)) } catch (error) { console.error('[kernel] project status query fallback', error) }
     return storage.loadProjectStatusCards(query, cursor, limit)
   })
   ipcMain.handle('global-cards:load-calendar', async (_event, query: unknown, cursor: unknown, limit: unknown) => {
+    const scopedQuery=projectPrivacy.scopeProjectQuery(query)
     if (capabilities.kernelWriter) {
       try {
-        return await capabilities.kernelWriter.loadCalendarCards(query as import('../../shared/types').CalendarCardQuery,
+        return await capabilities.kernelWriter.loadCalendarCards(scopedQuery as import('../../shared/types').CalendarCardQuery,
           cursor as import('../../shared/types').GlobalCardPageCursor | null, Number(limit))
       } catch (error) { console.error('[kernel] calendar query fallback', error) }
     }
-    return storage.loadCalendarCards(query, cursor, limit)
+    return storage.loadCalendarCards(scopedQuery, cursor, limit)
   })
   ipcMain.handle('data-management:restore', async (_event, type: unknown, id: unknown) => {
     const useCardKernel = type === 'card' && typeof id === 'string' && Boolean(capabilities.kernelWriter?.canRestoreTaskCard(id))
@@ -284,6 +329,7 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     if (!useKernel && result && (type === 'project' || type === 'board' || type === 'card' || type === 'tag') && typeof id === 'string') {
       notifyEntityChanges([{ entityType: type, entityId: id, operation: 'patch' }])
     }
+    if (result && (type === 'project' || type === 'board' || type === 'card')) capabilities.refreshReminders()
     return result
   })
 
@@ -298,12 +344,15 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     return result
   })
   ipcMain.handle('boards:patch', async (_event, boardId: unknown, patch: unknown) => {
-    const result = capabilities.kernelWriter
+    const specialInbox = typeof boardId === 'string'
+      && (boardId === '__cardex_inbox__' || boardId.startsWith('__cardex_project_inbox__:'))
+    const result = capabilities.kernelWriter && !specialInbox
       ? Boolean((await capabilities.kernelWriter.patchKanban(boardId as string, patch as import('../../shared/types').BoardMutationPatch)).success)
       : storage.patchBoard(boardId, patch)
-    if (result && !capabilities.kernelWriter && typeof boardId === 'string') notifyEntityChanges([{
+    if (result && (!capabilities.kernelWriter || specialInbox) && typeof boardId === 'string') notifyEntityChanges([{
       entityType: 'board', entityId: boardId, operation: 'patch', fields: patch && typeof patch === 'object' && !Array.isArray(patch) ? Object.keys(patch) : ['*']
     }])
+    if (result) capabilities.refreshReminders()
     return result
   })
   const patchSharedAppState = async (key: string, patch: unknown, fallback: () => boolean): Promise<boolean> => {
@@ -330,6 +379,7 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     if (result && !capabilities.kernelWriter && typeof projectId === 'string') notifyEntityChanges([{
       entityType: 'project', entityId: projectId, operation: 'patch', fields: patch && typeof patch === 'object' && !Array.isArray(patch) ? Object.keys(patch) : ['*']
     }])
+    if (result) capabilities.refreshReminders()
     return result
   })
   ipcMain.handle('tags:create', async (_event, tag: unknown) => {
@@ -359,6 +409,7 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
       : useProjectKernel ? await capabilities.kernelWriter!.permanentlyDeleteProject(id as string)
         : useKanbanKernel ? await capabilities.kernelWriter!.permanentlyDeleteKanban(id as string)
           : storage.permanentlyDelete(type, id)
+    if (result && (type === 'project' || type === 'board' || type === 'card')) capabilities.refreshReminders()
     if (result && (type === 'project' || type === 'board' || type === 'card' || type === 'tag') && typeof id === 'string') {
       if (!useKernel) notifyEntityChanges([{ entityType: type, entityId: id, operation: 'delete' }])
     }
@@ -378,6 +429,9 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
   ipcMain.handle('boards:save-page-navigation', (_event, navigation: unknown) => storage.savePageNavigation(navigation))
 
   ipcMain.handle('boards:patch-page-filter-settings', async (_event, patch: unknown) => {
+    const nowSettingsPatch = patch && typeof patch === 'object' && !Array.isArray(patch)
+      && Object.keys(patch as Record<string, unknown>).some((key) => key === 'nowSkippedUntil' || key === 'nowTodayDate' || key === 'nowTodayCardIds' || key === 'nowPrimaryCardId' || key === 'nowPrimaryExpiresAt')
+    if (nowSettingsPatch) return storage.patchPageFilterSettings(patch)
     if (capabilities.kernelWriter && patch && typeof patch === 'object' && !Array.isArray(patch)) try { return await capabilities.kernelWriter.patchAppState('page_filter_settings', patch as Record<string, unknown>) } catch(error) { console.error('[kernel] page filter settings fallback',error) }
     return storage.patchPageFilterSettings(patch)
   })
@@ -427,7 +481,11 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
   ipcMain.handle('notes:save-block-folds', (_event, noteId: unknown, blockIds: unknown) => storage.saveNoteBlockFolds(noteId, blockIds))
   ipcMain.handle('notes:load-block-document', async (_event, noteId: unknown) => {
     if (capabilities.kernelWriter && typeof noteId === 'string') {
-      return capabilities.kernelWriter.loadNoteBlockDocument(noteId)
+      try {
+        return await capabilities.kernelWriter.loadNoteBlockDocument(noteId)
+      } catch (error) {
+        console.error('[kernel] note document load fallback', error)
+      }
     }
     return storage.loadNoteDocument(noteId)
   })
@@ -465,16 +523,20 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
   })
   ipcMain.handle('notes:save-block-document', async (_event, noteId: unknown, input: unknown) => {
     if (capabilities.kernelWriter && typeof noteId === 'string' && input && typeof input === 'object') {
-      const before = new Set(storage.loadBoundTaskIdsForNote(noteId))
-      const result = await capabilities.kernelWriter.saveNoteBlockDocument(noteId, input as import('../../shared/types').SaveNoteBlockDocumentInput)
-      const after = new Set(storage.loadBoundTaskIdsForNote(noteId))
-      const affected = [...new Set([...before, ...after])].filter((taskId) => before.has(taskId) !== after.has(taskId))
-      notifyEntityChanges([
-        { entityType: 'card', entityId: noteId, operation: 'patch', fields: ['content'] },
-        ...affected.map((entityId) => ({ entityType: 'card' as const, entityId, operation: 'patch' as const,
-          fields: ['sourceNoteId', 'sourceNoteBlockId', 'sourceNoteMissing'] }))
-      ])
-      return { ...result, ...(affected.length ? { affectedSourceTaskIds: affected } : {}) }
+      try {
+        const before = new Set(storage.loadBoundTaskIdsForNote(noteId))
+        const result = await capabilities.kernelWriter.saveNoteBlockDocument(noteId, input as import('../../shared/types').SaveNoteBlockDocumentInput)
+        const after = new Set(storage.loadBoundTaskIdsForNote(noteId))
+        const affected = [...new Set([...before, ...after])].filter((taskId) => before.has(taskId) !== after.has(taskId))
+        notifyEntityChanges([
+          { entityType: 'card', entityId: noteId, operation: 'patch', fields: ['content'] },
+          ...affected.map((entityId) => ({ entityType: 'card' as const, entityId, operation: 'patch' as const,
+            fields: ['sourceNoteId', 'sourceNoteBlockId', 'sourceNoteMissing'] }))
+        ])
+        return { ...result, ...(affected.length ? { affectedSourceTaskIds: affected } : {}) }
+      } catch (error) {
+        console.error('[kernel] note document save fallback', error)
+      }
     }
     const result = storage.saveNoteBlockDocument(noteId, input)
     notifyEntityChanges([{ entityType: 'card', entityId: result.noteId, operation: 'patch', fields: ['content'] }])
@@ -556,7 +618,9 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     ? capabilities.kernelWriter.listDueRecurrenceRules(at) : null)
   ipcMain.handle('recurrence:expand-rule', async (_event, cardId: unknown, at: unknown) => {
     if (!capabilities.kernelWriter || typeof cardId !== 'string' || typeof at !== 'string') return null
-    return capabilities.kernelWriter.expandRecurrenceRule(cardId, at)
+    const result = await capabilities.kernelWriter.expandRecurrenceRule(cardId, at)
+    capabilities.refreshReminders()
+    return result
   })
   ipcMain.handle('boards:delete-cards', (_event, cardIds: unknown) => {
     const result = storage.deleteCards(cardIds)
@@ -573,12 +637,24 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
       : storage.recordFocusCredit(record)
     if (!useKernel && result && record && typeof record === 'object' && !Array.isArray(record)) {
       const value = record as { id?: unknown; targetType?: unknown; targetId?: unknown }
-      const targetType = value.targetType === 'project' || value.targetType === 'board' ? value.targetType : 'card'
+      const targetType = value.targetType === 'project' || value.targetType === 'board' || value.targetType === 'global'
+        ? value.targetType
+        : 'card'
       const changes: import('../../shared/types').RemoteEntityChange[] = []
       if (typeof value.id === 'string') changes.push({ entityType: 'focus_record', entityId: value.id, operation: 'upsert' })
-      if (typeof value.targetId === 'string') changes.push({ entityType: targetType, entityId: value.targetId, operation: 'patch', fields: ['focusMinutes', 'pomodoroCount'] })
+      if (targetType !== 'global' && typeof value.targetId === 'string') changes.push({ entityType: targetType, entityId: value.targetId, operation: 'patch', fields: ['focusMinutes', 'pomodoroCount'] })
       notifyEntityChanges(changes)
     }
+    return result
+  })
+  ipcMain.handle('focus:search-allocation-targets', (_event, query: unknown, projectIds: unknown, limit: unknown, boardId: unknown, offset: unknown) =>
+    storage.searchFocusAllocationTargets(query, projectPrivacy.scopeProjectIds(projectIds), limit, boardId, offset))
+  ipcMain.handle('focus:assign-global-record', (_event, recordId: unknown, targetType: unknown, targetId: unknown) => {
+    const result = storage.assignGlobalFocusRecord(recordId, targetType, targetId)
+    notifyEntityChanges([
+      { entityType: 'focus_record', entityId: result.id, operation: 'upsert' },
+      { entityType: result.targetType as 'project' | 'board' | 'card', entityId: result.targetId, operation: 'patch', fields: ['focusMinutes', 'pomodoroCount'] }
+    ])
     return result
   })
   ipcMain.handle('boards:save-card-positions', async (_event, positions: unknown) => {
@@ -586,6 +662,7 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     const typedPositions = Array.isArray(positions) ? positions as import('../../application/kernel/contracts').KernelCardPosition[] : []
     const useKernel = Boolean(capabilities.kernelWriter?.canReorderTaskCards(typedPositions))
     const result = useKernel ? await capabilities.kernelWriter!.reorderTaskCards(typedPositions) : storage.saveCardPositions(positions)
+    if (result) capabilities.refreshReminders()
     if (!useKernel) notifyEntityChanges(values.flatMap((position) => typeof position?.id === 'string'
       ? [{ entityType: 'card' as const, entityId: position.id, operation: 'patch' as const, boardId: typeof position.boardId === 'string' ? position.boardId : null, fields: ['boardId', 'parentId', 'sort'] }]
       : []))
@@ -643,18 +720,37 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     finally { rebindSyncInBackground() }
   })
   ipcMain.handle('workspace:import', async () => {
+    const { workspaceDirectory } = storage.getDatabaseInfo()
     const result = await dialog.showOpenDialog({
       title: mainLocalize('从本地导入工作空间', 'Import workspace from local storage'),
       buttonLabel: mainLocalize('加载此工作空间', 'Load this workspace'),
-      properties: ['openDirectory'],
+      defaultPath: workspaceDirectory,
+      filters: [{ name: mainLocalize('工作空间或 ZIP 备份', 'Workspace or ZIP backup'), extensions: ['zip'] }],
+      properties: ['openFile', 'openDirectory'],
       securityScopedBookmarks: true
     })
     if (result.canceled || result.filePaths.length === 0) return null
     capabilities.suspendSyncTransport()
     try {
-      const state = await storage.importWorkspace(result.filePaths[0], result.bookmarks?.[0])
+      const selectedPath = result.filePaths[0]
+      const state = selectedPath.toLocaleLowerCase().endsWith('.zip')
+        ? await storage.importWorkspaceBackup(selectedPath)
+        : await storage.importWorkspace(selectedPath, result.bookmarks?.[0])
       return { info: storage.getDatabaseInfo(), state }
     } finally { rebindSyncInBackground() }
+  })
+  ipcMain.handle('workspace:export-backup', async () => {
+    const result = await dialog.showSaveDialog({
+      title: mainLocalize('导出工作空间备份', 'Export workspace backup'),
+      buttonLabel: mainLocalize('导出备份', 'Export backup'),
+      defaultPath: join(app.getPath('downloads'), storage.suggestedBackupName()),
+      filters: [{ name: mainLocalize('ZIP 压缩包', 'ZIP archive'), extensions: ['zip'] }],
+      properties: ['createDirectory', 'showOverwriteConfirmation'],
+      securityScopedBookmarks: true
+    })
+    if (result.canceled || !result.filePath) return false
+    await storage.exportCurrentWorkspace(result.filePath)
+    return true
   })
 
   ipcMain.handle('database:reveal', () => {

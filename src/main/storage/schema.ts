@@ -530,6 +530,21 @@ export function ensureSchema(target: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_reminders_pending_time ON reminders(status, trigger_at, id);
     CREATE INDEX IF NOT EXISTS idx_reminders_card ON reminders(card_id, status);
 
+    CREATE TABLE IF NOT EXISTS reminder_activity (
+      id TEXT PRIMARY KEY,
+      reminder_id TEXT NOT NULL,
+      card_id TEXT NOT NULL,
+      project_id TEXT,
+      title TEXT NOT NULL DEFAULT '',
+      anchor TEXT NOT NULL CHECK(anchor IN ('start', 'due')),
+      scheduled_at TEXT NOT NULL,
+      occurred_at TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('delivered', 'missed', 'snoozed')),
+      read_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_reminder_activity_time ON reminder_activity(occurred_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_reminder_activity_unread ON reminder_activity(read_at, occurred_at DESC);
+
     CREATE TABLE IF NOT EXISTS card_reminder_settings (
       card_id TEXT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
       specs_json TEXT NOT NULL DEFAULT '[]',

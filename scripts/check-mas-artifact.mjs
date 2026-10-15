@@ -49,9 +49,47 @@ if (!existsSync(entitlementBridge)) {
   }
 }
 
+const cloudKitBridge = `${artifact}/Contents/Resources/native/cloudkit-sync.node`
+if (!existsSync(cloudKitBridge)) {
+  problems.push('应用中缺少 CloudKit 同步模块')
+} else {
+  const bridgeVerify = run('codesign', ['--verify', '--strict', '--verbose=2', cloudKitBridge])
+  if (bridgeVerify.status !== 0) {
+    problems.push(`CloudKit 同步模块签名失败：${(bridgeVerify.stderr || bridgeVerify.stdout).trim()}`)
+  }
+  const architectures = run('lipo', ['-archs', cloudKitBridge])
+  const architectureOutput = architectures.stdout.trim()
+  if (architectures.status !== 0 || !architectureOutput.includes('arm64') || !architectureOutput.includes('x86_64')) {
+    problems.push(`CloudKit 同步模块不是通用架构：${architectureOutput || '无法读取'}`)
+  }
+}
+
 const bundleId = run('plutil', ['-extract', 'CFBundleIdentifier', 'raw', `${artifact}/Contents/Info.plist`])
 if (bundleId.status !== 0 || bundleId.stdout.trim() !== 'com.seanran.vistask') {
   problems.push(`App ID 不匹配：${bundleId.stdout.trim() || '无法读取'}`)
+}
+
+const shortVersion = run('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', `${artifact}/Contents/Info.plist`])
+if (shortVersion.status !== 0 || !/^\d+(?:\.\d+){0,2}$/.test(shortVersion.stdout.trim())) {
+  problems.push(`版本号无效：${shortVersion.stdout.trim() || '无法读取'}`)
+}
+
+const buildVersion = run('plutil', ['-extract', 'CFBundleVersion', 'raw', `${artifact}/Contents/Info.plist`])
+if (buildVersion.status !== 0 || !/^\d+$/.test(buildVersion.stdout.trim())) {
+  problems.push(`构建号必须是正整数：${buildVersion.stdout.trim() || '无法读取'}`)
+}
+
+const minimumSystemVersion = run('plutil', ['-extract', 'LSMinimumSystemVersion', 'raw', `${artifact}/Contents/Info.plist`])
+if (minimumSystemVersion.status !== 0 || minimumSystemVersion.stdout.trim() !== '13.0') {
+  problems.push(`最低 macOS 版本应为 13.0：${minimumSystemVersion.stdout.trim() || '无法读取'}`)
+}
+
+const privacyManifest = `${artifact}/Contents/Resources/PrivacyInfo.xcprivacy`
+if (!existsSync(privacyManifest)) {
+  problems.push('应用中缺少 macOS 隐私清单')
+} else {
+  const privacyLint = run('plutil', ['-lint', privacyManifest])
+  if (privacyLint.status !== 0) problems.push('应用中的 macOS 隐私清单格式无效')
 }
 
 if (!existsSync(`${artifact}/Contents/embedded.provisionprofile`)) {
@@ -63,7 +101,12 @@ const entitlementOutput = `${signedEntitlements.stdout || ''}\n${signedEntitleme
 for (const entitlement of [
   'com.apple.security.app-sandbox',
   'com.apple.security.cs.allow-jit',
-  'com.apple.security.files.user-selected.read-write'
+  'com.apple.security.files.user-selected.read-write',
+  'com.apple.security.network.client',
+  'com.apple.developer.icloud-container-identifiers',
+  'iCloud.com.seanran.vistask.sync',
+  'com.apple.developer.icloud-services',
+  'CloudKit'
 ]) {
   if (!entitlementOutput.includes(entitlement)) problems.push(`签名结果缺少权限：${entitlement}`)
 }

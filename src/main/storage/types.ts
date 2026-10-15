@@ -111,7 +111,7 @@ export interface StoredBoard {
 
 export interface StoredFocus {
   cardId: string
-  targetType?: 'card' | 'board' | 'project'
+  targetType?: 'card' | 'board' | 'project' | 'global'
   startedAt: number
   endsAt: number
   remainingMs: number
@@ -121,7 +121,7 @@ export interface StoredFocus {
 
 export interface StoredFocusRecord {
   id: string
-  targetType: 'card' | 'board' | 'project'
+  targetType: 'card' | 'board' | 'project' | 'global'
   targetId: string
   projectId: string | null
   completedAt: string
@@ -151,6 +151,7 @@ export interface StoredShortcutSettings {
   planTabs: string
   boards: string
   important: string
+  habits: string
   tags: string
   settings: string
   plan: string
@@ -158,6 +159,7 @@ export interface StoredShortcutSettings {
   visitHistory: string
   projectFocus: string
   syncWorkspace: string
+  globalFocus: string
   newSiblingCard: string
   newChildCard: string
   editCardContent: string
@@ -200,11 +202,20 @@ export interface StoredState {
   inboxSettings: { waiting: boolean; staged: boolean; in_progress: boolean; done: boolean; abandoned: boolean; deleted: boolean }
   importantSettings: { waiting: boolean; staged: boolean; in_progress: boolean; done: boolean; abandoned: boolean; deleted: boolean }
   pageFilterSettings: {
+    sidebarOrder: Array<'boards' | 'inbox' | 'now' | 'overdue' | 'habits' | 'tags' | 'statistics'>
+    sidebarPinned: Array<'boards' | 'inbox' | 'now' | 'overdue' | 'habits' | 'tags' | 'statistics'>
     projectFocusEnabled: boolean
     projectFocusIds: string[]
     focusedProjectFilters: Record<string, string[]>
     pageFocusTargets: Record<string, { type: 'board' | 'card'; id: string }>
     collapsedCardIds: string[]
+    nowSkippedUntil: Record<string, string>
+    nowTodayDate: string | null
+    nowTodayCardIds: string[]
+    nowPrimaryCardId: string | null
+    nowPrimaryExpiresAt: string | null
+    habitView: 'week' | 'month'
+    habitStatisticsRange: import('../../shared/types').HabitStatisticsRange
     settingsLocation: {
       tab: 'data' | 'sync' | 'display' | 'shortcuts' | 'card' | 'system'
       dataTab?: 'archived' | 'deleted'

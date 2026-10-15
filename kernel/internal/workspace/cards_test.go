@@ -176,6 +176,49 @@ func TestCreateEmptyNoteInitializesBlockDocumentAtomically(t *testing.T) {
 	}
 }
 
+func TestCreateTaskInProjectInboxMaterializesInboxKanban(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "project-inbox-create.sqlite")
+	createCardFixture(t, filename)
+	database, err := sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = database.Exec(`CREATE TABLE sync_outbox (operation_id TEXT PRIMARY KEY,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,
+		operation TEXT NOT NULL,payload_json TEXT NOT NULL,created_at TEXT NOT NULL,synced_at TEXT,coalesce_key TEXT,
+		base_revision INTEGER NOT NULL DEFAULT 0,entity_version INTEGER NOT NULL DEFAULT 1,device_id TEXT,
+		retry_count INTEGER NOT NULL DEFAULT 0,next_attempt_at TEXT,last_error TEXT);
+		CREATE UNIQUE INDEX idx_project_inbox_sync_outbox_pending ON sync_outbox(coalesce_key)
+		WHERE synced_at IS NULL AND coalesce_key IS NOT NULL;`)
+	_ = database.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository, err := OpenReadWrite(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	boardID := projectInboxPrefix + "project-a"
+	result, err := repository.CreateTaskCards("create-project-inbox-task", []Card{{
+		ID: "inbox-task", BoardID: boardID, Title: "Inbox task", Kind: "task", CardType: "task",
+		Status: "in_progress", ExecutionStatus: "in_progress", LifecycleStatus: "normal",
+		ChildMode: "parallel", TagIDs: []string{},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Cards) != 1 || result.Cards[0].BoardID != boardID {
+		t.Fatalf("unexpected cards: %#v", result.Cards)
+	}
+	var projectID, title string
+	if err = repository.db.QueryRow(`SELECT project_id,title FROM boards WHERE id=?`, boardID).Scan(&projectID, &title); err != nil {
+		t.Fatal(err)
+	}
+	if projectID != "project-a" || title != "__CARDEX_INBOX__" {
+		t.Fatalf("unexpected project inbox: project=%q title=%q", projectID, title)
+	}
+}
+
 func createCardFixture(t *testing.T, filename string) {
 	t.Helper()
 	createFixture(t, filename)

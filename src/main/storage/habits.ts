@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { Habit, HabitCheckin, HabitInput, HabitKind, HabitPage, HabitStatisticsSummary, HabitWithStats } from '../../shared/types'
+import type { Habit, HabitCheckin, HabitInput, HabitKind, HabitPage, HabitStatisticsRange, HabitStatisticsSummary, HabitWithStats } from '../../shared/types'
 import { currentDatabase } from './connection'
 
 const DAY_MS = 86_400_000
@@ -20,9 +20,10 @@ function parseInput(value: unknown): HabitInput {
   if (typeof input.title !== 'string' || !input.title.trim() || (weekdays.length > 0) === (monthDays.length > 0) || !validDate(input.startDate)) throw new TypeError('Invalid habit')
   const endDate = validDate(input.endDate) ? input.endDate : null
   if (endDate && endDate < input.startDate) throw new TypeError('Invalid habit date range')
-  const unit = kind === 'duration'
-    ? input.unit === 'hour' ? 'hour' : 'minute'
-    : typeof input.unit === 'string' ? input.unit.trim().slice(0, 20) : ''
+  const unit = kind === 'count' ? '次'
+    : kind === 'duration' && typeof input.unit === 'string' ? input.unit.trim().slice(0, 20)
+      : ''
+  if (kind === 'duration' && !unit) throw new TypeError('Invalid habit measurement unit')
   return {
     title: input.title.trim().slice(0, 100), kind,
     targetValue: kind === 'boolean' ? 1 : Math.max(1, Number(input.targetValue) || 1),
@@ -59,7 +60,14 @@ function scheduled(habit: Habit, key: string): boolean {
   return habit.monthDays.length ? habit.monthDays.includes(date.getDate()) : habit.weekdays.includes(date.getDay())
 }
 
-function withStats(habit: Habit, completedDates: Set<string>, today: string): HabitWithStats {
+function statisticsStart(end: string, range: HabitStatisticsRange): string {
+  if (range === 'all') return '0001-01-01'
+  const value = dateFromKey(end)
+  value.setDate(value.getDate() - ({ '7d': 6, '30d': 29, '90d': 89, '1y': 364 }[range] || 0))
+  return dateKey(value)
+}
+
+function withStats(habit: Habit, checkins: Map<string, HabitCheckin>, completedDates: Set<string>, today: string, range: HabitStatisticsRange, requestedEnd: string): HabitWithStats {
   let currentStreak = 0
   let cursor = dateFromKey(today)
   let firstScheduledDay = true
@@ -89,25 +97,66 @@ function withStats(habit: Habit, completedDates: Set<string>, today: string): Ha
     planned30 += 1
     if (completedDates.has(key)) completed30 += 1
   }
-  return { ...habit, currentStreak, longestStreak, completionRate30: planned30 ? completed30 / planned30 : 0 }
+  const effectiveEnd = habit.endDate && habit.endDate < requestedEnd ? habit.endDate : requestedEnd
+  const requestedStart = statisticsStart(effectiveEnd, range)
+  const effectiveStart = requestedStart < habit.startDate ? habit.startDate : requestedStart
+  let statisticsPlannedDays = 0
+  let statisticsCompletedDays = 0
+  let statisticsTotalValue = 0
+  if (effectiveStart <= effectiveEnd) {
+    for (let cursor = dateFromKey(effectiveStart), limit = 0; dateKey(cursor) <= effectiveEnd && limit < 36600; cursor.setDate(cursor.getDate() + 1), limit += 1) {
+      const key = dateKey(cursor)
+      if (!scheduled(habit, key)) continue
+      statisticsPlannedDays += 1
+      const checkin = checkins.get(key)
+      if (checkin?.completed) statisticsCompletedDays += 1
+      statisticsTotalValue += Math.max(0, checkin?.value || 0)
+    }
+  }
+  return {
+    ...habit, currentStreak, longestStreak, completionRate30: planned30 ? completed30 / planned30 : 0,
+    statisticsPlannedDays, statisticsCompletedDays,
+    statisticsCompletionRate: statisticsPlannedDays ? statisticsCompletedDays / statisticsPlannedDays : 0,
+    statisticsTotalValue,
+    statisticsAverageValue: statisticsPlannedDays ? statisticsTotalValue / statisticsPlannedDays : 0
+  }
 }
 
-export function loadHabitPage(startValue: unknown, endValue: unknown, projectIdsValue: unknown = []): HabitPage {
+export function loadHabitPage(startValue: unknown, endValue: unknown, projectIdsValue: unknown = [], statisticsRangeValue: unknown = 'all', statisticsEndValue: unknown = endValue, includeUnassignedValue: unknown = false): HabitPage {
   if (!validDate(startValue) || !validDate(endValue) || startValue > endValue) throw new TypeError('Invalid habit range')
+  const statisticsRange: HabitStatisticsRange = statisticsRangeValue === '7d' || statisticsRangeValue === '30d' || statisticsRangeValue === '90d' || statisticsRangeValue === '1y' ? statisticsRangeValue : 'all'
+  if (!validDate(statisticsEndValue)) throw new TypeError('Invalid habit statistics range')
   const projectIds = Array.isArray(projectIdsValue)
     ? [...new Set(projectIdsValue.filter((id): id is string => typeof id === 'string' && Boolean(id)))].slice(0, 1_000)
     : []
-  const projectPredicate = projectIds.length ? `AND project_id IN (${projectIds.map(() => '?').join(', ')})` : ''
+  const includeUnassigned = includeUnassignedValue === true
+  const projectPredicate = projectIds.length
+    ? `AND (${includeUnassigned ? 'project_id IS NULL OR ' : ''}project_id IN (${projectIds.map(() => '?').join(', ')}))`
+    : ''
   const target = currentDatabase()
   const habits = (target.prepare(`SELECT * FROM habits WHERE archived_at IS NULL AND deleted_at IS NULL ${projectPredicate} ORDER BY created_at, id`).all(...projectIds) as Array<Record<string, unknown>>).map(habitFromRow)
   const checkins = (target.prepare(`SELECT hc.* FROM habit_checkins hc JOIN habits h ON h.id=hc.habit_id
-    WHERE hc.date BETWEEN ? AND ? ${projectIds.length ? `AND h.project_id IN (${projectIds.map(() => '?').join(', ')})` : ''} ORDER BY hc.date, hc.habit_id`).all(startValue, endValue, ...projectIds) as Array<Record<string, unknown>>).map(checkinFromRow)
+    WHERE hc.date BETWEEN ? AND ? ${projectIds.length ? `AND (${includeUnassigned ? 'h.project_id IS NULL OR ' : ''}h.project_id IN (${projectIds.map(() => '?').join(', ')}))` : ''} ORDER BY hc.date, hc.habit_id`).all(startValue, endValue, ...projectIds) as Array<Record<string, unknown>>).map(checkinFromRow)
+  const rangeStart = statisticsStart(statisticsEndValue, statisticsRange)
+  const statisticRows = target.prepare(`SELECT hc.* FROM habit_checkins hc WHERE hc.date BETWEEN ? AND ?
+    AND hc.habit_id IN (SELECT id FROM habits WHERE archived_at IS NULL AND deleted_at IS NULL ${projectPredicate})`).all(rangeStart, statisticsEndValue, ...projectIds) as Array<Record<string, unknown>>
+  const checkinsByHabit = new Map<string, Map<string, HabitCheckin>>()
+  for (const row of statisticRows) {
+    const checkin = checkinFromRow(row)
+    const values = checkinsByHabit.get(checkin.habitId) || new Map<string, HabitCheckin>()
+    values.set(checkin.date, checkin)
+    checkinsByHabit.set(checkin.habitId, values)
+  }
   const completedRows = target.prepare(`SELECT habit_id, date FROM habit_checkins WHERE completed=1
     AND habit_id IN (SELECT id FROM habits WHERE archived_at IS NULL AND deleted_at IS NULL ${projectPredicate})`).all(...projectIds) as Array<{ habit_id: string; date: string }>
   const completedByHabit = new Map<string, Set<string>>()
-  for (const row of completedRows) completedByHabit.set(row.habit_id, new Set([...(completedByHabit.get(row.habit_id) || []), row.date]))
+  for (const row of completedRows) {
+    const dates = completedByHabit.get(row.habit_id) || new Set<string>()
+    dates.add(row.date)
+    completedByHabit.set(row.habit_id, dates)
+  }
   const today = dateKey(new Date())
-  return { habits: habits.map((habit) => withStats(habit, completedByHabit.get(habit.id) || new Set(), today)), checkins }
+  return { habits: habits.map((habit) => withStats(habit, checkinsByHabit.get(habit.id) || new Map(), completedByHabit.get(habit.id) || new Set(), today, statisticsRange, statisticsEndValue)), checkins }
 }
 
 export function loadHabitStatistics(

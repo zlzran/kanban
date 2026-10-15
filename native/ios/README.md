@@ -36,6 +36,36 @@ The welcome screen also offers **从 S3 拉取工作空间**. Enter the same end
 
 The SQLite bootstrap is only for provisioning a new device. Normal iOS/macOS synchronization remains entity-level and uses immutable change packs; the clients do not repeatedly replace each other's database files.
 
+## iCloud / CloudKit sync
+
+The Apple-native transport uses the private CloudKit database in
+`iCloud.com.seanran.vistask.sync`. Enable iCloud/CloudKit for the iOS App ID
+`com.seanran.vistask`, attach that container in Apple Developer, and refresh
+the Xcode provisioning profile before running on a device. The CloudKit
+transport uses the same immutable Kernel change packs as S3; it does not open
+or upload the live SQLite database. Workspace catalog records and payloads are
+stored in the user's private database, so different Apple IDs are isolated by
+CloudKit.
+
+The iOS sync screen supports both providers. Selecting **iCloud** uses the
+current Apple ID and does not ask the user for credentials. A remote workspace
+must first have a bootstrap snapshot published by the Mac. After import, iOS
+and macOS exchange the same immutable Kernel entity change packs; the snapshot
+is not used to replace the live local SQLite database during normal sync.
+
+CloudKit workspace zones install silent subscriptions. The iOS target registers
+for remote notifications and enables the `remote-notification` background mode;
+only the currently open matching workspace is synchronized when a push arrives.
+Debug builds request the development APNs entitlement and Release builds request
+production. Enable both **iCloud/CloudKit** and **Push Notifications** for the App
+ID, then regenerate the development and distribution provisioning profiles.
+
+The selected transport is bound per local workspace after its first successful
+sync. Opening that workspace restores the bound provider automatically. The UI
+does not permit changing an already-bound workspace directly between S3 and
+iCloud because acknowledged change history cannot be copied safely by merely
+changing credentials; that requires a separate, explicit migration workflow.
+
 ## StoreKit and release checks
 
 The iOS target uses the same non-consumable product identifier as macOS: `com.seanran.vistask.pro`. Create that product in App Store Connect and attach it to the iOS app before testing against the sandbox. The settings page reads the localized price through StoreKit 2, supports purchase and restore, verifies current entitlements on launch/foreground, and treats revoked transactions as free. Free mode limits a device to two remembered workspaces, three projects per workspace, and 100 non-generated cards per project; existing data is never deleted when entitlement is absent.

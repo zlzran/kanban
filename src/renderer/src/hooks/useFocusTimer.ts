@@ -15,7 +15,7 @@ export function useFocusTimer(params: UseFocusTimerParams): void {
   const { state, setState, markSnapshotIgnoredNext, onClockChanged } = params
 
   useEffect(() => window.api.onFocusCompleted((completedFocus) => {
-    const focusRecordId = uid()
+    const focusRecordId = completedFocus.recordId || uid()
     markSnapshotIgnoredNext()
     setState((current) => {
       if (!current?.focus || current.focus.cardId !== completedFocus.cardId || current.focus.endsAt !== completedFocus.endsAt) return current
@@ -55,6 +55,11 @@ export function useFocusTimer(params: UseFocusTimerParams): void {
         })
       }
     })
+    if ((completedFocus.targetType || 'card') === 'global') {
+      window.dispatchEvent(new CustomEvent('cardex:global-focus-recorded', { detail: {
+        recordId: focusRecordId, completedAt: completedFocus.completedAt
+      } }))
+    }
   }), [markSnapshotIgnoredNext, setState])
 
   // Dock menu state indicator (none/running/paused) for right-click Dock menu.

@@ -14,7 +14,7 @@ export type SyncRuntimeState = 'idle' | 'syncing' | 'success' | 'failed'
 /** Stable discriminator for pluggable sync backends. Extend this union when a
  * new provider adapter is shipped; persisted provider records already carry
  * the same discriminator. */
-export type SyncProviderType = 's3'
+export type SyncProviderType = 's3' | 'icloud'
 
 export interface S3SyncConnectionDetails {
   endpoint: string
@@ -49,7 +49,7 @@ export interface S3SyncSettings {
 /** Renderer-facing configuration envelope. Credentials remain inside the
  * selected provider's settings and are still sent through its narrow IPC
  * endpoint; adding a provider does not widen the existing S3 contract. */
-export type SyncProviderSettings = { provider: 's3'; settings: S3SyncSettings }
+export type SyncProviderSettings = { provider: 's3'; settings: S3SyncSettings } | { provider: 'icloud' }
 
 export interface RemoteSyncWorkspace {
   workspaceId: string

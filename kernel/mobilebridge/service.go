@@ -168,6 +168,12 @@ func (service *Service) Call(operation, requestJSON string) string {
 			return failure("invalid_request", "kernel.error.invalidRequest", false)
 		}
 		result, err = service.repository.LoadImportantCards(request)
+	case "now.cards.list":
+		var request workspace.NowCardQuery
+		if !decode(requestJSON, &request) {
+			return failure("invalid_request", "kernel.error.invalidRequest", false)
+		}
+		result, err = service.repository.LoadNowCards(request)
 	case "tags.cards.list":
 		var request workspace.TagCardQuery
 		if !decode(requestJSON, &request) {
@@ -440,6 +446,40 @@ func (service *Service) Call(operation, requestJSON string) string {
 			return failure("invalid_request", "kernel.error.invalidRequest", false)
 		}
 		result, err = service.repository.SaveCardReminderSettings(request.CardID, request.Payload)
+	case "reminders.pending.list":
+		var request struct {
+			Limit int `json:"limit"`
+		}
+		if !decode(requestJSON, &request) {
+			return failure("invalid_request", "kernel.error.invalidRequest", false)
+		}
+		result, err = service.repository.LoadPendingReminders(request.Limit)
+	case "reminders.activity.record":
+		var request workspace.ReminderActivityInput
+		if !decode(requestJSON, &request) {
+			return failure("invalid_request", "kernel.error.invalidRequest", false)
+		}
+		result, err = service.repository.RecordReminderActivity(request)
+	case "reminders.activity.list":
+		var request struct {
+			Limit int `json:"limit"`
+		}
+		if !decode(requestJSON, &request) {
+			return failure("invalid_request", "kernel.error.invalidRequest", false)
+		}
+		result, err = service.repository.LoadReminderActivity(request.Limit)
+	case "reminders.activity.read":
+		if !decode(requestJSON, &struct{}{}) {
+			return failure("invalid_request", "kernel.error.invalidRequest", false)
+		}
+		err = service.repository.MarkReminderActivityRead()
+		result = map[string]bool{"applied": err == nil}
+	case "reminders.activity.clear":
+		if !decode(requestJSON, &struct{}{}) {
+			return failure("invalid_request", "kernel.error.invalidRequest", false)
+		}
+		err = service.repository.ClearReminderActivity()
+		result = map[string]bool{"applied": err == nil}
 	case "cards.create":
 		var request struct {
 			CommandID string           `json:"commandId"`
@@ -662,13 +702,15 @@ func (service *Service) Call(operation, requestJSON string) string {
 		result = map[string]bool{"applied": err == nil}
 	case "habits.list":
 		var request struct {
-			Start string `json:"start"`
-			End   string `json:"end"`
+			Start           string `json:"start"`
+			End             string `json:"end"`
+			StatisticsRange string `json:"statisticsRange"`
+			StatisticsEnd   string `json:"statisticsEnd"`
 		}
 		if !decode(requestJSON, &request) {
 			return failure("invalid_request", "kernel.error.invalidRequest", false)
 		}
-		result, err = service.repository.LoadHabitPage(request.Start, request.End)
+		result, err = service.repository.LoadHabitPage(request.Start, request.End, request.StatisticsRange, request.StatisticsEnd)
 	case "habits.create":
 		var request struct {
 			CommandID string               `json:"commandId"`

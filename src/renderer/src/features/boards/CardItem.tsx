@@ -12,11 +12,9 @@ import { formatShortcut } from '../../utils/shortcuts'
 import CardTimeFields, { type CardTimeFieldsHandle } from './CardTimeFields'
 import { formatTriggerDateTime } from '../../domain/cardLifecycle'
 import { useAssignmentDestinations } from '../../contexts/AssignmentDestinationContext'
-import type { CardReference, NoteReferenceTarget } from '../../../../shared/types'
+import type { CardReference } from '../../../../shared/types'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
 import { navigateToReference, notifyReferenceRelationsChanged } from '../notes/referenceNavigation'
-import { NoteReferencePicker } from '../notes/NoteReferencePicker'
-import { newCard } from '../../../../shared/normalizers'
 import { CompactCreateMenu } from './CompactCreateMenu'
 
 interface CardItemProps {
@@ -177,7 +175,7 @@ function WaitingStatusBadge({ reasons }: { reasons: string[] }): React.JSX.Eleme
     {open && createPortal(<div ref={popoverRef} className="waiting-status-popover app-floating-menu app-floating-menu-portal"
       style={position} role="status" onPointerDown={(event) => event.stopPropagation()}
       onPointerEnter={clearHoverTimer} onPointerLeave={() => { if (!pinned) setOpen(false) }}>
-      <strong>{localize('该卡片处于等待状态', 'This card is waiting')}</strong>
+      <strong>{localize('该卡片处于等待状态，无法推进', 'This card is waiting and cannot proceed')}</strong>
       <span className="waiting-reasons-label">{localize('等待原因', 'Waiting reasons')}</span>
       <ul>{reasons.map((reason, index) => <li key={`${index}:${reason}`}>{reason}</li>)}</ul>
     </div>, document.body)}
@@ -421,19 +419,19 @@ function DeleteCardAction({ title, childCount, onDelete }: { title: string; chil
   }, [open])
 
   return <div className="delete-card-action" ref={containerRef}>
-    <button ref={buttonRef} className={`card-action-button icon-only danger${open ? ' active' : ''}`}
-      onClick={() => setOpen((current) => !current)} data-tooltip={localize("删除", "Delete")} aria-label={localize("删除", "Delete")}>
-      <CardActionIcon name="delete" />
+    <button ref={buttonRef} className={`card-action-button icon-only${open ? ' active' : ''}`}
+      onClick={() => setOpen((current) => !current)} data-tooltip={localize("取消", "Cancel")} aria-label={localize("取消", "Cancel")}>
+      <CardActionIcon name="cancel" />
     </button>
     {open && <div ref={popoverRef} popover="manual" className="card-delete-popover app-floating-menu" style={position}
-      role="dialog" aria-modal="false" aria-label={localize("确认删除卡片", "Confirm card deletion")} onPointerDown={(event) => event.stopPropagation()}>
-      <strong>{localize("确认删除卡片", "Confirm card deletion")}</strong>
+      role="dialog" aria-modal="false" aria-label={localize("确认取消卡片", "Confirm canceling card")} onPointerDown={(event) => event.stopPropagation()}>
+      <strong>{localize("确认取消卡片", "Confirm canceling card")}</strong>
       <p>{childCount > 0
-        ? formatLocalized('“{title}”将移到已删除，其 {count} 张子卡片会随之隐藏；恢复父卡片后，子卡片仍保持删除前的状态。', '“{title}” will be moved to Deleted, and its {count} child card(s) will be hidden. Restoring the parent preserves their previous states.', { title: title || localize('无标题', 'Untitled'), count: childCount })
-        : formatLocalized('“{title}”将移到已删除，可在设置中恢复。', '“{title}” will be moved to Deleted and can be restored in Settings.', { title: title || localize('无标题', 'Untitled') })}</p>
+        ? formatLocalized('“{title}”将移到已取消，其 {count} 张子卡片会随之隐藏；恢复父卡片后，子卡片仍保持取消前的状态。', '“{title}” will be moved to Canceled, and its {count} child card(s) will be hidden. Restoring the parent preserves their previous states.', { title: title || localize('无标题', 'Untitled'), count: childCount })
+        : formatLocalized('“{title}”将移到已取消，可在设置中恢复。', '“{title}” will be moved to Canceled and can be restored in Settings.', { title: title || localize('无标题', 'Untitled') })}</p>
       <div className="card-delete-popover-actions">
         <button autoFocus onClick={() => setOpen(false)}>{localize("取消", "Cancel")}</button>
-        <button className="danger" onClick={() => { setOpen(false); onDelete() }}>{localize("删除", "Delete")}</button>
+        <button className="danger" onClick={() => { setOpen(false); onDelete() }}>{localize("确认", "Confirm")}</button>
       </div>
     </div>}
   </div>
@@ -750,8 +748,8 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
   const hasFocusStats = card.focusMinutes > 0 || card.pomodoroCount > 0
   const focusMinutesText = Number.isInteger(card.focusMinutes) ? String(card.focusMinutes) : card.focusMinutes.toFixed(1)
   const focusTooltip = hasFocusStats
-    ? formatLocalized('{pomodoros}个番茄，共{minutes}分钟，点击继续推进', '{pomodoros} pomodoros, {minutes} minutes total; click to continue', { pomodoros: formatFocusDecimal(pomodoroCount), minutes: focusMinutesText })
-    : localize('推进', 'Focus')
+    ? formatLocalized('开始任务推进 · 已累计 {pomodoros} 个番茄，共 {minutes} 分钟', 'Start task focus · {pomodoros} pomodoros, {minutes} minutes total', { pomodoros: formatFocusDecimal(pomodoroCount), minutes: focusMinutesText })
+    : localize('开始任务推进', 'Start task focus')
   const waitingHint = card.status === 'in_progress' && props.startBlockers.length
     ? formatLocalized('等待：\n{reasons}', 'Waiting:\n{reasons}', {
       reasons: props.startBlockers.map((reason) => `• ${reason}`).join('\n')
@@ -790,7 +788,6 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
     window.addEventListener('cardex:reference-relations-changed', reload)
     return () => { active = false; window.removeEventListener('cardex:reference-relations-changed', reload) }
   }, [card.id, references === null])
-  const [noteRelationAnchor, setNoteRelationAnchor] = useState<DOMRect | null>(null)
   const [referencePreview, setReferencePreview] = useState<{ reference: CardReference; anchor: DOMRect } | null>(null)
   const referencePreviewTimerRef = useRef<number | null>(null)
   const titleInputRef = useRef<HTMLInputElement | null>(null)
@@ -877,26 +874,6 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
     }).catch(() => undefined)
   }
 
-  function addSupportingNote(target: NoteReferenceTarget): void {
-    if (target.targetType !== 'note') return
-    void workspaceRepository.addCardReference(card.id, 'note', target.targetId, 'supporting_note').then(() => {
-      void workspaceRepository.loadCardReferences(card.id).then(setReferences).catch(() => setReferences([]))
-      notifyReferenceRelationsChanged()
-    }).catch(() => undefined)
-  }
-
-  function createSupportingNote(): void {
-    const note = { ...newCard(card.boardId, null, 'note'), title: localize('未命名', 'Untitled'), titleAutoGenerated: true }
-    void workspaceRepository.createCards([note])
-      .then(() => workspaceRepository.addCardReference(card.id, 'note', note.id, 'supporting_note'))
-      .then(() => workspaceRepository.loadCardReferences(card.id))
-      .then((values) => {
-        setReferences(values)
-        notifyReferenceRelationsChanged()
-        navigateToReference({ targetType: 'note', targetId: note.id })
-      }).catch(() => undefined)
-  }
-
   function finishTitleEdit(): void {
     const title = titleDraft.trim()
     if (title && title !== displayTitle) props.onUpdateText({ title })
@@ -931,7 +908,11 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
     onDrop={(event) => { event.preventDefault(); event.stopPropagation(); props.onDrop() }}>
     <div className="card-main-row">
       {props.virtualNoteGroup
-        ? <span className="card-kind-status note virtual-note-task-group"><FileTextOutlined className="card-kind-symbol" /></span>
+        ? <span className="card-kind-status note virtual-note-task-group"
+          data-tooltip={localize('笔记待办虚拟父卡片', 'Virtual parent card for note todos')}
+          aria-label={localize('笔记待办虚拟父卡片', 'Virtual parent card for note todos')}>
+          <FileTextOutlined className="card-kind-symbol" />
+        </span>
         : card.repeatEnabled
         ? <span className="card-kind-status recurrence-rule" title={specialCardStatusTooltip}>
           <SyncOutlined className="card-kind-symbol" />
@@ -971,11 +952,20 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
             if (card.kind === 'note') props.onEditContent(event.currentTarget.getBoundingClientRect())
             else setEditingField('title')
           }}
+            title={!props.virtualNoteGroup && props.selected ? localize('点击编辑', 'Click to edit') : undefined}
             onDoubleClick={(event) => event.stopPropagation()}>{displayTitle}</button>}
         {!props.minimal && card.noteArchivedAt && <div className="card-title-badges">
           {card.noteArchivedAt && <span className="card-type-badge directory">{localize('已归档', 'Archived')}</span>}
         </div>}
       </div>
+      {!props.minimal && props.virtualNoteGroup && card.sourceNoteId && <button type="button"
+        className="card-action-button icon-only virtual-note-source-action"
+        data-tooltip={localize('跳转到原始笔记', 'Go to original note')}
+        aria-label={localize('跳转到原始笔记', 'Go to original note')}
+        onClick={(event) => {
+          event.stopPropagation()
+          navigateToReference({ targetType: 'note', targetId: card.sourceNoteId as string })
+        }}><FileTextOutlined /></button>}
       {!props.minimal && !props.virtualNoteGroup && <button className="icon-button card-edit-button" data-card-editor-trigger
         onClick={(event) => props.onEdit(event.currentTarget.getBoundingClientRect())} title={localize("编辑卡片", "Edit card")} aria-label={localize("编辑卡片", "Edit card")}><MoreIcon /></button>}
       {!props.minimal && !props.virtualNoteGroup && !card.isDirectory && <button className={card.flagged ? 'flag-button active' : 'flag-button'} onClick={props.onFlag} title={localize("重要", "Important")} aria-label={localize("重要", "Important")}><FlagIcon filled={card.flagged} /></button>}
@@ -1084,15 +1074,6 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
                 <CardActionIcon name="focus" />
                 {hasFocusStats && <span>{formatFocusDecimal(pomodoroCount)}</span>}
               </button>)}
-            {card.kind === 'task' && !card.isDirectory && !card.repeatEnabled && <button
-              className={`card-action-button icon-only${noteRelationAnchor ? ' active' : ''}`}
-              onClick={(event) => {
-                event.stopPropagation()
-                const anchor = event.currentTarget.getBoundingClientRect()
-                setNoteRelationAnchor((current) => current ? null : anchor)
-              }} data-tooltip={localize('关联笔记', 'Link note')} aria-label={localize('关联笔记', 'Link note')}>
-              <FileTextOutlined />
-            </button>}
             <button className="card-action-button icon-only content-action" onClick={(event) => card.kind === 'note' ? props.onEditContent(event.currentTarget.getBoundingClientRect()) : startContentEdit(event.currentTarget)} data-tooltip={localize("编辑内容", "Edit details")} aria-label={localize("编辑内容", "Edit details")}><CardTextIcon /></button>
           </div>
           <div className="card-actions-tag">
@@ -1123,9 +1104,6 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
         </div>}
     </div>}
     {!props.minimal && props.children}
-    {noteRelationAnchor && <NoteReferencePicker anchor={noteRelationAnchor} targetTypes={['note']}
-      createLabel={localize('在当前看板新建关联笔记', 'Create linked note in this kanban')}
-      onCreate={createSupportingNote} onSelect={addSupportingNote} onClose={() => setNoteRelationAnchor(null)} />}
     {referencePreview && createPortal(<aside className="card-reference-preview app-floating-menu app-floating-menu-portal"
       style={{ left: Math.min(referencePreview.anchor.left, window.innerWidth - 370), top: Math.min(referencePreview.anchor.bottom + 6, window.innerHeight - 180) }}>
       <small>{referencePreview.reference.targetType === 'note_block' ? localize('笔记内容块', 'Note block')

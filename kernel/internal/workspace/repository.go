@@ -44,6 +44,13 @@ func open(filename string, writable bool) (*Repository, error) {
 	// workspace. Wait through short writer transactions instead of surfacing a
 	// transient SQLITE_BUSY as a failed title/content save.
 	query.Add("_pragma", "busy_timeout(5000)")
+	if writable {
+		// A deferred transaction can read successfully and then fail immediately
+		// with SQLITE_BUSY when upgrading to a writer while Electron commits a
+		// short app-state write. Acquire the reserved writer lock at BEGIN so the
+		// configured busy timeout can serialize the two processes safely.
+		query.Set("_txlock", "immediate")
+	}
 	dsn := (&url.URL{Scheme: "file", Path: absolute, RawQuery: query.Encode()}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -67,6 +74,9 @@ func open(filename string, writable bool) (*Repository, error) {
 func (repository *Repository) Writable() bool { return repository != nil && repository.writable }
 
 func (repository *Repository) ensureKernelSchema() error {
+	if err := repository.ensureCardCompatibilityColumns(); err != nil {
+		return err
+	}
 	var hadReminderSettings int
 	if err := repository.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='card_reminder_settings'`).Scan(&hadReminderSettings); err != nil {
 		return fmt.Errorf("inspect reminder settings schema: %w", err)
@@ -92,6 +102,12 @@ func (repository *Repository) ensureKernelSchema() error {
 			UNIQUE(card_id,anchor,offset_minutes));
 		CREATE INDEX IF NOT EXISTS idx_reminders_pending_time ON reminders(status,trigger_at,id);
 		CREATE INDEX IF NOT EXISTS idx_reminders_card ON reminders(card_id,status);
+		CREATE TABLE IF NOT EXISTS reminder_activity (
+			id TEXT PRIMARY KEY,reminder_id TEXT NOT NULL,card_id TEXT NOT NULL,project_id TEXT,title TEXT NOT NULL DEFAULT '',
+			anchor TEXT NOT NULL CHECK(anchor IN ('start','due')),scheduled_at TEXT NOT NULL,occurred_at TEXT NOT NULL,
+			kind TEXT NOT NULL CHECK(kind IN ('delivered','missed','snoozed')),read_at TEXT);
+		CREATE INDEX IF NOT EXISTS idx_reminder_activity_time ON reminder_activity(occurred_at DESC,id DESC);
+		CREATE INDEX IF NOT EXISTS idx_reminder_activity_unread ON reminder_activity(read_at,occurred_at DESC);
 		CREATE TABLE IF NOT EXISTS card_reminder_settings (
 			card_id TEXT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
 			specs_json TEXT NOT NULL DEFAULT '[]',updated_at TEXT NOT NULL,
@@ -107,6 +123,80 @@ func (repository *Repository) ensureKernelSchema() error {
 		if _, err = repository.db.Exec(`DELETE FROM metadata WHERE key IN ('sync_baseline_cursor','sync_baseline_complete')`); err != nil {
 			return fmt.Errorf("reset reminder sync baseline: %w", err)
 		}
+	}
+	return nil
+}
+
+// ensureCardCompatibilityColumns keeps the native kernel able to open older
+// Electron-created snapshots directly. iOS may download a workspace that has
+// not been opened by the current desktop release, so it cannot rely on the
+// Electron migration runner having introduced every compatibility mirror.
+func (repository *Repository) ensureCardCompatibilityColumns() error {
+	rows, err := repository.db.Query(`PRAGMA table_info(cards)`)
+	if err != nil {
+		return fmt.Errorf("inspect card schema: %w", err)
+	}
+	existing := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, dataType string
+		var notNull, primaryKey int
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return fmt.Errorf("inspect card schema: %w", err)
+		}
+		existing[name] = true
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("inspect card schema: %w", err)
+	}
+	columns := []struct{ name, definition string }{
+		{"board_id", "TEXT NOT NULL DEFAULT ''"}, {"parent_id", "TEXT"},
+		{"title", "TEXT NOT NULL DEFAULT ''"}, {"content", "TEXT NOT NULL DEFAULT ''"},
+		{"status", "TEXT NOT NULL DEFAULT 'in_progress'"}, {"flagged", "INTEGER NOT NULL DEFAULT 0"},
+		{"due_at", "TEXT"}, {"trigger_at", "TEXT"}, {"available_at", "TEXT"},
+		{"repeat_enabled", "INTEGER NOT NULL DEFAULT 0"}, {"sort", "REAL NOT NULL DEFAULT 0"},
+		{"created_at", "TEXT NOT NULL DEFAULT ''"}, {"updated_at", "TEXT NOT NULL DEFAULT ''"}, {"deleted_at", "TEXT"},
+		{"title_auto_generated", "INTEGER NOT NULL DEFAULT 0"},
+		{"reference_count", "INTEGER NOT NULL DEFAULT 0"},
+		{"kind", "TEXT NOT NULL DEFAULT 'task'"},
+		{"card_type", "TEXT NOT NULL DEFAULT 'task'"},
+		{"content_mode", "TEXT NOT NULL DEFAULT 'standard'"},
+		{"execution_status", "TEXT NOT NULL DEFAULT 'in_progress'"},
+		{"lifecycle_status", "TEXT NOT NULL DEFAULT 'normal'"},
+		{"generated_by_rule_id", "TEXT"}, {"source_note_id", "TEXT"},
+		{"source_note_block_id", "TEXT"}, {"source_note_missing", "INTEGER NOT NULL DEFAULT 0"},
+		{"note_archived_at", "TEXT"}, {"status_before_delete", "TEXT"}, {"status_changed_at", "TEXT"},
+		{"started_at", "TEXT"}, {"repeat_paused", "INTEGER NOT NULL DEFAULT 0"},
+		{"repeat_paused_at", "TEXT"}, {"repeat_instance", "INTEGER NOT NULL DEFAULT 0"},
+		{"is_directory", "INTEGER NOT NULL DEFAULT 0"}, {"repeat_interval", "INTEGER NOT NULL DEFAULT 1"},
+		{"repeat_unit", "TEXT NOT NULL DEFAULT 'day'"}, {"repeat_start", "TEXT"},
+		{"repeat_weekdays", "TEXT NOT NULL DEFAULT '[]'"}, {"repeat_month_days", "TEXT NOT NULL DEFAULT '[]'"},
+		{"repeat_auto_abandon_enabled", "INTEGER NOT NULL DEFAULT 0"},
+		{"repeat_auto_abandon_after", "INTEGER NOT NULL DEFAULT 1"},
+		{"repeat_due_enabled", "INTEGER NOT NULL DEFAULT 0"}, {"repeat_due_interval", "INTEGER NOT NULL DEFAULT 1"},
+		{"repeat_due_unit", "TEXT NOT NULL DEFAULT 'hour'"}, {"repeat_cycle_interval", "INTEGER"},
+		{"repeat_cycle_unit", "TEXT"}, {"child_mode", "TEXT NOT NULL DEFAULT 'parallel'"},
+		{"focus_minutes", "REAL NOT NULL DEFAULT 0"}, {"pomodoro_count", "REAL NOT NULL DEFAULT 0"},
+		{"record_version", "INTEGER NOT NULL DEFAULT 1"}, {"sync_revision", "INTEGER NOT NULL DEFAULT 0"},
+	}
+	for _, column := range columns {
+		if existing[column.name] {
+			continue
+		}
+		if _, err := repository.db.Exec(`ALTER TABLE cards ADD COLUMN ` + column.name + ` ` + column.definition); err != nil {
+			return fmt.Errorf("add card compatibility column %s: %w", column.name, err)
+		}
+	}
+	_, err = repository.db.Exec(`UPDATE cards SET
+		kind=COALESCE(NULLIF(kind,''),'task'), card_type=COALESCE(NULLIF(card_type,''),CASE WHEN kind='note' THEN 'note' ELSE 'task' END),
+		content_mode=COALESCE(NULLIF(content_mode,''),CASE WHEN kind='note' THEN 'note' ELSE 'standard' END),
+		execution_status=COALESCE(NULLIF(execution_status,''),CASE WHEN status='staged' THEN 'staged' WHEN status='done' THEN 'done' WHEN status='abandoned' THEN 'paused' ELSE 'in_progress' END),
+		lifecycle_status=COALESCE(NULLIF(lifecycle_status,''),CASE WHEN status='deleted' THEN 'deleted' ELSE 'normal' END),
+		repeat_weekdays=COALESCE(repeat_weekdays,'[]'),repeat_month_days=COALESCE(repeat_month_days,'[]')`)
+	if err != nil {
+		return fmt.Errorf("normalize card compatibility columns: %w", err)
 	}
 	return nil
 }

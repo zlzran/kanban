@@ -107,6 +107,43 @@ func TestKernelSyncStagesNotesAndAppliesCoreEntities(t *testing.T) {
 	}
 }
 
+func TestKernelSyncConsumesLegacyGlobalFocusCardPatch(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "sync-global-focus.sqlite")
+	createHabitFixture(t, filename)
+	db, err := sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE sync_inbox(change_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,operation TEXT NOT NULL,payload_json TEXT NOT NULL,device_id TEXT,changed_at TEXT NOT NULL,applied_at TEXT,apply_error TEXT);
+		CREATE TABLE sync_conflicts(id TEXT PRIMARY KEY,change_id TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,conflicting_fields_json TEXT NOT NULL,local_payload_json TEXT NOT NULL,remote_payload_json TEXT NOT NULL,created_at TEXT NOT NULL,resolved_at TEXT);
+		INSERT INTO sync_inbox(change_id,revision,entity_type,entity_id,operation,payload_json,device_id,changed_at,applied_at)
+		VALUES('legacy-global-focus',1,'card','__global_focus__','patch','{"focusMinutesDelta":3.2,"pomodoroCountDelta":0}','legacy-client','2026-10-14T12:00:00Z',NULL);`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository, err := OpenReadWrite(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+
+	result, err := repository.ApplyStagedCoreSync(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Applied != 1 || result.Remaining {
+		t.Fatalf("legacy global focus patch remained pending: %#v", result)
+	}
+	var appliedAt, applyError sql.NullString
+	if err = repository.db.QueryRow(`SELECT applied_at,apply_error FROM sync_inbox WHERE change_id='legacy-global-focus'`).Scan(&appliedAt, &applyError); err != nil {
+		t.Fatal(err)
+	}
+	if !appliedAt.Valid || applyError.String != "ignored_legacy_global_focus_patch" {
+		t.Fatalf("legacy global focus patch was not quarantined: applied=%#v error=%#v", appliedAt, applyError)
+	}
+}
+
 func TestRemoteLegacyTaskNoteParentBecomesSemanticRelation(t *testing.T) {
 	filename := filepath.Join(t.TempDir(), "sync-hierarchy.sqlite")
 	createCardFixture(t, filename)

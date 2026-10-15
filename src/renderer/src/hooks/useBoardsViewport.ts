@@ -5,7 +5,7 @@
 import { useEffect } from 'react'
 import type { SearchResultType } from '../../../shared/types'
 
-type AppView = 'boards' | 'inbox' | 'flagged' | 'overdue' | 'habits' | 'tags' | 'statistics' | 'settings'
+type AppView = 'boards' | 'inbox' | 'now' | 'flagged' | 'overdue' | 'habits' | 'tags' | 'statistics' | 'settings'
 
 export interface UseBoardsViewportParams {
   boardsViewportRef: React.MutableRefObject<HTMLDivElement | null>
@@ -36,12 +36,14 @@ export function useBoardsViewport(params: UseBoardsViewportParams): void {
       const element = document.querySelector<HTMLElement>(
         `[data-search-key="${locatedSearchResult.type}:${locatedSearchResult.id}"]`
       )
-      if (!element && attempts < 12) {
+      if (!element && attempts < 60) {
         attempts += 1
         timer = window.setTimeout(locate, 70)
         return
       }
-      if (!element) { setLocatedSearchResult(null); return }
+      // Location reveal is user-controlled. A query-backed card can take a
+      // moment to enter the DOM; timing out must never send the user back.
+      if (!element) return
       element.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' })
       element.classList.add('search-located-target')
       timer = window.setTimeout(() => {

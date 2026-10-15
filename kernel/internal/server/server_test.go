@@ -39,6 +39,9 @@ func (fakeWorkspace) LoadOverdueCards(workspace.OverdueCardQuery) (workspace.Glo
 func (fakeWorkspace) LoadImportantCards(workspace.ImportantCardQuery) (workspace.GlobalCardPage, error) {
 	return workspace.GlobalCardPage{}, nil
 }
+func (fakeWorkspace) LoadNowCards(workspace.NowCardQuery) (workspace.NowCardPage, error) {
+	return workspace.NowCardPage{}, nil
+}
 func (fakeWorkspace) LoadTagCards(workspace.TagCardQuery) (workspace.GlobalCardPage, error) {
 	return workspace.GlobalCardPage{}, nil
 }
@@ -139,7 +142,7 @@ func (fakeWorkspace) ApplyStagedCoreSync(int) (workspace.SyncApplyResult, error)
 	return workspace.SyncApplyResult{}, workspace.ErrReadOnly
 }
 func (fakeWorkspace) RecordSyncRuntimeStatus(*string) error { return workspace.ErrReadOnly }
-func (fakeWorkspace) LoadHabitPage(string, string) (workspace.HabitPage, error) {
+func (fakeWorkspace) LoadHabitPage(string, string, string, string) (workspace.HabitPage, error) {
 	return workspace.HabitPage{}, nil
 }
 func (fakeWorkspace) CreateHabit(string, workspace.HabitInput) (workspace.HabitMutationResult, error) {

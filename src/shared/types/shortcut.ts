@@ -6,6 +6,7 @@ export interface ShortcutSettings {
   planTabs: string
   boards: string
   important: string
+  habits: string
   tags: string
   settings: string
   plan: string
@@ -13,6 +14,7 @@ export interface ShortcutSettings {
   visitHistory: string
   projectFocus: string
   syncWorkspace: string
+  globalFocus: string
   newSiblingCard: string
   newChildCard: string
   editCardContent: string

@@ -19,11 +19,21 @@ import { probeObjectStore } from './objectStoreProbe'
 import { downloadLatestWorkspaceBootstrap, LogicalCheckpointTransport } from './logicalCheckpointTransport'
 import { inspectExistingVistaskDatabase } from '../storage/connection'
 import type { KernelWriteRuntime } from '../kernel/kernelWriteRuntime'
+import { CloudKitHelperClient } from './cloudKitHelperClient'
+import { CloudKitSyncTransport } from './cloudKitSyncTransport'
+import { CloudKitWorkspaceTransport, downloadCloudKitReferencedImages,
+  downloadLatestCloudKitBootstrap } from './cloudKitWorkspaceTransport'
 
 let runtime: BackgroundSync | null = null
 let configurationGeneration = 0
 let disposeProvider: (() => void) | null = null
-let activeProtocol: ObjectStoreSyncTransport | null = null
+type WorkspaceSyncProtocol = SyncTransport & {
+  prepare(workspaceId: string, workspaceName?: string): Promise<void>
+  discoverWorkspaces(): Promise<RemoteWorkspaceDescriptor[]>
+  hasRemoteData(workspaceId: string): Promise<boolean>
+  deleteRemoteWorkspace(workspaceId: string, name?: string): Promise<void>
+}
+let activeProtocol: WorkspaceSyncProtocol | null = null
 
 export function initializeSyncRuntime(notify: (changes: SyncEntityChange[]) => void,
   notifyState: (state: import('../../shared/types').SyncRuntimeState) => void, userDataPath: string,
@@ -110,9 +120,10 @@ export async function refreshConfiguredSyncTransport(): Promise<void> {
 
 export async function loadSyncConnectionInfo(): Promise<SyncConnectionInfo> {
   const config = await loadGlobalSyncProvider()
-  const adapter = config ? createSyncProviderAdapter(config) : null
-  return { configured: Boolean(adapter), provider: adapter?.type || null,
-    location: adapter?.formatLocation() || '', ...(config ? { details: safeS3Details(config) } : {}) }
+  if (!config) return { configured: false, provider: null, location: '' }
+  if (config.provider === 'icloud') return { configured: true, provider: 'icloud', location: 'iCloud' }
+  const adapter = createSyncProviderAdapter(config)
+  return { configured: true, provider: adapter.type, location: adapter.formatLocation(), details: safeS3Details(config) }
 }
 
 export async function configureS3Sync(value: unknown): Promise<SyncConnectionInfo> {
@@ -142,10 +153,15 @@ export async function configureS3Sync(value: unknown): Promise<SyncConnectionInf
 }
 
 function safeS3Details(config: SyncProviderConfig): NonNullable<SyncConnectionInfo['details']> {
+  if (config.provider !== 's3') throw new TypeError('S3 configuration expected')
   const suffix = config.accessKeyId.slice(-4)
   return { endpoint: config.endpoint, region: config.region, bucket: config.bucket, prefix: config.prefix,
     pathStyle: config.pathStyle, accessKeyIdHint: suffix ? `••••${suffix}` : '••••',
     hasSessionToken: Boolean(config.sessionToken) }
+}
+
+export async function configureICloudSync(): Promise<SyncConnectionInfo> {
+  throw new Error('当前版本暂未开放 iCloud 同步，请使用 S3 对象存储。')
 }
 
 export async function disconnectSyncConnection(): Promise<SyncConnectionInfo> {
@@ -156,6 +172,28 @@ export async function disconnectSyncConnection(): Promise<SyncConnectionInfo> {
 }
 
 async function installProvider(config: SyncProviderConfig, workspaceId: string, verifyAccess: boolean): Promise<void> {
+  if (config.provider === 'icloud') {
+    const helper = new CloudKitHelperClient()
+    const entities = new CloudKitSyncTransport(helper, config.deviceId)
+    const protocol = new CloudKitWorkspaceTransport(entities, helper, currentDatabase(), config.deviceId,
+      workspaceImageDirectory())
+    disposeProvider = () => protocol.destroy()
+    try {
+      if (verifyAccess && await helper.accountStatus() !== 'available') {
+        throw new Error('请先在系统设置中登录 iCloud。')
+      }
+      await protocol.prepare(workspaceId, getDatabaseInfo().workspaceName)
+    } catch (error) {
+      disposeProvider()
+      disposeProvider = null
+      throw error
+    }
+    if (await protocol.hasRemoteData(workspaceId)) markBaselineComplete()
+    activeProtocol = protocol
+    setProvider('icloud')
+    installSyncTransport(protocol)
+    return
+  }
   const adapter = createSyncProviderAdapter(config)
   const store = adapter.createObjectStore()
   const protocol = new ObjectStoreSyncTransport(store, adapter.deviceId)
@@ -200,15 +238,21 @@ function workspaceImageDirectory(): string { return join(getDatabaseInfo().works
 export async function listRemoteSyncWorkspaces(): Promise<RemoteWorkspaceDescriptor[]> {
   let protocol = activeProtocol
   let temporaryStore: ManagedSyncObjectStore | null = null
+  let temporaryCloud: CloudKitSyncTransport | null = null
   if (!protocol) {
     const config = await loadGlobalSyncProvider()
     if (!config) return []
-    const adapter = createSyncProviderAdapter(config)
-    temporaryStore = adapter.createObjectStore()
-    protocol = new ObjectStoreSyncTransport(temporaryStore, adapter.deviceId)
+    if (config.provider === 'icloud') {
+      temporaryCloud = new CloudKitSyncTransport(new CloudKitHelperClient(), config.deviceId)
+      protocol = temporaryCloud
+    } else {
+      const adapter = createSyncProviderAdapter(config)
+      temporaryStore = adapter.createObjectStore()
+      protocol = new ObjectStoreSyncTransport(temporaryStore, adapter.deviceId)
+    }
   }
   try { return await protocol.discoverWorkspaces() }
-  finally { temporaryStore?.destroy() }
+  finally { temporaryStore?.destroy(); temporaryCloud?.destroy() }
 }
 
 export async function importRemoteSyncWorkspace(value: unknown): Promise<string> {
@@ -218,7 +262,36 @@ export async function importRemoteSyncWorkspace(value: unknown): Promise<string>
   const existing = getWorkspaceSyncIdentities().find((workspace) => workspace.remoteWorkspaceId === remote.workspaceId)
   if (existing) return existing.workspaceId
   const config = await loadGlobalSyncProvider()
-  if (!config) throw new Error('S3 sync is not configured')
+  if (!config) throw new Error('Cloud sync is not configured')
+  if (config.provider === 'icloud') {
+    const helper = new CloudKitHelperClient()
+    let bootstrap: Awaited<ReturnType<typeof downloadLatestCloudKitBootstrap>> = null
+    try {
+      bootstrap = await downloadLatestCloudKitBootstrap(helper, remote.workspaceId)
+      if (bootstrap) {
+        const db = inspectExistingVistaskDatabase(bootstrap.databasePath)
+        let contents: unknown[] = []
+        try {
+          contents = (db.prepare("SELECT content FROM cards WHERE content LIKE '%vistask-attachment://image/%'")
+            .all() as Array<{ content: string }>).map((row) => row.content)
+          const hasBlocks = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='note_block_sync'").get())
+          if (hasBlocks) contents.push(...(db.prepare("SELECT block_json FROM note_block_sync WHERE block_json LIKE '%vistask-attachment://image/%'")
+            .all() as Array<{ block_json: string }>).map((row) => row.block_json))
+        } finally { db.close() }
+        await downloadCloudKitReferencedImages(helper, remote.workspaceId,
+          join(bootstrap.directoryPath, 'assets', 'images'), contents)
+      }
+      const localWorkspaceId = bootstrap
+        ? await installRemoteWorkspaceBootstrap(remote.name, remote.workspaceId,
+          bootstrap.directoryPath, bootstrap.through, 'cloudkit')
+        : await createRemoteWorkspaceShell(remote.name, remote.workspaceId)
+      await saveWorkspaceSyncEnabled(localWorkspaceId, true)
+      return localWorkspaceId
+    } finally {
+      if (bootstrap) await rm(bootstrap.directoryPath, { recursive: true, force: true }).catch(() => undefined)
+      helper.destroy()
+    }
+  }
   const adapter = createSyncProviderAdapter(config)
   const store = adapter.createObjectStore()
   let bootstrap: Awaited<ReturnType<typeof downloadLatestWorkspaceBootstrap>> = null
@@ -257,18 +330,26 @@ export async function deleteRemoteSyncWorkspace(value: unknown): Promise<boolean
   const remote = (await listRemoteSyncWorkspaces()).find((workspace) => workspace.workspaceId === value)
   if (!remote) throw new Error('Remote workspace is no longer available')
   const config = await loadGlobalSyncProvider()
-  if (!config) throw new Error('S3 sync is not configured')
+  if (!config) throw new Error('Cloud sync is not configured')
   const mappings = getWorkspaceSyncIdentities().filter((workspace) => workspace.remoteWorkspaceId === value)
   const currentIsMapped = mappings.some((workspace) => workspace.workspaceId === getDatabaseInfo().workspaceId)
   if (currentIsMapped) suspendSyncTransport()
-  const adapter = createSyncProviderAdapter(config)
-  const store = adapter.createObjectStore()
-  try {
-    await new ObjectStoreSyncTransport(store, adapter.deviceId).deleteRemoteWorkspace(value, remote.name)
-  } catch (error) {
-    if (currentIsMapped) await refreshConfiguredSyncTransport().catch(() => undefined)
-    throw error
-  } finally { store.destroy() }
+  if (config.provider === 'icloud') {
+    const protocol = new CloudKitSyncTransport(new CloudKitHelperClient(), config.deviceId)
+    try { await protocol.deleteRemoteWorkspace(value, remote.name) }
+    catch (error) {
+      if (currentIsMapped) await refreshConfiguredSyncTransport().catch(() => undefined)
+      throw error
+    } finally { protocol.destroy() }
+  } else {
+    const adapter = createSyncProviderAdapter(config)
+    const store = adapter.createObjectStore()
+    try { await new ObjectStoreSyncTransport(store, adapter.deviceId).deleteRemoteWorkspace(value, remote.name) }
+    catch (error) {
+      if (currentIsMapped) await refreshConfiguredSyncTransport().catch(() => undefined)
+      throw error
+    } finally { store.destroy() }
+  }
   for (const mapping of mappings) await saveWorkspaceSyncEnabled(mapping.workspaceId, false)
   if (currentIsMapped) setProvider(null)
   return true
@@ -283,7 +364,7 @@ export async function setWorkspaceSyncEnabled(value: unknown, enabledValue: unkn
   if (typeof value !== 'string' || typeof enabledValue !== 'boolean') throw new TypeError('Invalid workspace sync setting')
   const { workspaces, workspaceId } = getDatabaseInfo()
   if (!workspaces.some((workspace) => workspace.id === value)) throw new Error('Workspace is unavailable')
-  if (enabledValue && !await loadGlobalSyncProvider()) throw new Error('S3 sync is not configured')
+  if (enabledValue && !await loadGlobalSyncProvider()) throw new Error('Cloud sync is not configured')
   await saveWorkspaceSyncEnabled(value, enabledValue)
   if (value === workspaceId) await refreshConfiguredSyncTransport()
   return true
