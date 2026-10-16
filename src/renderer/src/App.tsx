@@ -3,6 +3,7 @@ import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffec
 import { cardExecutionPresentation, cardFilterStatus, cardStartBlockersFromExecutionContext, dateTimeInputValue, defaultRepeatStartValue } from './domain/cardLifecycle'
 import { useBoardAppOperations } from './operations/boardAppOperations'
 import type { ActiveWorkspaceCounts, BoardCardPageCursor, BoardCardPageQuery, BoardShell, CardExecutionContext, DataManagementLocateTarget, DataManagementRecord, FocusStatisticsSummary, GlobalCardPage, GlobalCardPageCursor, GlobalFocusStatistics, HabitStatisticsSummary, ProjectPrivacyState, ProjectStatusCardQuery, SearchResultType, TaskStatisticsSummary, VisitHistoryDestination } from '../../shared/types'
+import { isCardStatusPlacementReusable, type CardStatusPlacement } from '../../shared/utils/executionPresentation'
 import { APPLE_GLASS_THEME_ID, APPLE_GLASS_THEME_PALETTE, DEFAULT_FILTER, DEFAULT_PAGE_FILTER_SETTINGS, DEFAULT_THEME_PALETTE, DEFAULT_SHORTCUTS, INBOX_BOARD_ID, COLORS, NOTES_VIEW_ID, REPEAT_CHILD_DEFAULT_FILTER, STATUS_VIEW_ID, STATUS_VIEW_STATUSES, PRO_PRODUCT_ID, isProjectInboxBoardId, projectInboxBoardId } from '../../shared/constants'
 import { nextRepeatOccurrence, uid } from '../../shared/utils'
 import { isCardVisible } from '../../shared/utils/cardModel'
@@ -178,7 +179,7 @@ function App(): React.JSX.Element {
   const tagViewLoadingRef = useRef(false)
   const tagViewCursorRef = useRef<GlobalCardPageCursor | null>(null)
   const tagViewLoadMoreRef = useRef<(() => void) | null>(null)
-  const statusPlacementRef = useRef(new Map<string, { executionStatus: BoardCard['status']; displayStatus: keyof BoardFilter }>())
+  const statusPlacementRef = useRef(new Map<string, CardStatusPlacement>())
   const globalInteractionIds = useMemo(() => new Set<string>(), [])
   const [exactExecutionContextsById, setExactExecutionContextsById] = useState<Record<string, CardExecutionContext>>({})
   const exactExecutionContextsRef = useRef<Record<string, CardExecutionContext>>({})
@@ -1482,13 +1483,13 @@ function App(): React.JSX.Element {
         // execution facts. Task-view residency must never change this result.
         let status: keyof BoardFilter
         if (feedbackStatus) status = feedbackStatus
-        else if (cachedPlacement?.executionStatus === card.status) status = cachedPlacement.displayStatus
+        else if (isCardStatusPlacementReusable(cachedPlacement, card, blockerNow)) status = cachedPlacement.displayStatus
         else {
           const exact = exactExecutionContextsById[card.id]
           status = exact && card.status === 'in_progress'
             ? cardExecutionPresentation(state, card, exact, blockerNow).displayStatus
             : cardFilterStatus(state, card)
-          statusPlacementRef.current.set(card.id, { executionStatus: card.status, displayStatus: status })
+          statusPlacementRef.current.set(card.id, { executionStatus: card.status, displayStatus: status, evaluatedAt: blockerNow })
         }
         const bucket = cardsByStatus.get(status)
         if (bucket) bucket.push(card)
@@ -2124,9 +2125,9 @@ function App(): React.JSX.Element {
       if (!board.id.startsWith(`${STATUS_VIEW_ID}:${activeProjectId}:`)) return
       setDatabaseStatusCards((current) => [card, ...current.filter((candidate) => candidate.id !== card.id)])
       const displayStatus = board.id.slice(`${STATUS_VIEW_ID}:${activeProjectId}:`.length) as keyof BoardFilter
-      statusPlacementRef.current.set(card.id, { executionStatus: card.status, displayStatus })
+      statusPlacementRef.current.set(card.id, { executionStatus: card.status, displayStatus, evaluatedAt: blockerNow })
     })
-  }, [activeProjectId, openNewCard, showImportantNotice])
+  }, [activeProjectId, blockerNow, openNewCard, showImportantNotice])
 
   const completeInlineBoardEdit = useCallback(() => setInlineEditingBoardId(null), [])
   const completeInlineCardEdit = useCallback(() => setInlineEditingCardId(null), [])

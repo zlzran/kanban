@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cardExecutionPresentationFromBlockers } from '../../src/shared/utils/executionPresentation'
+import { cardExecutionPresentationFromBlockers, isCardStatusPlacementReusable } from '../../src/shared/utils/executionPresentation'
 import { cardFixture } from './cardFixture'
 
 test('recurrence instance placement and status control share exact waiting blockers', () => {
@@ -19,4 +19,15 @@ test('an executable in-progress card keeps the ordinary control presentation', (
   assert.deepEqual(cardExecutionPresentationFromBlockers(card, []), {
     displayStatus: 'in_progress', blockers: []
   })
+})
+
+test('a waiting placement expires when the blocker clock advances', () => {
+  const card = cardFixture({ id: 'future-card', availableAt: '2026-01-03T08:01:00.000Z' })
+  const placement = {
+    executionStatus: card.status,
+    displayStatus: 'waiting' as const,
+    evaluatedAt: Date.parse('2026-01-03T08:00:00.000Z')
+  }
+  assert.equal(isCardStatusPlacementReusable(placement, card, placement.evaluatedAt), true)
+  assert.equal(isCardStatusPlacementReusable(placement, card, Date.parse('2026-01-03T08:01:00.000Z')), false)
 })
