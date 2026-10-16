@@ -5,6 +5,7 @@ import {
   countsAsTaskStatistic,
   effectiveLifecycleOf,
   executionStatusOf,
+  generatedRecurrenceRuleIdOf,
   isCardVisible
 } from '../../src/shared/utils/cardModel'
 import { cardFixture } from './cardFixture'
@@ -59,4 +60,25 @@ test('a completed recurrence rule suppresses unfinished instances only', () => {
   assert.equal(isCardVisible(unfinished, cards), false)
   assert.equal(countsAsTaskStatistic(unfinished, cards), false)
   assert.equal(countsAsTaskStatistic(completed, cards), true)
+})
+
+test('generated recurrence ids are exposed only for generated task instances', () => {
+  assert.equal(generatedRecurrenceRuleIdOf(cardFixture({
+    repeatInstance: true, generatedByRuleId: 'rule-1'
+  })), 'rule-1')
+  assert.equal(generatedRecurrenceRuleIdOf(cardFixture({
+    repeatInstance: false, generatedByRuleId: 'rule-1'
+  })), 'rule-1')
+  assert.equal(generatedRecurrenceRuleIdOf(cardFixture({
+    repeatInstance: true, generatedByRuleId: null, parentId: 'rule-1'
+  })), null)
+  assert.equal(generatedRecurrenceRuleIdOf(cardFixture({
+    cardType: 'note', kind: 'note', contentMode: 'note', repeatInstance: true, generatedByRuleId: 'rule-1'
+  })), null)
+  assert.equal(generatedRecurrenceRuleIdOf(cardFixture({
+    cardType: 'directory', isDirectory: true, repeatInstance: true, generatedByRuleId: 'rule-1'
+  })), null)
+  assert.equal(generatedRecurrenceRuleIdOf(cardFixture({
+    cardType: 'recurrence_rule', repeatEnabled: true, repeatInstance: true, generatedByRuleId: 'rule-1'
+  })), null)
 })

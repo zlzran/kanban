@@ -26,6 +26,13 @@ export function lifecycleStatusOf(card: BoardCard): CardLifecycleStatus {
   return card.noteArchivedAt ? 'archived' : 'normal'
 }
 
+/** Returns the authoritative recurrence rule id only for generated task instances. */
+export function generatedRecurrenceRuleIdOf(card: BoardCard): string | null {
+  return cardTypeOf(card) === 'task' && card.generatedByRuleId
+    ? card.generatedByRuleId
+    : null
+}
+
 /**
  * Resolves inherited lifecycle without mutating descendants. A child keeps its
  * own status, which makes restoring a container lossless.
