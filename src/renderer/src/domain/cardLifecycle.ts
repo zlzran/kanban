@@ -292,5 +292,29 @@ export function cardFilterStatus(state: BoardState, card: BoardCard, at = Date.n
 export function cardFilterStatusFromBlockers(card: BoardCard, blockers: string[] | undefined): keyof BoardFilter {
   return card.status === 'in_progress' && Boolean(blockers?.length) ? 'waiting' : card.status
 }
+
+/**
+ * Keep query-backed status placement and the card control presentation on the
+ * same execution facts. Callers must not independently re-derive `waiting`:
+ * paged cards can be newer than the shared renderer index, while the exact
+ * context contains unloaded recurrence siblings, ancestors and dependencies.
+ */
+export function cardExecutionPresentation(
+  state: BoardState,
+  card: BoardCard,
+  context: import('../../../shared/types').CardExecutionContext | undefined,
+  at = Date.now()
+): { displayStatus: keyof BoardFilter; blockers: string[] } {
+  if (card.status !== 'in_progress') return cardExecutionPresentationFromBlockers(card, [])
+  const blockerState = context
+    ? { ...state, boards: [...state.boards.filter((board) => board.id !== context.board.id), context.board] }
+    : state
+  const blockers = (context
+    ? cardStartBlockersFromExecutionContext(blockerState, context, card.id, at)
+    : cardStartBlockers(blockerState, card.id, at))
+    .map((blocker) => blocker.message)
+  return cardExecutionPresentationFromBlockers(card, blockers)
+}
 import { formatLocalized, localize, localizeGeneratedName } from '../contexts/LanguageContext'
 import { cardTypeOf } from '../../../shared/utils/cardModel'
+import { cardExecutionPresentationFromBlockers } from '../../../shared/utils/executionPresentation'

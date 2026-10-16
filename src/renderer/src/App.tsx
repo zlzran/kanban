@@ -1,6 +1,6 @@
 import { activateLanguage, formatLocalized, localize, localizeGeneratedName } from './contexts/LanguageContext'
 import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { cardFilterStatus, cardStartBlockers, cardStartBlockersFromExecutionContext, dateTimeInputValue, defaultRepeatStartValue } from './domain/cardLifecycle'
+import { cardExecutionPresentation, cardFilterStatus, cardStartBlockersFromExecutionContext, dateTimeInputValue, defaultRepeatStartValue } from './domain/cardLifecycle'
 import { useBoardAppOperations } from './operations/boardAppOperations'
 import type { ActiveWorkspaceCounts, BoardCardPageCursor, BoardCardPageQuery, BoardShell, CardExecutionContext, DataManagementLocateTarget, DataManagementRecord, FocusStatisticsSummary, GlobalCardPage, GlobalCardPageCursor, GlobalFocusStatistics, HabitStatisticsSummary, ProjectPrivacyState, ProjectStatusCardQuery, SearchResultType, TaskStatisticsSummary, VisitHistoryDestination } from '../../shared/types'
 import { APPLE_GLASS_THEME_ID, APPLE_GLASS_THEME_PALETTE, DEFAULT_FILTER, DEFAULT_PAGE_FILTER_SETTINGS, DEFAULT_THEME_PALETTE, DEFAULT_SHORTCUTS, INBOX_BOARD_ID, COLORS, NOTES_VIEW_ID, REPEAT_CHILD_DEFAULT_FILTER, STATUS_VIEW_ID, STATUS_VIEW_STATUSES, PRO_PRODUCT_ID, isProjectInboxBoardId, projectInboxBoardId } from '../../shared/constants'
@@ -987,12 +987,7 @@ function App(): React.JSX.Element {
           || exact?.board.executionMode === 'serial'
           || Boolean(exact?.unfinishedDependencies.length)
         )) return undefined
-        const blockerState = exact
-          ? { ...state, boards: [...state.boards.filter((board) => board.id !== exact.board.id), exact.board] }
-          : state
-        const blockers = exact
-          ? cardStartBlockersFromExecutionContext(blockerState, exact, card.id, blockerNow).map((blocker) => blocker.message)
-          : cardStartBlockers(blockerState, card.id, blockerNow).map((blocker) => blocker.message)
+        const blockers = cardExecutionPresentation(state, card, exact, blockerNow).blockers
         cache.set(cardId, blockers)
         return blockers
       }
@@ -1490,12 +1485,9 @@ function App(): React.JSX.Element {
         else if (cachedPlacement?.executionStatus === card.status) status = cachedPlacement.displayStatus
         else {
           const exact = exactExecutionContextsById[card.id]
-          const exactState = exact
-            ? { ...state, boards: [...state.boards.filter((board) => board.id !== exact.board.id), exact.board] }
-            : state
           status = exact && card.status === 'in_progress'
-            ? cardStartBlockersFromExecutionContext(exactState, exact, card.id, blockerNow).length ? 'waiting' : 'in_progress'
-            : cardFilterStatus(exactState, card)
+            ? cardExecutionPresentation(state, card, exact, blockerNow).displayStatus
+            : cardFilterStatus(state, card)
           statusPlacementRef.current.set(card.id, { executionStatus: card.status, displayStatus: status })
         }
         const bucket = cardsByStatus.get(status)
