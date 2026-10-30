@@ -140,7 +140,7 @@ export class LogicalCheckpointTransport implements SyncTransport {
   /** Publish an internally consistent SQLite copy only as a new-device
    * bootstrap. Ordinary synchronization continues to use entity change packs. */
   private async publishBootstrap(identity: SyncIdentity, state: BuildState, createdAt: string): Promise<void> {
-    const path = join(tmpdir(), `vistask-bootstrap-${process.pid}-${randomBytes(8).toString('hex')}.sqlite`)
+    const path = join(tmpdir(), `yishankanban-bootstrap-${process.pid}-${randomBytes(8).toString('hex')}.sqlite`)
     try {
       await backup(this.target, path)
       const bytes = await readFile(path)
@@ -211,7 +211,7 @@ export async function downloadLatestWorkspaceBootstrap(objects: SyncObjectStore,
   const manifestBytes = await objects.get(pointer.manifestKey)
   if (!manifestBytes) throw new Error('The remote workspace snapshot is incomplete')
   const manifest = parseBootstrapManifest(manifestBytes, workspaceId, pointer.checkpointId)
-  const directoryPath = await mkdtemp(join(tmpdir(), 'vistask-remote-workspace-'))
+  const directoryPath = await mkdtemp(join(tmpdir(), 'yishankanban-remote-workspace-'))
   const databasePath = join(directoryPath, 'data.sqlite')
   const handle = await open(databasePath, 'wx', 0o600)
   const hash = createHash('sha256')
@@ -291,7 +291,7 @@ function parseState(value: unknown): BuildState {
     || !row.through || typeof row.through !== 'object') throw new TypeError('Invalid checkpoint state')
   return row
 }
-function workspacePrefix(workspaceId: string): string { return `vistask-sync/workspaces/${workspaceId}` }
+function workspacePrefix(workspaceId: string): string { return `yishankanban-sync/workspaces/${workspaceId}` }
 function checkpointPrefix(workspaceId: string, checkpointId: string): string {
   return `${workspacePrefix(workspaceId)}/checkpoints/${checkpointId}`
 }

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://cardex.local/contracts/kernel/v1/schema.json",
-  "title": "Cardex Kernel protocol v1",
+  "$id": "https://yishankanban.local/contracts/kernel/v1/schema.json",
+  "title": "YishanKanban Kernel protocol v1",
   "type": "object",
   "x-protocol-version": 1,
   "x-operations": [

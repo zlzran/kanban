@@ -1,12 +1,12 @@
 // 性能测试数据种子脚本
-// 生成一个独立的 Vistask 工作空间文件（SQLite），写入一个“性能测试”项目、若干看板和
+// 生成一个独立的 YishanKanban 工作空间文件（SQLite），写入一个“性能测试”项目、若干看板和
 // 大量带随机到期时间的任务卡片，用于压测渲染/计算性能。
 //
 // 用法：
 //   node scripts/seed-perf-cards.mjs --db <工作空间文件路径> [选项]
 //
 // 选项：
-//   --db <path>        目标 .vistask / .sqlite 文件路径（必填）。建议用一个全新文件。
+//   --db <path>        目标 .yishankanban / .sqlite 文件路径（必填）。建议用一个全新文件。
 //   --cards <n>        卡片总数，默认 100000
 //   --boards <n>       看板数量，卡片会尽量均分，默认 10
 //   --project <title>  项目标题，默认“性能测试”
@@ -14,8 +14,8 @@
 //   --force            允许写入一个已存在且非空的数据库（默认会拒绝，避免污染真实工作空间）
 //
 // 示例：
-//   node scripts/seed-perf-cards.mjs --db ~/Desktop/perf.vistask
-//   node scripts/seed-perf-cards.mjs --db ~/Desktop/perf.vistask --cards 200000 --boards 20
+//   node scripts/seed-perf-cards.mjs --db ~/Desktop/perf.yishankanban
+//   node scripts/seed-perf-cards.mjs --db ~/Desktop/perf.yishankanban --cards 200000 --boards 20
 //
 // 生成后，在应用里“打开工作空间”选择该文件即可。删除该文件不会影响你的真实数据。
 
@@ -170,6 +170,7 @@ const SCHEMA_DDL = `
   );
 
   CREATE INDEX IF NOT EXISTS idx_focus_records_completed_at ON focus_records(completed_at);
+  CREATE INDEX IF NOT EXISTS idx_focus_records_target_completed ON focus_records(target_type, target_id, completed_at DESC);
 `
 
 function parseArgs(argv) {

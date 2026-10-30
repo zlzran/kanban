@@ -1,10 +1,10 @@
 import Foundation
 import UserNotifications
 
-private let reminderPrefix = "cardex.reminder."
-private let reminderCategory = "CARDEX_CARD_REMINDER"
-private let responseQueueKey = "CardexReminderResponseQueue"
-private let registeredIDsKey = "CardexRegisteredReminderIDs"
+private let reminderPrefix = "yishankanban.reminder."
+private let reminderCategory = "YISHANKANBAN_CARD_REMINDER"
+private let responseQueueKey = "YishanKanbanReminderResponseQueue"
+private let registeredIDsKey = "YishanKanbanRegisteredReminderIDs"
 private let responseQueueLock = NSLock()
 
 private struct ScheduledReminder: Codable {
@@ -52,7 +52,7 @@ private final class ReminderNotificationDelegate: NSObject, UNUserNotificationCe
               let cardId = content.userInfo["cardId"] as? String else {
             completionHandler(); return
         }
-        let action = response.actionIdentifier == "CARDEX_SNOOZE_10" ? "snooze_10" : "open"
+        let action = response.actionIdentifier == "YISHANKANBAN_SNOOZE_10" ? "snooze_10" : "open"
         responseQueueLock.lock()
         defer { responseQueueLock.unlock() }
         var values = UserDefaults.standard.array(forKey: responseQueueKey) as? [[String: String]] ?? []
@@ -64,7 +64,7 @@ private final class ReminderNotificationDelegate: NSObject, UNUserNotificationCe
 
 private let reminderDelegate = ReminderNotificationDelegate()
 
-@_cdecl("vistask_reminder_notification_initialize")
+@_cdecl("yishankanban_reminder_notification_initialize")
 public func initializeReminderNotifications() {
     guard Bundle.main.bundleIdentifier != nil else { return }
     DispatchQueue.main.async { UNUserNotificationCenter.current().delegate = reminderDelegate }
@@ -107,9 +107,9 @@ private func replaceSchedule(_ request: ReminderRequest) -> UnsafeMutablePointer
         return encoded(ScheduleResult(scheduledIds: []))
     }
     let center = UNUserNotificationCenter.current()
-    let snooze = UNNotificationAction(identifier: "CARDEX_SNOOZE_10",
+    let snooze = UNNotificationAction(identifier: "YISHANKANBAN_SNOOZE_10",
         title: request.snoozeTitle ?? "Snooze 10 minutes", options: [])
-    let open = UNNotificationAction(identifier: "CARDEX_OPEN", title: request.openTitle ?? "Open", options: [.foreground])
+    let open = UNNotificationAction(identifier: "YISHANKANBAN_OPEN", title: request.openTitle ?? "Open", options: [.foreground])
     let categoriesSemaphore = DispatchSemaphore(value: 0)
     var categories = Set<UNNotificationCategory>()
     center.getNotificationCategories { existing in categories = existing; categoriesSemaphore.signal() }
@@ -157,7 +157,7 @@ private func replaceSchedule(_ request: ReminderRequest) -> UnsafeMutablePointer
     return encoded(ScheduleResult(scheduledIds: scheduledIds))
 }
 
-@_cdecl("vistask_reminder_notification_request")
+@_cdecl("yishankanban_reminder_notification_request")
 public func reminderNotificationRequest(_ raw: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
     guard let raw, let data = String(cString: raw).data(using: .utf8),
           let request = try? JSONDecoder().decode(ReminderRequest.self, from: data) else {

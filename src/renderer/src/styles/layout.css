@@ -251,7 +251,37 @@ body.sidebar-manager-open * { -webkit-app-region: no-drag !important; }
 .topbar h1 { margin: 0; color: #4a4d54; font-size: 15px; font-weight: 650; letter-spacing: -.015em; }
 .topbar-title > span { min-width: 18px; padding: 2px 5px; border-radius: 5px; color: #92959d; background: #eceef1; font-size: 9.5px; font-weight: 600; text-align: center; }
 
-.now-page-content { overflow: auto; padding-bottom: 32px; }
+.now-page-content { min-height: 0; overflow: hidden; }
+.now-view-host { min-height: 0; flex: 1; display: flex; flex-direction: column; }
+.now-view-host.hidden { display: none; }
+.now-reused-board { width: var(--board-width, 276px); min-width: var(--board-width, 276px); max-width: var(--board-width, 276px); height: auto; flex: 0 0 var(--board-width, 276px); overflow: hidden; max-height: min(720px, calc(100vh - 150px)); }
+.now-reused-board > .cards-list { width: 100%; min-width: 0; min-height: 150px; max-height: min(680px, calc(100vh - 190px)); overflow-x: hidden; overflow-y: auto !important; }
+.now-reused-board > .cards-list > .card-item { flex: 0 0 auto; }
+.now-reused-board .card-item,
+.now-reused-board .card-main-row,
+.now-reused-board .card-copy,
+.now-reused-board .card-content-row,
+.now-reused-board .card-content-wrap,
+.now-reused-board .card-inline-display,
+.now-reused-board .note-card-markdown { min-width: 0; max-width: 100%; }
+.now-reused-board .note-card .card-content-wrap,
+.now-reused-board .note-card-markdown { overflow-x: hidden; }
+.now-reused-board .card-content-row,
+.now-reused-board .card-reference-row,
+.now-reused-board .card-tags { width: calc(100% - 22px); }
+.now-reused-board .card-inline-display.title { overflow-wrap: anywhere; word-break: break-word; }
+.now-boards-viewport { width: 100%; height: 100%; overflow: auto; scrollbar-width: none; }
+.now-boards-viewport::-webkit-scrollbar { display: none; }
+.now-board-column { width: var(--board-width, 276px); min-width: var(--board-width, 276px); max-height: min(720px, calc(100vh - 150px)); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border); background: var(--board-surface); box-shadow: 0 4px 16px rgba(35,37,42,.04); }
+.now-board-header { min-height: var(--layout-board-header-height, 40px); flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; border-bottom: 1px solid #eeeef1; }
+.now-board-header h2 { min-width: 0; margin: 0; overflow: hidden; color: var(--text); font-size: 13px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.now-board-header > span { flex: 0 0 auto; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.now-board-list { min-height: 150px; display: flex; flex-direction: column; gap: var(--layout-card-gap, 7px); padding: var(--layout-card-inset, 8px); overflow-x: hidden; overflow-y: auto; scrollbar-width: none; }
+.now-board-list::-webkit-scrollbar { display: none; }
+.now-board-empty { min-height: 120px; display: grid; place-items: center; margin: 0; padding: 16px 8px; color: var(--muted); font-size: 11px; text-align: center; }
+.now-notes-board { order: -2; }
+.now-today-board { order: -1; }
+.now-page-content > .now-undo { flex: 0 0 auto; margin: 0 14px 8px; }
 .now-layout { width: 100%; display: grid; grid-template-columns: minmax(260px, 340px) minmax(480px, 1fr); gap: 20px; margin: 0; align-items: start; }
 .now-today-panel, .now-suggestions-panel { min-width: 0; padding: 12px; border: 0; background: transparent; }
 .now-today-panel { position: sticky; top: 0; }
@@ -262,7 +292,7 @@ body.sidebar-manager-open * { -webkit-app-region: no-drag !important; }
 .now-today-empty strong { color: var(--text); font-size: 13px; }
 .now-recent-notes { margin-top: 18px; padding-top: 8px; }
 .now-recent-notes > div { display: grid; gap: 7px; }
-.now-recent-note { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: center; gap: 9px; width: 100%; padding: 10px 11px; border: 0; border-radius: 9px; background: transparent; color: inherit; text-align: left; }
+.now-recent-note { flex: 0 0 auto; display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: center; gap: 9px; width: 100%; padding: 10px 11px; border: 0; border-radius: 9px; background: var(--preview-card-surface); color: inherit; text-align: left; }
 .now-recent-note:hover, .now-recent-note:focus-visible { background: var(--preview-card-hover-surface); }
 .now-recent-note > .anticon { color: var(--theme-accent, #3878d8); font-size: 15px; }
 .now-recent-note > span { display: grid; min-width: 0; gap: 3px; }
@@ -288,12 +318,12 @@ body.sidebar-manager-open * { -webkit-app-region: no-drag !important; }
 }
 .now-card:hover, .now-card:focus-within { background: var(--preview-card-hover-surface); box-shadow: 0 0 0 1px color-mix(in srgb, var(--control-primary) 18%, transparent); }
 .now-card.today { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--theme-accent, #3878d8) 72%, transparent); }
-.now-card-title { display: block; width: 100%; padding: 11px 108px 5px 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text); font: inherit; font-size: 13px; font-weight: 600; line-height: 1.45; text-align: left; }
+.now-card-title { display: block; width: 100%; padding: 11px 12px 5px; overflow-wrap: anywhere; border: 0; border-radius: 10px; background: transparent; color: var(--text); font: inherit; font-size: 13px; font-weight: 600; line-height: 1.45; text-align: left; }
 .now-card-reasons { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 3px; }
-.now-card > .now-card-reasons { margin: 0; padding: 0 108px 10px 12px; border: 0; }
+.now-card > .now-card-reasons { margin: 0; padding: 0 12px 5px; border: 0; }
 .now-card-reasons em { padding: 1px 0; border-radius: 0; background: transparent; color: var(--muted); font-size: 10px; font-style: normal; }
 .now-card-reasons em + em::before { content: '·'; margin-right: 5px; color: color-mix(in srgb, var(--muted) 62%, transparent); }
-.now-card-actions { position: absolute; top: 9px; right: 8px; display: flex; gap: 2px; padding: 0; border: 0; }
+.now-card-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px; padding: 0 8px 8px; border: 0; }
 .now-card-actions button { width: 26px; height: 26px; display: inline-grid; place-items: center; padding: 0; border: 0; border-radius: 7px; gap: 0; opacity: 0; pointer-events: none; transition: opacity .12s ease, background .12s ease; }
 .now-card:not(:hover):not(:focus-within) .now-card-actions button:disabled { opacity: 0; pointer-events: none; }
 .now-card-actions button:is(.now-add-today-action, .now-skip-action) { opacity: 1; pointer-events: auto; }

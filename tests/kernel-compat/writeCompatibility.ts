@@ -8,15 +8,15 @@ import { DatabaseSync } from 'node:sqlite'
 import { closeStorage, openDatabase, setDatabase } from '../../src/main/storage/connection'
 import { createBoard, createProject, createTag, patchBoard, patchProject, patchTag } from '../../src/main/storage/writer'
 
-const directory = mkdtempSync(join(tmpdir(), 'cardex-kernel-write-compat-'))
+const directory = mkdtempSync(join(tmpdir(), 'yishankanban-kernel-write-compat-'))
 const electronPath = join(directory, 'electron.sqlite')
 const kernelPath = join(directory, 'kernel.sqlite')
 const token = 'write-compatibility-token'
 let child: ChildProcess | null = null
 
 async function startKernel(): Promise<string> {
-  child = spawn(resolve('build/native/cardex-kernel'), ['--workspace', kernelPath, '--allow-writes'], {
-    env: { ...process.env, CARDEX_KERNEL_TOKEN: token }, stdio: ['ignore', 'pipe', 'pipe']
+  child = spawn(resolve('build/native/yishankanban-kernel'), ['--workspace', kernelPath, '--allow-writes'], {
+    env: { ...process.env, YISHANKANBAN_KERNEL_TOKEN: token }, stdio: ['ignore', 'pipe', 'pipe']
   })
   return await new Promise<string>((resolveReady, reject) => {
     if (!child?.stdout || !child.stderr) return reject(new Error('Kernel streams unavailable'))

@@ -5,12 +5,16 @@ import { OverflowIcon } from '../../components/icons/AppIcons'
 import type { Tag } from '../../../../shared/types'
 import { isProjectInboxBoardId } from '../../../../shared/constants'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
+import { usePagedCardExecutionFacts } from '../../hooks/usePagedCardExecutionFacts'
+import { boardPageLoadResetKey } from '../../../../shared/utils/cardPageQuery'
+import { boardLayoutStyle } from './boardLayout'
 
 export interface BoardsViewProps {
   visibleBoards: Board[]
   activeProjects: Project[]
   activeTags: Tag[]
   state: BoardState
+  now: number
   workspaceCardsById: Map<string, BoardCard>
   workspaceBoardsById: Map<string, Board>
   workspaceProjectsById: Map<string, Project>
@@ -99,6 +103,9 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
     onBoardDragEnter, onBoardDrop, onBoardDragEnd, onToggleCollapse,
     onStartFocus, onStartBoardFocus, onAddBoard
   } = props
+  const localExecutionCards = useMemo(() => isTagViewActive || isStatusViewActive || isNotesViewActive
+    ? [] : visibleBoards.flatMap((board) => board.cards), [visibleBoards, isTagViewActive, isStatusViewActive, isNotesViewActive])
+  const localExecution = usePagedCardExecutionFacts(localExecutionCards, state, props.now)
   const [boardStatistics, setBoardStatistics] = useState<Record<string, import('../../../../shared/types').BoardStatistics>>({})
   const materializeTarget = (event: React.SyntheticEvent<HTMLElement>): void => {
     if (!props.onMaterializeCard) return
@@ -112,7 +119,7 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
     if (!boardIds.length) { setBoardStatistics({}); return }
     let cancelled = false
     const timer = window.setTimeout(() => {
-      void workspaceRepository.flushPendingWrites().then(() => workspaceRepository.loadBoardStatistics(boardIds))
+      void workspaceRepository.loadBoardStatistics(boardIds)
         .then((statistics) => { if (!cancelled) setBoardStatistics(statistics) })
         .catch((error) => console.error('加载看板统计失败', error))
     }, 60)
@@ -174,18 +181,8 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
     return () => observer.disconnect()
   }, [boardsViewportRef])
 
-  const boardWidthValue = tunedBoardWidthPixels !== null && tunedBoardWidthPixels !== undefined
-    ? `${tunedBoardWidthPixels}px`
-    : state.displaySettings.boardWidth === 'auto' && fixedBoardColumns
-    ? `calc((100% - ${(fixedBoardColumns - 1) * (tunedBoardGapPixels ?? 10)}px) / ${fixedBoardColumns})`
-    : `${fixedBoardWidthPixels ?? 276}px`
-  const boardGap = tunedBoardGapPixels ?? 10
-  const boardRowWidth = state.displaySettings.boardWidth === 'auto' || state.displaySettings.boardColumns === 'auto' ? '100%'
-    : `${state.displaySettings.boardColumns * (tunedBoardWidthPixels ?? fixedBoardWidthPixels ?? 276) + (state.displaySettings.boardColumns - 1) * boardGap}px`
-
-  return <div className={`boards-stage page-content-region page-content-padded board-width-${state.displaySettings.boardWidth}${isStatusViewActive ? ' status-view-stage' : ''}`} style={{
-    '--board-width': boardWidthValue, '--board-row-width': boardRowWidth, '--board-gap': `${boardGap}px`
-  } as React.CSSProperties}>
+  return <div className={`boards-stage page-content-region page-content-padded board-width-${state.displaySettings.boardWidth}${isStatusViewActive ? ' status-view-stage' : ''}`}
+    style={boardLayoutStyle({ displaySettings: state.displaySettings, fixedBoardWidthPixels, fixedBoardColumns, tunedBoardWidthPixels, tunedBoardGapPixels })}>
     <div className="boards-viewport" ref={boardsViewportRef}>
       <section className={`boards-row${isStatusViewActive ? ' status-view-row' : ''}`} onPointerDownCapture={materializeTarget} onFocusCapture={materializeTarget}
         onScrollCapture={(event) => {
@@ -204,7 +201,8 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
           ensureCardId={ensureCardId}
           contextBoards={state.boards} contextProjects={state.projects}
           contextCardsById={workspaceCardsById} contextBoardsById={workspaceBoardsById} contextProjectsById={workspaceProjectsById}
-          startBlockers={startBlockersById}
+          startBlockers={isTagViewActive || isStatusViewActive || isNotesViewActive ? startBlockersById : localExecution.blockers}
+          executionChecks={localExecution.checks}
           virtual={isTagViewActive || isStatusViewActive}
           showTypeBadges={isTagViewActive || isStatusViewActive || isNotesViewActive}
           dragCardTargetId={dragCardTargetId} dragCardTargetBoardId={dragCardTargetBoardId}
@@ -254,7 +252,9 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
           onStartBoardFocus={onStartBoardFocus}
           hasMoreCards={props.hasMoreCardsByBoardId.has(board.id)
             && (!isStatusViewActive || board.id === statusPaginationBoardId)}
-          pageLoadResetKey={isStatusViewActive ? props.statusPageResetKey : undefined}
+          pageLoadResetKey={isStatusViewActive
+            ? props.statusPageResetKey
+            : boardPageLoadResetKey(board.filter, board.executionMode)}
           onLoadMoreCards={props.onLoadMoreCards}
           totalCardCount={props.cardCountsByBoardId[board.id]}
         />)}

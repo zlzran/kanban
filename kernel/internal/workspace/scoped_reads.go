@@ -205,7 +205,7 @@ func (repository *Repository) HasActiveProjectNotes(projectID string) (bool, err
 func (repository *Repository) LoadWorkspaceSummary() (WorkspaceSummary, error) {
 	var value WorkspaceSummary
 	err := repository.db.QueryRow(`SELECT (SELECT COUNT(*) FROM projects WHERE archived_at IS NULL AND deleted_at IS NULL),
-		(SELECT COUNT(*) FROM boards b JOIN projects p ON p.id=b.project_id WHERE b.status='active' AND p.archived_at IS NULL AND p.deleted_at IS NULL AND b.id<>'__cardex_inbox__' AND b.id NOT GLOB '__cardex_project_inbox__:*'),
+		(SELECT COUNT(*) FROM boards b JOIN projects p ON p.id=b.project_id WHERE b.status='active' AND p.archived_at IS NULL AND p.deleted_at IS NULL AND b.id<>'__yishankanban_inbox__' AND b.id NOT GLOB '__yishankanban_project_inbox__:*'),
 		(SELECT COUNT(*) FROM cards c JOIN boards b ON b.id=c.board_id LEFT JOIN projects p ON p.id=b.project_id WHERE c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.note_archived_at IS NULL AND c.status<>'deleted' AND b.status='active' AND (b.project_id='' OR (p.archived_at IS NULL AND p.deleted_at IS NULL)))`).Scan(&value.ProjectCount, &value.KanbanCount, &value.CardCount)
 	return value, err
 }

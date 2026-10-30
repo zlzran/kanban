@@ -6,7 +6,7 @@ import type { SyncIdentity, SyncOperation, SyncPullResult, SyncPushResult } from
 import type { SyncObjectStore } from './objectStore'
 
 const IMAGE_NAME = /^[a-f0-9]{64}\.(?:png|jpg|gif|webp|avif)$/
-const IMAGE_REFERENCE = /vistask-attachment:\/\/image\/([a-f0-9]{64}\.(?:png|jpg|gif|webp|avif))/g
+const IMAGE_REFERENCE = /yishankanban-attachment:\/\/image\/([a-f0-9]{64}\.(?:png|jpg|gif|webp|avif))/g
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
 /** Adds content-addressed note images to a provider-neutral entity transport.
@@ -80,7 +80,7 @@ function attachmentNames(values: unknown[]): string[] {
 }
 function attachmentKey(workspaceId: string, name: string): string {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(workspaceId) || !IMAGE_NAME.test(name)) throw new TypeError('Invalid attachment identity')
-  return `vistask-sync/workspaces/${workspaceId}/assets/images/${name}`
+  return `yishankanban-sync/workspaces/${workspaceId}/assets/images/${name}`
 }
 function validateImage(name: string, bytes: Uint8Array): void {
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_IMAGE_BYTES) throw new Error('Invalid note image size')

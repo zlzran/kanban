@@ -104,7 +104,7 @@ export function ProjectBar({ projects, privateProjectIds, activeProjectId, proje
             setDraggedProjectId(project.id)
             setDragTargetProjectId(null)
             event.dataTransfer.effectAllowed = 'move'
-            event.dataTransfer.setData('text/x-vistask-project', project.id)
+            event.dataTransfer.setData('text/x-yishankanban-project', project.id)
             setScaledDragPreview(event, event.currentTarget)
           }}
           onDragEnter={(event) => {

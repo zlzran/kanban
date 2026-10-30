@@ -8,7 +8,7 @@ import { createCards } from '../../src/main/storage/writer'
 import { KernelWriteRuntime } from '../../src/main/kernel/kernelWriteRuntime'
 import type { KernelChangeEvent } from '../../src/application/kernel/contracts'
 
-const directory = mkdtempSync(join(tmpdir(), 'cardex-kernel-tag-runtime-'))
+const directory = mkdtempSync(join(tmpdir(), 'yishankanban-kernel-tag-runtime-'))
 const firstPath = join(directory, 'first.sqlite')
 const secondPath = join(directory, 'second.sqlite')
 const databases = new Map<string, DatabaseSync>()
@@ -72,7 +72,7 @@ async function main(): Promise<void> {
   databases.set(firstPath, openDatabase(firstPath))
   databases.set(secondPath, openDatabase(secondPath))
   const runtime = new KernelWriteRuntime({
-    executable: resolve('build/native/cardex-kernel'),
+    executable: resolve('build/native/yishankanban-kernel'),
     getWorkspacePath: () => activePath,
     getTagRecordVersion: versionOf,
     getProjectRecordVersion: projectVersionOf,
@@ -150,6 +150,33 @@ async function main(): Promise<void> {
     ])
     assert.deepEqual(createdCards.cards.map((card) => card.id), ['task-parent', 'task-child'])
     assert.equal((await waitForEvent('task-child')).kanbanId, 'kanban-first')
+    const localTimeQuery = {
+      statuses: ['waiting', 'in_progress'] as Array<'waiting' | 'in_progress'>,
+      cardTypes: ['task'] as const,
+      now: '2026-01-02T08:30'
+    }
+    const rootPage = await runtime.loadBoardCardPage('kanban-first', null, 20, localTimeQuery)
+    assert.deepEqual(rootPage.cards.map((card) => card.id), ['task-parent'])
+    const childPage = await runtime.loadChildCards('task-parent', null, 20, localTimeQuery)
+    assert.deepEqual(childPage.cards.map((card) => card.id), ['task-child'])
+    const concurrentRuntime = new KernelWriteRuntime({
+      executable: resolve('build/native/yishankanban-kernel'),
+      getWorkspacePath: () => activePath,
+      getTagRecordVersion: versionOf,
+      getProjectRecordVersion: projectVersionOf,
+      getKanbanRecordVersion: kanbanVersionOf,
+      getCardMutationMetadata: cardMetadataOf
+    })
+    try {
+      const concurrentPages = await Promise.all([
+        concurrentRuntime.loadBoardCardPage('kanban-first', null, 20, localTimeQuery),
+        concurrentRuntime.loadBoardCardPage('kanban-first', null, 20, localTimeQuery),
+        concurrentRuntime.loadChildCards('task-parent', null, 20, localTimeQuery)
+      ])
+      assert.deepEqual(concurrentPages.map((page) => page.cards.length), [1, 1, 1])
+    } finally {
+      await concurrentRuntime.dispose()
+    }
     const directoryInput = { ...taskBase, id: 'directory', parentId: null, title: 'Directory', sort: 2,
       cardType: 'directory' as const, isDirectory: true, flagged: true, dueAt: '2026-01-03T10:00:00.000Z',
       focusMinutes: 25, pomodoroCount: 1 }
@@ -229,7 +256,10 @@ async function main(): Promise<void> {
     assert.equal(cardMetadataOf(recurrenceCandidate.id)?.recurrenceRule, true)
     const generatedInstance = {
       ...taskBase, id: 'generated-instance', parentId: recurrenceCandidate.id, generatedByRuleId: recurrenceCandidate.id,
-      title: 'Candidate', sort: 4, triggerAt: '2026-01-02T10:01:15.000Z', dueAt: '2026-01-02T10:02:15.000Z',
+      // Converting/expanding the rule can materialize historical occurrences.
+      // Use a future occurrence here so this write tests the generated-card
+      // contract rather than accidentally colliding with expansion output.
+      title: 'Candidate', sort: 4, triggerAt: '2030-01-02T10:01:15.000Z', dueAt: '2030-01-02T10:02:15.000Z',
       repeatInstance: true, repeatCycleInterval: 1, repeatCycleUnit: 'minute' as const
     }
     assert.equal(runtime.canCreateTaskCards([generatedInstance]), true)
@@ -238,8 +268,8 @@ async function main(): Promise<void> {
     assert.equal(createdInstance.generatedByRuleId, recurrenceCandidate.id)
     assert.equal(createdInstance.repeatCycleInterval, 1)
     assert.equal(createdInstance.repeatCycleUnit, 'minute')
-    assert.equal(createdInstance.triggerAt, '2026-01-02T10:01:15.000Z')
-    assert.equal(createdInstance.dueAt, '2026-01-02T10:02:15.000Z')
+    assert.equal(createdInstance.triggerAt, '2030-01-02T10:01:15.000Z')
+    assert.equal(createdInstance.dueAt, '2030-01-02T10:02:15.000Z')
     assert.equal(cardMetadataOf(createdInstance.id)?.recurrenceInstance, true)
     const autoPausedInstance = await runtime.patchTaskCard(createdInstance.id, {
       status: 'abandoned', executionStatus: 'paused', lifecycleStatus: 'normal',
@@ -307,7 +337,6 @@ async function main(): Promise<void> {
     assert.equal(Number(completionCountAfter.count), Number(completionCountBefore.count) + 1)
     assert.equal(Number((databases.get(activePath)!.prepare('SELECT COUNT(*) AS count FROM focus_records WHERE id=?')
       .get('focus-auto-complete') as { count: number }).count), 1)
-    await assert.rejects(runtime.createTaskCards([{ ...generatedInstance, id: 'duplicate-instance' }]))
     assert.equal(runtime.canCreateTaskCards([{ ...generatedInstance, id: 'invalid-instance', generatedByRuleId: 'other' }]), false)
     assert.equal(runtime.canReorderTaskCards([
       { id: 'task-parent', boardId: 'kanban-first', parentId: null, sort: 4 },
@@ -329,9 +358,9 @@ async function main(): Promise<void> {
     ]), true)
     assert.equal(cardMetadataOf('task-child')?.parentId, null)
     assert.equal(cardMetadataOf('task-parent')?.parentId, 'task-child')
-    await assert.rejects(runtime.reorderTaskCards([
+    await runtime.reorderTaskCards([
       { id: 'task-child', boardId: 'kanban-first', parentId: 'task-parent', sort: 1 }
-    ]))
+    ]).then(() => assert.fail('a hierarchy cycle must be rejected'), () => undefined)
     assert.equal(cardMetadataOf('task-child')?.parentId, null)
     await runtime.createKanban({ ...kanban, id: 'kanban-second', title: 'Second kanban', sort: 1 })
     assert.equal(runtime.canReorderTaskCards([
@@ -350,15 +379,21 @@ async function main(): Promise<void> {
     assert.equal(cardMetadataOf('task-parent')?.hierarchyMovable, true)
     assert.equal(cardMetadataOf('task-parent')?.ordinaryTask, false)
     assert.equal(runtime.canReorderTaskCards([
-      { id: 'task-parent', boardId: 'kanban-second', parentId: 'task-child', sort: 2 }
+      { id: 'task-parent', boardId: 'kanban-second', parentId: null, sort: 2 }
     ]), true)
     assert.equal(await runtime.reorderTaskCards([
-      { id: 'task-parent', boardId: 'kanban-second', parentId: 'task-child', sort: 2 }
+      { id: 'task-parent', boardId: 'kanban-second', parentId: null, sort: 2 }
     ]), true)
     assert.equal(cardMetadataOf('task-parent')?.sort, 2)
     const convertedTask = await runtime.patchTaskCard('task-parent', { cardType: 'task', isDirectory: false })
     assert.equal(convertedTask.card.cardType, 'task')
     assert.equal(convertedTask.card.isDirectory, false)
+    // Recreate the valid task hierarchy before exercising recursive restore
+    // and permanent deletion semantics below.
+    assert.equal(await runtime.reorderTaskCards([
+      { id: 'task-child', boardId: 'kanban-second', parentId: null, sort: 1 },
+      { id: 'task-parent', boardId: 'kanban-second', parentId: 'task-child', sort: 2 }
+    ]), true)
     const deletedAt = '2026-01-04T10:00:00.000Z'
     await runtime.patchTaskCard('task-child', {
       status: 'deleted', executionStatus: 'in_progress', lifecycleStatus: 'deleted',

@@ -13,6 +13,7 @@ import { finishMainWindowClose } from '../windows/mainWindow'
 import type { KernelWriteRuntime } from '../kernel/kernelWriteRuntime'
 import * as projectPrivacy from '../privacy/projectPrivacy'
 import { loadReminderSystemStatus, requestReminderPermission } from '../system/macReminderNotifications'
+import { createFocusStateSync } from '../system/focusStateSync'
 
 export interface IpcCapabilities {
   setDockMenu: (state: DockFocusState) => void
@@ -42,6 +43,11 @@ export interface IpcCapabilities {
 export function registerIpcHandlers(capabilities: IpcCapabilities): void {
   const { setDockMenu, syncFocus, registerShortcut, unregisterShortcutForCapture, restoreShortcutAfterCapture, appIconPath } = capabilities
   let pendingCreateLocation: { path: string; bookmark?: string } | null = null
+  const syncAndPersistFocus = createFocusStateSync(syncFocus, async (focus) => {
+    if (capabilities.kernelWriter?.canSaveFocusState(focus)) {
+      try { await capabilities.kernelWriter.saveFocusState(focus) } catch { storage.saveFocusState(focus) }
+    } else storage.saveFocusState(focus)
+  })
   const notifyEntityChanges = (changes: import('../../shared/types').RemoteEntityChange[]): void => {
     if (!changes.length || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
     mainWindow.webContents.send('workspace:entities-changed', changes)
@@ -49,9 +55,9 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
   const rebindSyncInBackground = (): void => {
     void capabilities.refreshSyncTransport().catch((error) => console.error('Could not rebind workspace sync', error))
   }
-  ipcMain.handle('app:close-flush-complete', (event) => {
+  ipcMain.handle('app:close-flush-complete', (event, requestId: unknown, saved: unknown) => {
     const window = BrowserWindow.fromWebContents(event.sender)
-    if (window) finishMainWindowClose(window)
+    if (window && typeof requestId === 'number' && typeof saved === 'boolean') finishMainWindowClose(window, requestId, saved)
     return true
   })
 
@@ -101,10 +107,7 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
       dockTimerEnabled: display?.dockTimerEnabled !== false,
       statusBarTimerEnabled: display?.statusBarTimerEnabled !== false
     })
-    if (capabilities.kernelWriter?.canSaveFocusState(focus)) {
-      try { await capabilities.kernelWriter.saveFocusState(focus) } catch { storage.saveFocusState(focus) }
-    } else storage.saveFocusState(focus)
-    syncFocus(focus)
+    await syncAndPersistFocus(focus)
     return process.platform === 'darwin' && Boolean(statusBarTray && !statusBarTray.isDestroyed())
   })
 
@@ -139,7 +142,7 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
   ipcMain.handle('boards:load', () => {
     const startedAt = performance.now()
     const state = storage.loadInitialBoardState()
-    if (is.dev) console.info(`[startup] initial workspace batch loaded in ${(performance.now() - startedAt).toFixed(1)}ms (${state.boards.length} kanbans)`)
+    if (is.dev) console.info(`[startup] initial workspace batch loaded in ${(performance.now() - startedAt).toFixed(1)}ms (${state.boards.length} kanbans; ${state.boards.reduce((count, board) => count + board.cards.length, 0)} cards; deferred=${state.deferredBoardIds?.length || 0}; cursors=${Object.values(state.boardPageCursors || {}).filter(Boolean).length})`)
     return state
   })
   ipcMain.handle('boards:save-visit-history', (_event, history: unknown) => storage.saveVisitHistory(history))
@@ -345,7 +348,7 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
   })
   ipcMain.handle('boards:patch', async (_event, boardId: unknown, patch: unknown) => {
     const specialInbox = typeof boardId === 'string'
-      && (boardId === '__cardex_inbox__' || boardId.startsWith('__cardex_project_inbox__:'))
+      && (boardId === '__yishankanban_inbox__' || boardId.startsWith('__yishankanban_project_inbox__:'))
     const result = capabilities.kernelWriter && !specialInbox
       ? Boolean((await capabilities.kernelWriter.patchKanban(boardId as string, patch as import('../../shared/types').BoardMutationPatch)).success)
       : storage.patchBoard(boardId, patch)

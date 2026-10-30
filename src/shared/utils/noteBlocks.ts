@@ -257,7 +257,7 @@ function escapeMarkdownText(value: string): string {
 }
 
 function referenceUrl(kind: 'ref' | 'embed', targetType: string, targetId: string): string {
-  return `vistask-${kind}://${targetType}/${encodeURIComponent(targetId)}`
+  return `yishankanban-${kind}://${targetType}/${encodeURIComponent(targetId)}`
 }
 
 function inlineProjection(content: NoteInlineContent[] = []): { markdown: string; plainText: string } {

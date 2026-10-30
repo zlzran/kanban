@@ -11,6 +11,7 @@ export const DEFAULT_PAGE_FILTER_SETTINGS: PageFilterSettings = {
   nowSkippedUntil: {},
   nowTodayDate: null,
   nowTodayCardIds: [],
+  nowBoardOrder: [],
   nowPrimaryCardId: null,
   nowPrimaryExpiresAt: null,
   habitView: 'week',

@@ -12,7 +12,7 @@ import (
 )
 
 var (
-	ErrInvalidWorkspace = errors.New("invalid Cardex workspace")
+	ErrInvalidWorkspace = errors.New("invalid YishanKanban workspace")
 	ErrInvalidCursor    = errors.New("invalid cursor")
 )
 
@@ -44,6 +44,10 @@ func open(filename string, writable bool) (*Repository, error) {
 	// workspace. Wait through short writer transactions instead of surfacing a
 	// transient SQLITE_BUSY as a failed title/content save.
 	query.Add("_pragma", "busy_timeout(5000)")
+	// Electron enables foreign keys for every workspace connection. The native
+	// kernel must use the same constraint behavior so permanent deletion cannot
+	// leave reminder, note-document, or other card-owned rows orphaned.
+	query.Add("_pragma", "foreign_keys(1)")
 	if writable {
 		// A deferred transaction can read successfully and then fail immediately
 		// with SQLITE_BUSY when upgrading to a writer while Electron commits a

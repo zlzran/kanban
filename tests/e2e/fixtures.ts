@@ -11,14 +11,14 @@ interface ElectronFixtures {
 
 export const test = base.extend<ElectronFixtures>({
   userDataPath: async ({}, use) => {
-    const directory = await mkdtemp(resolve(tmpdir(), 'vistask-e2e-'))
+    const directory = await mkdtemp(resolve(tmpdir(), 'yishankanban-e2e-'))
     try { await use(directory) } finally { await rm(directory, { recursive: true, force: true }) }
   },
   electronApp: async ({ userDataPath }, use) => {
     const app = await electron.launch({
       args: ['.', `--user-data-dir=${userDataPath}`],
       cwd: process.cwd(),
-      env: { ...process.env, VISTASK_TEST_FREE: '1', VISTASK_E2E: '1' }
+      env: { ...process.env, YISHANKANBAN_TEST_FREE: '1', YISHANKANBAN_E2E: '1' }
     })
     try { await use(app) } finally { await app.close() }
   },
@@ -27,7 +27,7 @@ export const test = base.extend<ElectronFixtures>({
     const actualUserDataPath = await electronApp.evaluate(({ app }) => app.getPath('userData'))
     expect(await realpath(actualUserDataPath)).toBe(await realpath(userDataPath))
     await page.waitForSelector('.app-shell')
-    await expect(page.getByText('Vistask 渲染时出现错误')).toHaveCount(0)
+    await expect(page.getByText('移山看板渲染时出现错误')).toHaveCount(0)
     await use(page)
   }
 })

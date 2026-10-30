@@ -8,8 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"cardex/kernel/internal/protocol"
-	"cardex/kernel/internal/workspace"
+	"yishankanban/kernel/internal/protocol"
+	"yishankanban/kernel/internal/workspace"
 )
 
 type fakeWorkspace struct{}

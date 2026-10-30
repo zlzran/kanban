@@ -48,6 +48,10 @@
 .card-item.focusing { border-color: #ee8b48; box-shadow: 0 0 0 2px #fff0e6; }
 .card-main-row { min-width: 0; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto auto; align-items: flex-start; gap: 6px; }
 .status-check { position: relative; width: 22px; height: 22px; flex: 0 0 22px; margin: 0 -4px; padding: 0; border: 0; border-radius: 6px; background: transparent; cursor: pointer; transition: background-color .12s ease, box-shadow .12s ease; }
+.status-check.execution-check-pending:disabled { cursor: progress; opacity: .55; }
+.status-check.execution-check-pending:not(:disabled)::before { border-color: var(--danger); }
+.card-copy > .execution-check, .now-card > .execution-check { display: block; width: auto; max-width: 100%; height: auto; padding: 3px 0; white-space: normal; text-align: left; font-size: 11px; color: var(--control-primary); }
+.card-copy > .execution-check:disabled, .now-card > .execution-check:disabled { color: var(--muted); }
 .status-check::before { content: ''; position: absolute; top: 50%; left: 50%; width: 14px; height: 14px; transform: translate(-50%, -50%); border: 1.35px solid #a9abb2; border-radius: 50%; background: #fff; transition: border-color .12s ease, background-color .12s ease; }
 .status-check:hover,
 .status-check:focus-visible { background-color: color-mix(in srgb, var(--control-soft-hover) 72%, transparent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--control-primary) 13%, transparent); outline: none; }
@@ -77,8 +81,9 @@
 .card-inline-display { width: 100%; display: block; padding: 2px; border: 1px solid transparent; border-radius: 5px; color: inherit; background: transparent; text-align: left; cursor: text; transition: color .12s, border-color .12s, background .12s; }
 .card-item.current-page-focus .card-inline-display:hover { color: #4e61ac; border-color: #d9def2; background: #f4f6fc; }
 .card-inline-display.title { color: #373940; font-size: 12px; font-weight: 700; line-height: 1.4; word-break: break-word; }
-.card-recurrence-id { min-width: 0; display: flex; gap: 3px; padding: 0 2px; overflow: hidden; color: var(--text-muted); font-size: calc(var(--font-tiny) - 1px); font-weight: 500; line-height: 1.3; }
-.card-recurrence-id > span { min-width: 0; overflow: hidden; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-overflow: ellipsis; white-space: nowrap; }
+.repeat-instance-title-id { position: relative; width: fit-content; max-width: 100%; display: block; margin: 0 2px; color: var(--text-muted, #8f9298); font-size: calc(var(--font-tiny) - 1px); font-weight: 500; letter-spacing: .01em; line-height: 1.3; white-space: nowrap; }
+.repeat-instance-title-id[data-tooltip]::after { content: attr(data-tooltip); position: absolute; z-index: 70; left: 0; bottom: calc(100% + 5px); padding: 5px 7px; border-radius: 5px; color: #fff; background: rgba(47, 51, 50, .94); box-shadow: 0 5px 14px rgba(25, 31, 29, .16); font-family: var(--hover-tooltip-font-family); font-size: var(--hover-tooltip-font-size); font-weight: var(--hover-tooltip-font-weight); line-height: var(--hover-tooltip-line-height); white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .12s ease 0s; }
+.repeat-instance-title-id[data-tooltip]:hover::after { opacity: 1; transition-delay: 1.2s !important; }
 .card-item.current-page-focus .card-inline-display.title[data-tooltip] { position: relative; }
 .card-item.current-page-focus .card-inline-display.title[data-tooltip]::after { content: attr(data-tooltip); position: absolute; z-index: 45; left: 50%; bottom: calc(100% + 6px); padding: 5px 7px; transform: translateX(-50%) translateY(2px); border-radius: 5px; color: #fff; background: rgba(47, 51, 50, .94); box-shadow: 0 5px 14px rgba(25, 31, 29, .16); font-family: var(--hover-tooltip-font-family); font-size: var(--hover-tooltip-font-size); font-weight: var(--hover-tooltip-font-weight); line-height: var(--hover-tooltip-line-height); white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .12s ease 0s, transform .12s ease 0s; }
 .card-item.current-page-focus .card-inline-display.title[data-tooltip]:hover::after { opacity: 1; transform: translateX(-50%) translateY(0); transition-delay: 1.2s !important; }
@@ -124,6 +129,10 @@
 .note-card-markdown ul,
 .note-card-markdown ol { margin: .35em 0 .55em; padding-left: 1.5em; }
 .note-card-markdown li { margin: .15em 0; }
+.note-card-markdown ul:has(> li > input[type='checkbox']) { padding-left: .25em; list-style: none; }
+.note-card-markdown li:has(> input[type='checkbox']) { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start; column-gap: 5px; list-style: none; }
+.note-card-markdown li > input[type='checkbox'] { width: 14px; height: 14px; margin: .15em 0 0; accent-color: var(--control-primary); pointer-events: none; }
+.note-card-markdown li:has(> input:checked) { color: var(--muted); text-decoration: line-through; }
 .note-card-markdown blockquote { margin: .45em 0; padding-left: .7em; border-left: 3px solid var(--control-border); color: #737a77; }
 .note-card-markdown code { padding: .08em .3em; border-radius: 3px; background: color-mix(in srgb, var(--control-primary) 8%, #ecefed); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .92em; }
 .note-card-markdown pre { max-width: 100%; margin: .45em 0; padding: .55em .65em; overflow-x: auto; border-radius: 5px; background: color-mix(in srgb, var(--control-primary) 7%, #ecefed); white-space: pre; }
@@ -212,6 +221,10 @@
 .card-actions { position: relative; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: end; gap: 2px; min-height: 24px; margin: 2px 0 0; overflow: visible; }
 .card-actions-left, .card-actions-right { min-width: 0; display: flex; align-items: center; gap: 2px; }
 .card-actions-left { flex-wrap: wrap; }
+.card-supplementary-actions { min-width: 0; display: flex; align-items: center; padding: 5px 8px 0; }
+.today-card-actions { width: 100%; display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.card-supplementary-actions .today-card-actions > .card-action-button { visibility: visible; width: auto; opacity: 1; pointer-events: auto; }
+.today-card-actions > .card-action-button span { white-space: nowrap; }
 .card-actions-right { flex: 0 0 auto; align-self: end; justify-self: end; justify-content: flex-end; white-space: nowrap; }
 .card-actions-middle { min-width: 0; display: contents; }
 .card-actions-optional { display: contents; }
@@ -699,7 +712,10 @@
 .card-start-state { display: inline-flex; align-items: center; width: fit-content; padding: 1px 5px; border-radius: 5px; font-size: var(--font-tiny); font-weight: 650; }
 .card-start-state.waiting { color: #8a7352; background: #f2ece1; }
 .card-start-state.available { color: color-mix(in srgb, var(--primary) 72%, #344); background: color-mix(in srgb, var(--primary) 13%, white); }
-.board-mode-indicator { position: relative; width: 22px; height: 22px; display: inline-grid; flex: 0 0 22px; place-items: center; border-radius: 0; color: #7b807d; background: transparent; box-shadow: none; filter: none; cursor: default; }
+.board-mode-indicator { position: relative; width: 22px; height: 22px; display: inline-grid; flex: 0 0 22px; place-items: center; padding: 0; border: 0; border-radius: 4px; color: #7b807d; background: transparent; box-shadow: none; filter: none; cursor: default; }
+button.board-mode-indicator { cursor: pointer; }
+button.board-mode-indicator:hover { background: color-mix(in srgb, var(--primary) 10%, transparent); }
+button.board-mode-indicator:focus-visible { outline: 2px solid var(--control-focus-ring); outline-offset: 1px; }
 .board-mode-indicator[data-tooltip]::after { content: attr(data-tooltip); position: absolute; z-index: 75; top: calc(100% + 6px); left: 50%; padding: 5px 7px; transform: translateX(-50%) translateY(-2px); border-radius: 5px; color: #fff; background: rgba(47,51,50,.94); box-shadow: 0 5px 14px rgba(25,31,29,.16); font-family: var(--hover-tooltip-font-family); font-size: var(--hover-tooltip-font-size); font-weight: var(--hover-tooltip-font-weight); line-height: var(--hover-tooltip-line-height); white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .12s ease 0s, transform .12s ease 0s; }
 .board-mode-indicator[data-tooltip]:hover::after { transform: translateX(-50%) translateY(0); opacity: 1; transition-delay: 1.2s; }
 .board-mode-indicator .execution-mode-icon { width: 17px; height: 17px; overflow: visible; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }

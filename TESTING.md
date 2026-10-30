@@ -1,8 +1,8 @@
-# Vistask testing
+# YishanKanban testing
 
 ## Electron end-to-end tests
 
-The Playwright suite launches the real built Electron application in a hidden background window. Every test receives a new temporary Electron `userData` directory, and the fixture verifies that the app is using that directory before the test can interact with it. The directory is removed after the test, so E2E runs do not read or modify the normal Vistask workspace registry.
+The Playwright suite launches the real built Electron application in a hidden background window. Every test receives a new temporary Electron `userData` directory, and the fixture verifies that the app is using that directory before the test can interact with it. The directory is removed after the test, so E2E runs do not read or modify the normal YishanKanban workspace registry.
 
 Run the release-style suite before committing a UI or persistence change:
 

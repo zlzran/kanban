@@ -7,7 +7,7 @@ const encoder = new TextEncoder(), decoder = new TextDecoder()
 export async function probeObjectStore(store: SyncObjectStore, deviceId: string): Promise<void> {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(deviceId)) throw new TypeError('Invalid sync device id')
   const token = crypto.randomUUID().replaceAll('-', '')
-  const prefix = `vistask-sync/probes/${deviceId}`
+  const prefix = `yishankanban-sync/probes/${deviceId}`
   const key = `${prefix}/${token}.txt`
   const body = encoder.encode(token)
   let created = false

@@ -8,16 +8,16 @@ type BlockReveal = { noteId: string; blockId: string }
 let pendingBlockReveal: BlockReveal | null = null
 
 export function navigateToReference(target: ReferenceNavigationTarget): void {
-  window.dispatchEvent(new CustomEvent<ReferenceNavigationTarget>('cardex:navigate-reference', { detail: target }))
+  window.dispatchEvent(new CustomEvent<ReferenceNavigationTarget>('yishankanban:navigate-reference', { detail: target }))
 }
 
 export function notifyReferenceRelationsChanged(): void {
-  window.dispatchEvent(new Event('cardex:reference-relations-changed'))
+  window.dispatchEvent(new Event('yishankanban:reference-relations-changed'))
 }
 
 export function requestBlockReveal(noteId: string, blockId: string): void {
   pendingBlockReveal = { noteId, blockId }
-  window.dispatchEvent(new CustomEvent<BlockReveal>('cardex:reveal-note-block', { detail: pendingBlockReveal }))
+  window.dispatchEvent(new CustomEvent<BlockReveal>('yishankanban:reveal-note-block', { detail: pendingBlockReveal }))
 }
 
 export function pendingRevealForNote(noteId: string): BlockReveal | null {

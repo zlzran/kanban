@@ -1,4 +1,4 @@
-# Vistask MAS sandbox test checklist
+# YishanKanban MAS sandbox test checklist
 
 Use the `mas-dev` build for this test. Start with a new test workspace so the
 App Sandbox container is tested instead of an existing development database.
@@ -7,7 +7,7 @@ App Sandbox container is tested instead of an existing development database.
 
 1. Run `npm run check:mas -- --development`.
 2. Run `npm run dist:mas:dev`.
-3. Run `npm run check:mas:artifact -- "/full/path/to/Vistask.app"`.
+3. Run `npm run check:mas:artifact -- "/full/path/to/YishanKanban.app"`.
 
 ## Interactive checks
 
@@ -24,12 +24,12 @@ App Sandbox container is tested instead of an existing development database.
 - Close and reopen the quick-inbox window and the main window. Confirm no blank
   renderer or permission error appears.
 - With a Sandbox Apple Account, confirm the Pro product
-  `com.seanran.vistask.pro` shows its localized price, completes a purchase,
+  `com.seanran.yishankanban.pro` shows its localized price, completes a purchase,
   unlocks immediately, and remains unlocked after relaunching.
 - Remove the local app data or test on another Mac, choose “Restore purchases”,
   and confirm the lifetime Pro unlock is restored.
 - In App Store Connect sandbox purchase history, refund the test purchase.
-  Relaunch or focus Vistask and confirm the entitlement warning appears. For a
+  Relaunch or focus YishanKanban and confirm the entitlement warning appears. For a
   normal background verification, confirm the app returns to free limits after
   the 24-hour safety window. For an immediate test, choose “Restore purchases”
   and confirm the app returns to free limits without deleting existing data.

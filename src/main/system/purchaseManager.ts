@@ -180,7 +180,7 @@ export async function initializePurchaseManager(userData: string): Promise<void>
   // as Pro by default so quota checks do not block normal development. The
   // explicit free-mode switch is intentionally ignored by every packaged app.
   if (!app.isPackaged) {
-    const forceFree = process.env.VISTASK_TEST_FREE === '1'
+    const forceFree = process.env.YISHANKANBAN_TEST_FREE === '1'
     publish({
       isPro: !forceFree,
       available: false,

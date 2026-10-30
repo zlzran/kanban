@@ -12,7 +12,7 @@
     <true/>
     <key>com.apple.developer.icloud-container-identifiers</key>
     <array>
-      <string>iCloud.com.seanran.vistask.sync</string>
+      <string>iCloud.com.seanran.yishankanban.sync</string>
     </array>
     <key>com.apple.developer.icloud-services</key>
     <array>

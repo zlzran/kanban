@@ -1,0 +1,46 @@
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { extname, join, relative } from 'node:path'
+
+const root = process.cwd()
+const roots = ['build', 'contracts', 'kernel', 'native', 'scripts', 'src', 'tests']
+const rootFiles = ['README.md', 'TESTING.md', 'package.json']
+const ignoredDirectories = new Set(['.git', 'node_modules', 'out', 'release', '.contract-test-dist'])
+const textExtensions = new Set(['.c', '.cc', '.css', '.go', '.h', '.html', '.json', '.md', '.mjs', '.pbxproj', '.plist', '.sh', '.swift', '.toml', '.ts', '.tsx', '.xcconfig', '.xcscheme'])
+const legacyPattern = /\bVistask\b|__cardex_(?:inbox|project_inbox)__|__CARDEX_INBOX__/gi
+const compatibilityFiles = new Set([
+  'src/main/storage/databaseManager.ts',
+  'src/main/storage/schema.ts',
+  'tests/contracts/brandInboxMigration.test.ts'
+])
+
+function filesBelow(directory) {
+  const absolute = join(root, directory)
+  try {
+    return readdirSync(absolute).flatMap((name) => {
+      const child = join(directory, name)
+      if (ignoredDirectories.has(name)) return []
+      const childAbsolute = join(root, child)
+      return statSync(childAbsolute).isDirectory() ? filesBelow(child) : [child]
+    })
+  } catch { return [] }
+}
+
+const violations = []
+const files = [...rootFiles, ...roots.flatMap(filesBelow)]
+for (const file of files) {
+  if (!textExtensions.has(extname(file)) || file === 'scripts/check-brand-migration.mjs') continue
+  const content = readFileSync(join(root, file), 'utf8')
+  for (const match of content.matchAll(legacyPattern)) {
+    if (compatibilityFiles.has(file)) continue
+    const line = content.slice(0, match.index).split('\n').length
+    violations.push(`${relative(root, join(root, file))}:${line}: ${match[0]}`)
+  }
+}
+
+if (violations.length) {
+  console.error('Legacy product branding escaped the compatibility boundary:')
+  for (const violation of violations) console.error(`  ${violation}`)
+  process.exit(1)
+}
+
+console.log('Brand migration boundary checks passed.')

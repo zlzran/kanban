@@ -20,7 +20,7 @@ type KernelChild = ChildProcessByStdio<null, Readable, Readable>
 export async function startKernel(executable: string, workspacePath: string, allowWrites = false): Promise<RunningKernel> {
   const token = randomBytes(32).toString('base64url')
   const child = spawn(executable, ['--workspace', workspacePath, ...(allowWrites ? ['--allow-writes'] : [])], {
-    env: { ...process.env, CARDEX_KERNEL_TOKEN: token },
+    env: { ...process.env, YISHANKANBAN_KERNEL_TOKEN: token },
     stdio: ['ignore', 'pipe', 'pipe']
   })
   const ready = await waitForReady(child)

@@ -324,9 +324,10 @@ export function expandRepeatCards(state: BoardState, at = new Date(), targetBoar
         cards = cards.map((card) => abandonIds.has(card.id)
           ? {
               ...card,
-              status: 'deleted',
-              lifecycleStatus: 'deleted',
-              statusBeforeDelete: 'in_progress',
+              status: 'abandoned',
+              executionStatus: 'paused',
+              lifecycleStatus: 'normal',
+              statusBeforeDelete: null,
               statusChangedAt: updatedAt,
               updatedAt
             }

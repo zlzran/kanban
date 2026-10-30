@@ -12,7 +12,7 @@ import { CloudKitSyncTransport, parseCloudKitCursor } from './cloudKitSyncTransp
 const LAST_CHECKPOINT_KEY = 'cloudkit_checkpoint_published_at'
 const CHECKPOINT_PERIOD_MS = 7 * 24 * 60 * 60_000
 const IMAGE_NAME = /^[a-f0-9]{64}\.(?:png|jpg|gif|webp|avif)$/
-const IMAGE_REFERENCE = /vistask-attachment:\/\/image\/([a-f0-9]{64}\.(?:png|jpg|gif|webp|avif))/g
+const IMAGE_REFERENCE = /yishankanban-attachment:\/\/image\/([a-f0-9]{64}\.(?:png|jpg|gif|webp|avif))/g
 
 /** Adds CloudKit CKAsset bootstrap/attachment handling around the ordinary
  * immutable entity transport. SQLite remains live only on the local device;
@@ -76,7 +76,7 @@ export class CloudKitWorkspaceTransport implements SyncTransport {
     if (heads.some((head) => head.deviceId !== this.deviceId
       && (sequences[head.deviceId] || 0) < head.latestSequence)) return false
     const through = Object.fromEntries(heads.map((head) => [head.deviceId, head.latestSequence]))
-    const directory = await mkdtemp(join(tmpdir(), 'vistask-cloudkit-bootstrap-'))
+    const directory = await mkdtemp(join(tmpdir(), 'yishankanban-cloudkit-bootstrap-'))
     const path = join(directory, 'data.sqlite')
     const createdAt = new Date().toISOString()
     const checkpointId = `${Date.now()}_${this.deviceId}_${randomBytes(5).toString('hex')}`
@@ -97,7 +97,7 @@ export class CloudKitWorkspaceTransport implements SyncTransport {
 export async function downloadLatestCloudKitBootstrap(helper: CloudKitHelperClient,
   workspaceId: string): Promise<{ directoryPath: string; databasePath: string; createdAt: string;
     through: Record<string, number> } | null> {
-  const directoryPath = await mkdtemp(join(tmpdir(), 'vistask-icloud-workspace-'))
+  const directoryPath = await mkdtemp(join(tmpdir(), 'yishankanban-icloud-workspace-'))
   const databasePath = join(directoryPath, 'data.sqlite')
   try {
     const result = await helper.downloadBootstrap(workspaceId, databasePath)

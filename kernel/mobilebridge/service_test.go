@@ -10,7 +10,7 @@ import (
 )
 
 func TestEmbeddedServiceLifecycleAndProjectRead(t *testing.T) {
-	service := NewService()
+	service := CreateService()
 	assertOK(t, service.Call("health", `{}`))
 	filename := filepath.Join(t.TempDir(), "mobile.sqlite")
 	database, err := sql.Open("sqlite", filename)
@@ -50,7 +50,7 @@ func TestEmbeddedServiceLifecycleAndProjectRead(t *testing.T) {
 }
 
 func TestEmbeddedServiceReadsSharedAppState(t *testing.T) {
-	service := NewService()
+	service := CreateService()
 	filename := filepath.Join(t.TempDir(), "mobile-app-state.sqlite")
 	database, err := sql.Open("sqlite", filename)
 	if err != nil {
@@ -89,7 +89,7 @@ func TestEmbeddedServiceReadsSharedAppState(t *testing.T) {
 }
 
 func TestEmbeddedServiceAcceptsHabitListRequest(t *testing.T) {
-	service := NewService()
+	service := CreateService()
 	filename := filepath.Join(t.TempDir(), "mobile-habits.sqlite")
 	database, err := sql.Open("sqlite", filename)
 	if err != nil {
@@ -133,7 +133,7 @@ func TestEmbeddedServiceAcceptsHabitListRequest(t *testing.T) {
 }
 
 func TestEmbeddedServiceAcceptsSystemInboxRequest(t *testing.T) {
-	service := NewService()
+	service := CreateService()
 	filename := filepath.Join(t.TempDir(), "mobile-inbox.sqlite")
 	database, err := sql.Open("sqlite", filename)
 	if err != nil {
@@ -164,7 +164,7 @@ func TestEmbeddedServiceAcceptsSystemInboxRequest(t *testing.T) {
 }
 
 func TestEmbeddedServicePersistsFocusState(t *testing.T) {
-	service := NewService()
+	service := CreateService()
 	filename := filepath.Join(t.TempDir(), "mobile-focus.sqlite")
 	database, err := sql.Open("sqlite", filename)
 	if err != nil {
@@ -202,7 +202,7 @@ func TestEmbeddedServicePersistsFocusState(t *testing.T) {
 }
 
 func TestEmbeddedServiceSavesCardReminders(t *testing.T) {
-	service := NewService()
+	service := CreateService()
 	filename := filepath.Join(t.TempDir(), "mobile-reminders.sqlite")
 	database, err := sql.Open("sqlite", filename)
 	if err != nil {

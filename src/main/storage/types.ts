@@ -212,6 +212,7 @@ export interface StoredState {
     nowSkippedUntil: Record<string, string>
     nowTodayDate: string | null
     nowTodayCardIds: string[]
+    nowBoardOrder: string[]
     nowPrimaryCardId: string | null
     nowPrimaryExpiresAt: string | null
     habitView: 'week' | 'month'

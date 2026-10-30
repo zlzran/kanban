@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -42,6 +43,37 @@ func TestDueRecurrenceRuleCursorMakesStableProgress(t *testing.T) {
 	end, err := repository.ListDueRecurrenceRules("2026-01-02T10:00", second[0].ID, 1)
 	if err != nil || len(end) != 0 {
 		t.Fatalf("cursor did not reach the end: %#v (%v)", end, err)
+	}
+}
+
+func TestCompletedAncestorSuppressesRecurrenceDiscoveryAndExpansion(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "blocked-recurrence.sqlite")
+	createCardFixture(t, filename)
+	repository, err := OpenReadWrite(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	_, err = repository.db.Exec(`INSERT INTO cards
+		(id,board_id,parent_id,title,card_type,status,execution_status,repeat_enabled,is_directory,repeat_interval,repeat_unit,
+		repeat_start,sort,created_at,updated_at) VALUES
+		('completed-parent','kanban-a',NULL,'Completed','directory','done','done',0,1,1,'day',NULL,10,'2026-01-01','2026-01-01'),
+		('nested-rule','kanban-a','completed-parent','Nested','recurrence_rule','in_progress','in_progress',1,1,1,'day',
+		'2026-01-01T08:00:00Z',11,'2026-01-01','2026-01-01')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	due, err := repository.ListDueRecurrenceRules("2026-01-02T10:00:00Z", "", 10)
+	if err != nil || len(due) != 0 {
+		t.Fatalf("completed ancestor exposed nested recurrence: %#v (%v)", due, err)
+	}
+	result, err := repository.ExpandRecurrenceRule("22222222-2222-4222-8222-222222222222", "nested-rule", 1, "2026-01-02T10:00:00Z")
+	if err != nil || len(result.Cards) != 0 || len(result.Events) != 0 {
+		t.Fatalf("completed ancestor allowed recurrence expansion: %#v (%v)", result, err)
+	}
+	var generated int
+	if err := repository.db.QueryRow(`SELECT COUNT(*) FROM cards WHERE generated_by_rule_id='nested-rule'`).Scan(&generated); err != nil || generated != 0 {
+		t.Fatalf("unexpected generated instances: %d (%v)", generated, err)
 	}
 }
 
@@ -111,6 +143,63 @@ func TestGeneratedRecurrenceInstanceDoesNotInheritRuleContent(t *testing.T) {
 	instance := generatedCardFromRule(rule, "2026-02-01T08:00:00Z", 1, "2026-02-01T08:00:00Z")
 	if instance.Title != rule.Title || instance.Content != "" || instance.GeneratedByRuleID == nil || *instance.GeneratedByRuleID != rule.ID {
 		t.Fatalf("unexpected generated recurrence instance: %#v", instance)
+	}
+}
+
+func TestRecurrenceRuleLifecycleIncludesDetachedGeneratedInstances(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "recurrence-lifecycle.sqlite")
+	createCardFixture(t, filename)
+	database, err := sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = database.Exec(`CREATE TABLE sync_outbox (operation_id TEXT PRIMARY KEY,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,
+		operation TEXT NOT NULL,payload_json TEXT NOT NULL,created_at TEXT NOT NULL,synced_at TEXT,coalesce_key TEXT,
+		base_revision INTEGER NOT NULL DEFAULT 0,entity_version INTEGER NOT NULL DEFAULT 1,device_id TEXT,
+		retry_count INTEGER NOT NULL DEFAULT 0,next_attempt_at TEXT,last_error TEXT);
+		CREATE UNIQUE INDEX idx_sync_outbox_pending_entity ON sync_outbox(coalesce_key) WHERE synced_at IS NULL AND coalesce_key IS NOT NULL;
+		INSERT INTO cards (id,board_id,parent_id,title,card_type,status,execution_status,lifecycle_status,status_before_delete,
+		status_changed_at,repeat_enabled,is_directory,repeat_interval,repeat_unit,repeat_start,sort,created_at,updated_at)
+		VALUES ('deleted-rule','kanban-a',NULL,'Rule','recurrence_rule','deleted','in_progress','deleted','in_progress',
+		'2026-02-01T10:00:00Z',1,1,1,'day','2026-02-01T08:00:00Z',20,'2026-02-01','2026-02-01');
+		INSERT INTO cards (id,board_id,parent_id,title,card_type,status,execution_status,lifecycle_status,status_before_delete,
+		status_changed_at,generated_by_rule_id,repeat_instance,trigger_at,repeat_cycle_interval,repeat_cycle_unit,sort,created_at,updated_at)
+		VALUES ('detached-instance','kanban-a',NULL,'Rule','task','deleted','in_progress','deleted','in_progress',
+		'2026-02-01T10:00:00Z','deleted-rule',1,'2026-02-01T08:00:00Z',1,'day',21,'2026-02-01','2026-02-01')`)
+	_ = database.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository, err := OpenReadWrite(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	restored, err := repository.RestoreTaskCard("33333333-3333-4333-8333-333333333333", "deleted-rule", 1)
+	if err != nil || len(restored.Events) != 2 {
+		t.Fatalf("recurrence branch restore failed: %#v (%v)", restored, err)
+	}
+	var ruleStatus, instanceStatus string
+	if err := repository.db.QueryRow(`SELECT status FROM cards WHERE id='deleted-rule'`).Scan(&ruleStatus); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.db.QueryRow(`SELECT status FROM cards WHERE id='detached-instance'`).Scan(&instanceStatus); err != nil {
+		t.Fatal(err)
+	}
+	if ruleStatus != "in_progress" || instanceStatus != "in_progress" {
+		t.Fatalf("unexpected restored statuses: %s/%s", ruleStatus, instanceStatus)
+	}
+	if _, err := repository.db.Exec(`UPDATE cards SET status='deleted',lifecycle_status='deleted',status_before_delete='in_progress',
+		status_changed_at='2026-02-01T11:00:00Z',record_version=record_version+1 WHERE id IN ('deleted-rule','detached-instance')`); err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := repository.PermanentlyDeleteTaskCard("44444444-4444-4444-8444-444444444444", "deleted-rule", 3)
+	if err != nil || len(deleted.Events) != 2 {
+		t.Fatalf("recurrence branch deletion failed: %#v (%v)", deleted, err)
+	}
+	var remaining int
+	if err := repository.db.QueryRow(`SELECT COUNT(*) FROM cards WHERE id IN ('deleted-rule','detached-instance')`).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("recurrence branch was not permanently removed: %d (%v)", remaining, err)
 	}
 }
 

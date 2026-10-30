@@ -8,7 +8,7 @@ if (process.platform !== 'darwin') process.exit(0)
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const sourceRoot = join(projectRoot, 'native', 'cloudkit-sync')
-const sharedSource = join(projectRoot, 'native', 'apple', 'CardexCloudSync', 'CardexCloudKitStore.swift')
+const sharedSource = join(projectRoot, 'native', 'apple', 'YishanKanbanCloudSync', 'YishanKanbanCloudKitStore.swift')
 const outputRoot = join(projectRoot, 'build', 'native')
 const temporaryRoot = join(outputRoot, '.cloudkit-build')
 const nodeIncludeCandidates = [

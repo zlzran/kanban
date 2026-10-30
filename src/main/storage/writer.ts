@@ -658,9 +658,11 @@ export function permanentlyDelete(type: unknown, id: unknown): boolean {
   try {
     if (type !== 'habit') enqueueSyncChange(target, type, id, 'delete', { permanentlyDeleted: true, deletedAt: new Date().toISOString() })
     if (type === 'project') {
+      target.prepare('DELETE FROM cards WHERE board_id IN (SELECT id FROM boards WHERE project_id = ?)').run(id)
       target.prepare('DELETE FROM boards WHERE project_id = ?').run(id)
       target.prepare('DELETE FROM projects WHERE id = ?').run(id)
     } else if (type === 'board') {
+      target.prepare('DELETE FROM cards WHERE board_id = ?').run(id)
       target.prepare('DELETE FROM boards WHERE id = ?').run(id)
     } else if (type === 'habit') {
       target.prepare('DELETE FROM habits WHERE id = ? AND deleted_at IS NOT NULL').run(id)
@@ -674,7 +676,7 @@ export function permanentlyDelete(type: unknown, id: unknown): boolean {
           SELECT id, ',' || id || ',' FROM cards WHERE id = ?
           UNION ALL
           SELECT child.id, branch.path || child.id || ','
-          FROM cards child JOIN branch ON child.parent_id = branch.id
+          FROM cards child JOIN branch ON child.parent_id = branch.id OR child.generated_by_rule_id = branch.id
           WHERE instr(branch.path, ',' || child.id || ',') = 0
         )
         DELETE FROM cards WHERE id IN (SELECT id FROM branch)
@@ -1510,7 +1512,7 @@ export function patchPageFilterSettings(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid page filter settings patch')
   const patch = value as Record<string, unknown>
   const allowed = new Set([
-    'collapsedCardIds', 'nowSkippedUntil', 'nowTodayDate', 'nowTodayCardIds', 'nowPrimaryCardId', 'nowPrimaryExpiresAt', 'habitView', 'settingsLocation', 'scheduleTab', 'calendarView', 'calendarProjectIds', 'scheduleProjectIds', 'overdueProjectIds', 'statisticsProjectIds',
+    'collapsedCardIds', 'nowSkippedUntil', 'nowTodayDate', 'nowTodayCardIds', 'nowBoardOrder', 'nowPrimaryCardId', 'nowPrimaryExpiresAt', 'habitView', 'settingsLocation', 'scheduleTab', 'calendarView', 'calendarProjectIds', 'scheduleProjectIds', 'overdueProjectIds', 'statisticsProjectIds',
     'calendarFilter', 'scheduleFilter', 'overdueFilter', 'calendarFlaggedOnly', 'scheduleFlaggedOnly', 'overdueFlaggedOnly',
     'importantProjectIds', 'tagProjectIds', 'tagFilter', 'childDisplaySettings', 'mergeRepeats', 'search'
   ])
@@ -1531,6 +1533,9 @@ export function patchPageFilterSettings(value: unknown): boolean {
   if (patch.nowTodayCardIds !== undefined && (!Array.isArray(patch.nowTodayCardIds)
     || patch.nowTodayCardIds.length > 100
     || patch.nowTodayCardIds.some((id) => typeof id !== 'string' || !id || id.length > 128))) throw new TypeError('Invalid Now card ids')
+  if (patch.nowBoardOrder !== undefined && (!Array.isArray(patch.nowBoardOrder)
+    || patch.nowBoardOrder.length > 20
+    || patch.nowBoardOrder.some((id) => typeof id !== 'string' || !id || id.length > 64))) throw new TypeError('Invalid Now kanban order')
   if (patch.nowPrimaryCardId !== undefined && patch.nowPrimaryCardId !== null
     && (typeof patch.nowPrimaryCardId !== 'string' || !patch.nowPrimaryCardId || patch.nowPrimaryCardId.length > 128)) throw new TypeError('Invalid Now primary card')
   if (patch.nowPrimaryExpiresAt !== undefined && patch.nowPrimaryExpiresAt !== null

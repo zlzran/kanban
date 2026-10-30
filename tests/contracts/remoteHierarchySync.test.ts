@@ -8,7 +8,7 @@ import { applyStagedRemoteChanges } from '../../src/main/storage/remoteSyncApply
 import { ensureSchema } from '../../src/main/storage/schema'
 
 test('legacy global focus card patches are consumed instead of retried forever', () => {
-  const database = new DatabaseSync(join(mkdtempSync(join(tmpdir(), 'cardex-global-focus-sync-')), 'workspace.sqlite'))
+  const database = new DatabaseSync(join(mkdtempSync(join(tmpdir(), 'yishankanban-global-focus-sync-')), 'workspace.sqlite'))
   ensureSchema(database)
   const now = '2026-10-14T12:00:00.000Z'
   database.prepare(`INSERT INTO sync_inbox
@@ -28,7 +28,7 @@ test('legacy global focus card patches are consumed instead of retried forever',
 })
 
 test('remote legacy task-note parent is detached and converted to a syncable relation', () => {
-  const database = new DatabaseSync(join(mkdtempSync(join(tmpdir(), 'cardex-remote-hierarchy-')), 'workspace.sqlite'))
+  const database = new DatabaseSync(join(mkdtempSync(join(tmpdir(), 'yishankanban-remote-hierarchy-')), 'workspace.sqlite'))
   ensureSchema(database)
   const now = '2026-10-08T00:00:00.000Z'
   database.prepare(`INSERT INTO projects(id,title,color,sort,created_at,updated_at)
@@ -60,7 +60,7 @@ test('remote legacy task-note parent is detached and converted to a syncable rel
 })
 
 test('remote hierarchy changes that create a cycle become explicit conflicts', () => {
-  const database = new DatabaseSync(join(mkdtempSync(join(tmpdir(), 'cardex-remote-cycle-')), 'workspace.sqlite'))
+  const database = new DatabaseSync(join(mkdtempSync(join(tmpdir(), 'yishankanban-remote-cycle-')), 'workspace.sqlite'))
   ensureSchema(database)
   const now = '2026-10-08T00:00:00.000Z'
   database.prepare(`INSERT INTO projects(id,title,color,sort,created_at,updated_at)
@@ -86,7 +86,7 @@ test('remote hierarchy changes that create a cycle become explicit conflicts', (
 })
 
 test('different relation ids cannot bind one task to two source slots', () => {
-  const database = new DatabaseSync(join(mkdtempSync(join(tmpdir(), 'cardex-remote-relation-')), 'workspace.sqlite'))
+  const database = new DatabaseSync(join(mkdtempSync(join(tmpdir(), 'yishankanban-remote-relation-')), 'workspace.sqlite'))
   ensureSchema(database)
   const now = '2026-10-08T00:00:00.000Z'
   database.prepare(`INSERT INTO projects(id,title,color,sort,created_at,updated_at)
@@ -116,7 +116,7 @@ test('different relation ids cannot bind one task to two source slots', () => {
 })
 
 test('an acknowledged local field still conflicts with a stale remote edit while other fields merge', () => {
-  const database = new DatabaseSync(join(mkdtempSync(join(tmpdir(), 'cardex-field-clock-')), 'workspace.sqlite'))
+  const database = new DatabaseSync(join(mkdtempSync(join(tmpdir(), 'yishankanban-field-clock-')), 'workspace.sqlite'))
   ensureSchema(database)
   const now = '2026-10-08T00:00:00.000Z'
   database.prepare(`INSERT INTO projects(id,title,color,sort,created_at,updated_at)

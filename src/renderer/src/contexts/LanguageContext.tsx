@@ -41,7 +41,7 @@ const GENERATED_NAMES: Record<string, readonly [chinese: string, english: string
   '默认项目': ['默认项目', 'Default project'],
   '未命名项目': ['未命名项目', 'Untitled project'],
   '未命名看板': ['未命名看板', 'Untitled board'],
-  '__CARDEX_INBOX__': ['收件箱', 'Inbox'],
+  '__YISHANKANBAN_INBOX__': ['收件箱', 'Inbox'],
   '未命名': ['未命名', 'Untitled'],
   '无标题': ['无标题', 'Untitled'],
   '未命名标签': ['未命名标签', 'Untitled tag'],
@@ -71,7 +71,7 @@ const LanguageContext = createContext<LanguageContextValue>({
 
 export function LanguageProvider({ language, children }: { language: AppLanguage; children: ReactNode }): React.JSX.Element {
   activateLanguage(language)
-  document.title = 'Vistask'
+  document.title = language === 'en' ? 'Yishan Kanban' : '移山看板'
   const value = useMemo<LanguageContextValue>(() => ({
     language,
     t: (chinese, english) => language === 'en' ? english : chinese,

@@ -121,3 +121,160 @@ test('note task actions stay available without card-note conversion entries', as
   await expect(mainPage.getByRole('button', { name: '笔记视图' })).toHaveClass(/active/)
   await expect(mainPage.getByRole('textbox', { name: '笔记标题' })).toHaveValue('待办按钮笔记')
 })
+
+test('non-empty note todos create and bind their task automatically', async ({ mainPage }) => {
+  await mainPage.getByRole('button', { name: '添加项目' }).click()
+  const projectTitle = mainPage.getByRole('textbox', { name: '重命名项目' })
+  await projectTitle.fill('待办自动绑定测试')
+  await projectTitle.press('Enter')
+  const boardId = await mainPage.evaluate(async () => {
+    const state = await window.api.loadBoards()
+    const project = state.projects.find((candidate) => candidate.title === '待办自动绑定测试')
+    const board = state.boards.find((candidate) => candidate.projectId === project?.id)
+    if (!board) throw new Error('Could not find auto-binding test kanban')
+    return board.id
+  })
+  const noteId = randomUUID()
+  const timestamp = new Date().toISOString()
+  const note = cardFixture({ id: noteId, boardId, title: '自动绑定笔记', kind: 'note', cardType: 'note',
+    contentMode: 'note', executionStatus: 'staged', status: 'staged', createdAt: timestamp, updatedAt: timestamp })
+  await mainPage.evaluate(async ({ note }) => {
+    await window.api.createCards([note])
+    await window.api.saveNoteBlockDocument(note.id, {
+      document: { version: 1, documentId: note.id, blocks: [{ id: 'auto-list', type: 'task_list', children: [{
+        id: 'auto-item', type: 'task_list_item', props: { checked: false },
+        children: [{ id: 'auto-text', type: 'paragraph' }]
+      }] }] },
+      markdownProjection: '- [ ] ', plainTextProjection: '', expectedRevision: 0
+    })
+  }, { note })
+
+  await mainPage.reload()
+  await mainPage.getByRole('button', { name: '笔记视图' }).click()
+  await mainPage.locator('.notes-title-select').filter({ hasText: '自动绑定笔记' }).first().click()
+  const item = mainPage.locator('li[data-type="taskItem"][data-id="auto-item"]')
+  await item.locator('p').click()
+  await mainPage.keyboard.type('自动创建的任务')
+  await expect(item).toHaveAttribute('data-bound-state', 'bound')
+  await item.locator('.note-task-binding-action').click()
+  const menu = mainPage.locator('.note-task-binding-menu')
+  await expect(menu.getByRole('button', { name: '打开任务' })).toBeVisible()
+  await expect(menu.getByRole('button', { name: '绑定任务' })).toHaveCount(0)
+})
+
+test('confirming one empty bound todo preserves the rest of the note', async ({ mainPage }) => {
+  await mainPage.getByRole('button', { name: '添加项目' }).click()
+  const projectTitle = mainPage.getByRole('textbox', { name: '重命名项目' })
+  await projectTitle.fill('待办删除范围测试')
+  await projectTitle.press('Enter')
+
+  const target = await mainPage.evaluate(async () => {
+    const state = await window.api.loadBoards()
+    const project = state.projects.find((candidate) => candidate.title === '待办删除范围测试')
+    const board = state.boards.find((candidate) => candidate.projectId === project?.id)
+    if (!project || !board) throw new Error('Could not find the todo deletion test kanban')
+    return { boardId: board.id }
+  })
+  const noteId = randomUUID()
+  const taskId = randomUUID()
+  const timestamp = new Date().toISOString()
+  const note = cardFixture({
+    id: noteId,
+    boardId: target.boardId,
+    title: '不能被删除的笔记',
+    kind: 'note',
+    cardType: 'note',
+    contentMode: 'note',
+    executionStatus: 'staged',
+    status: 'staged',
+    createdAt: timestamp,
+    updatedAt: timestamp
+  })
+  const task = cardFixture({
+    id: taskId,
+    boardId: target.boardId,
+    title: '删除目标待办',
+    sourceNoteId: noteId,
+    sourceNoteBlockId: 'delete-item',
+    sourceNoteMissing: false,
+    createdAt: timestamp,
+    updatedAt: timestamp
+  })
+  await mainPage.evaluate(async ({ note, task }) => {
+    await window.api.createCards([note, task])
+    await window.api.saveNoteBlockDocument(note.id, {
+      document: {
+        version: 1,
+        documentId: note.id,
+        blocks: [{
+          id: 'todo-list',
+          type: 'task_list',
+          children: [{
+            id: 'delete-item',
+            type: 'task_list_item',
+            props: { checked: false, bindingState: 'active', reopenStatus: 'staged', boundTaskId: task.id, boundTaskTitle: task.title },
+            children: [{ id: 'delete-text', type: 'paragraph', content: [{ type: 'text', text: '删除目标待办' }] }]
+          }, {
+            id: 'other-empty-item',
+            type: 'task_list_item',
+            props: { checked: false },
+            children: [{ id: 'other-empty-text', type: 'paragraph' }]
+          }]
+        }, {
+          id: 'preserved-paragraph',
+          type: 'paragraph',
+          content: [{ type: 'text', text: '必须保留的正文' }]
+        }]
+      },
+      markdownProjection: '- [ ] 删除目标待办\n- [ ] \n\n必须保留的正文',
+      plainTextProjection: '删除目标待办\n必须保留的正文',
+      expectedRevision: 0
+    })
+  }, { note, task })
+
+  await mainPage.reload()
+  await mainPage.getByRole('button', { name: '笔记视图' }).click()
+  await mainPage.locator('.notes-title-select').filter({ hasText: '不能被删除的笔记' }).first().click()
+
+  const editor = mainPage.locator('.note-block-prosemirror')
+  const targetText = editor.locator('li[data-type="taskItem"]').filter({ hasText: '删除目标待办' }).locator('p').first()
+  await targetText.selectText()
+  await mainPage.keyboard.press('Backspace')
+  await expect(mainPage.getByRole('dialog', { name: '确认取消卡片' })).toHaveCount(0)
+  await mainPage.getByRole('textbox', { name: '笔记标题' }).click()
+
+  const confirmation = mainPage.getByRole('dialog', { name: '删除空白待办？' })
+  await expect(confirmation).toBeVisible()
+  await confirmation.getByRole('button', { name: '删除', exact: true }).click()
+  await expect(confirmation).toHaveCount(0)
+  await expect(mainPage.getByRole('dialog', { name: '删除空白待办？' })).toHaveCount(0)
+  await expect(editor.getByText('必须保留的正文', { exact: true })).toBeVisible()
+  await expect(editor.locator('li[data-type="taskItem"]')).toHaveCount(1)
+  await expect(mainPage.getByRole('textbox', { name: '笔记标题' })).toHaveValue('不能被删除的笔记')
+  await expect.poll(async () => mainPage.evaluate(async (taskId) => {
+    const context = await window.api.loadCardContext(taskId)
+    const card = context?.board.cards.find((candidate) => candidate.id === taskId)
+    return card?.lifecycleStatus === 'deleted' || card?.status === 'deleted'
+  }, taskId)).toBe(true)
+  await mainPage.keyboard.type('光标测试')
+  await expect(editor.locator('li[data-type="taskItem"][data-id="other-empty-item"]')).toContainText('光标测试')
+
+  await expect.poll(async () => mainPage.evaluate(async ({ noteId, taskId }) => {
+    const [noteContext, taskContext, document] = await Promise.all([
+      window.api.loadCardContext(noteId),
+      window.api.loadCardContext(taskId),
+      window.api.loadNoteDocument(noteId)
+    ])
+    const noteCard = noteContext?.board.cards.find((card) => card.id === noteId)
+    const taskCard = taskContext?.board.cards.find((card) => card.id === taskId)
+    return {
+      noteDeleted: noteCard?.lifecycleStatus === 'deleted' || noteCard?.status === 'deleted',
+      taskDeleted: taskCard?.lifecycleStatus === 'deleted' || taskCard?.status === 'deleted',
+      blockIds: document.document.blocks.flatMap((block) => [block.id, ...(block.children || []).map((child) => child.id)])
+    }
+  }, { noteId, taskId })).toEqual({
+    noteDeleted: false,
+    taskDeleted: true,
+    blockIds: ['todo-list', 'other-empty-item', 'preserved-paragraph']
+  })
+})

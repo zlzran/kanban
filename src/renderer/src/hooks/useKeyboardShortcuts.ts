@@ -40,11 +40,9 @@ export function useKeyboardShortcuts(params: UseKeyboardShortcutsParams): void {
 
   useEffect(() => {
     const handleAppShortcut = (event: KeyboardEvent): void => {
-      const target = event.target
-      const editingText =
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        (target instanceof HTMLElement && target.isContentEditable)
+      const editingText = event.composedPath().some((node) => node instanceof HTMLInputElement
+        || node instanceof HTMLTextAreaElement
+        || (node instanceof HTMLElement && (node.isContentEditable || node.classList.contains('note-block-editor'))))
       if (!editingText && shortcutMatches(event, shortcuts.undo)) {
         event.preventDefault()
         undo()

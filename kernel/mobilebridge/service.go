@@ -10,8 +10,8 @@ import (
 	"strings"
 	"sync"
 
-	"cardex/kernel/internal/protocol"
-	"cardex/kernel/internal/workspace"
+	"yishankanban/kernel/internal/protocol"
+	"yishankanban/kernel/internal/workspace"
 )
 
 const Version = protocol.Version
@@ -48,9 +48,9 @@ type inboxCardPageRequest struct {
 	Now       string                `json:"now"`
 }
 
-// NewService creates an unopened kernel service. One service owns at most one
+// CreateService creates an unopened kernel service. One service owns at most one
 // workspace, which keeps iOS scene lifecycle and database ownership explicit.
-func NewService() *Service { return &Service{} }
+func CreateService() *Service { return &Service{} }
 
 // Open switches the service to an existing workspace in place. It never copies
 // or relocates the SQLite file.
@@ -141,7 +141,7 @@ func (service *Service) Call(operation, requestJSON string) string {
 			return failure("invalid_request", "kernel.error.invalidRequest", false)
 		}
 		result, err = service.repository.ListRootCards(workspace.CardPageRequest{
-			KanbanID: "__cardex_inbox__", Cursor: request.Cursor, Limit: request.Limit,
+			KanbanID: "__yishankanban_inbox__", Cursor: request.Cursor, Limit: request.Limit,
 			Query: &workspace.CardPageQuery{Statuses: request.Statuses, CardTypes: request.CardTypes, Now: request.Now},
 		})
 	case "calendar.cards.list":

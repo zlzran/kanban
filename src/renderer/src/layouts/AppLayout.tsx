@@ -396,8 +396,8 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
   })}`
   useEffect(() => {
     const close = (): void => { setOpen(false); setFocusOpen(false); setReminderOpen(false) }
-    window.addEventListener('cardex:dismiss-bottom-popovers', close)
-    return () => window.removeEventListener('cardex:dismiss-bottom-popovers', close)
+    window.addEventListener('yishankanban:dismiss-bottom-popovers', close)
+    return () => window.removeEventListener('yishankanban:dismiss-bottom-popovers', close)
   }, [])
 
   useEffect(() => {
@@ -626,7 +626,7 @@ function PrivacyPopover({ mode: initialMode, anchor, onStateChange, onClose }: {
     const url = URL.createObjectURL(new Blob([shownRecoveryCode], { type: 'text/plain;charset=utf-8' }))
     const anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = 'vistask-private-space-recovery-code.txt'
+    anchor.download = 'yishankanban-private-space-recovery-code.txt'
     anchor.click()
     window.setTimeout(() => URL.revokeObjectURL(url), 0)
   }

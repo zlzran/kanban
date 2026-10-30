@@ -30,9 +30,16 @@ export class KernelWriteRuntime {
   private workspacePath: string | null = null
 
   loadProjectBoardShells(projectId:string):Promise<BoardShell[]>{return this.enqueue(async()=>{const result=await(await this.ensureRunning()).client.listKanbanShells({projectId,includeArchived:false});if(!result.ok)throw kernelMutationError(result.error.code);return result.data.kanbans})}
-  loadBoardCardPage(boardId:string,cursor:BoardCardPageCursor|null,limit:number,query:BoardCardPageQuery):Promise<BoardCardPage>{return this.enqueue(async()=>{const result=await(await this.ensureRunning()).client.listRootCards({kanbanId:boardId,cursor,limit,statuses:query.statuses,cardTypes:query.cardTypes,now:query.now});if(!result.ok)throw kernelMutationError(result.error.code);return {boardId:result.data.kanbanId,cards:result.data.cards,rootCount:result.data.rootCount,nextCursor:result.data.nextCursor}})}
+  async loadBoardCardPage(boardId:string,cursor:BoardCardPageCursor|null,limit:number,query:BoardCardPageQuery):Promise<BoardCardPage>{
+    const workspacePath=this.options.getWorkspacePath()
+    const result=await(await this.ensureRunning()).client.listRootCards({kanbanId:boardId,cursor,limit,statuses:query.statuses,cardTypes:query.cardTypes,now:kernelTimestamp(query.now)})
+    if(workspacePath!==this.options.getWorkspacePath())throw kernelMutationError('workspace_not_open')
+    if(!result.ok)throw kernelMutationError(result.error.code)
+    return {boardId:result.data.kanbanId,cards:result.data.cards,rootCount:result.data.rootCount,nextCursor:result.data.nextCursor}
+  }
   private stopSubscription: (() => void) | null = null
   private tail: Promise<void> = Promise.resolve()
+  private starting: Promise<RunningKernel> | null = null
   private recurrenceCursor = ''
 
   constructor(private readonly options: KernelWriteRuntimeOptions) {}
@@ -83,7 +90,14 @@ export class KernelWriteRuntime {
       return result.data
     })
   }
-  loadChildCards(parentId: string, cursor: BoardCardPageCursor | null, limit: number, query: BoardCardPageQuery | null): Promise<BoardCardPage> { return this.enqueue(async()=>{const result=await(await this.ensureRunning()).client.listChildCards(parentId,{cursor,limit,query});if(!result.ok)throw kernelMutationError(result.error.code);return {boardId:result.data.kanbanId,cards:result.data.cards,rootCount:result.data.rootCount,nextCursor:result.data.nextCursor}}) }
+  async loadChildCards(parentId: string, cursor: BoardCardPageCursor | null, limit: number, query: BoardCardPageQuery | null): Promise<BoardCardPage> {
+    const workspacePath=this.options.getWorkspacePath()
+    const normalizedQuery=query?{...query,now:kernelTimestamp(query.now)}:null
+    const result=await(await this.ensureRunning()).client.listChildCards(parentId,{cursor,limit,query:normalizedQuery})
+    if(workspacePath!==this.options.getWorkspacePath())throw kernelMutationError('workspace_not_open')
+    if(!result.ok)throw kernelMutationError(result.error.code)
+    return {boardId:result.data.kanbanId,cards:result.data.cards,rootCount:result.data.rootCount,nextCursor:result.data.nextCursor}
+  }
   loadHierarchySummary(cardId: string): Promise<CardHierarchySummary> { return this.enqueue(async()=>{const result=await(await this.ensureRunning()).client.loadHierarchySummary(cardId);if(!result.ok)throw kernelMutationError(result.error.code);return result.data}) }
   loadHierarchyStatistics(cardIds: string[], now: string): Promise<Record<string, CardHierarchyStatistics>> { return this.enqueue(async()=>{const result=await(await this.ensureRunning()).client.loadHierarchyStatistics(cardIds,now);if(!result.ok)throw kernelMutationError(result.error.code);return result.data}) }
   loadKanbanStatistics(kanbanIds: string[]): Promise<Record<string, BoardStatistics>> { return this.enqueue(async()=>{const result=await(await this.ensureRunning()).client.loadKanbanStatistics(kanbanIds);if(!result.ok)throw kernelMutationError(result.error.code);return result.data}) }
@@ -94,7 +108,15 @@ export class KernelWriteRuntime {
   loadCardEntities(cardIds:string[]):Promise<BoardCard[]>{return this.enqueue(async()=>{const result=await(await this.ensureRunning()).client.loadCardEntities(cardIds);if(!result.ok)throw kernelMutationError(result.error.code);return result.data})}
   loadCardContext(cardId:string):Promise<import('../../shared/types').CardLoadContext|null>{return this.enqueue(async()=>{const result=await(await this.ensureRunning()).client.loadCardContext(cardId);if(!result.ok)throw kernelMutationError(result.error.code);return result.data})}
   loadCardExecutionContext(cardId:string):Promise<import('../../shared/types').CardExecutionContext|null>{return this.enqueue(async()=>{const result=await(await this.ensureRunning()).client.loadCardExecutionContext(cardId);if(!result.ok)throw kernelMutationError(result.error.code);return result.data})}
-  loadCardExecutionContexts(cardIds:string[]):Promise<Record<string,import('../../shared/types').CardExecutionContext>>{return this.enqueue(async()=>{const result=await(await this.ensureRunning()).client.loadCardExecutionContexts(cardIds);if(!result.ok)throw kernelMutationError(result.error.code);return result.data})}
+  async loadCardExecutionContexts(cardIds:string[]):Promise<Record<string,import('../../shared/types').CardExecutionContext>>{
+    // This is a bounded read used to unblock controls on paged surfaces. It
+    // must not sit behind note saves, recurrence expansion, or sync writes.
+    const workspacePath = this.options.getWorkspacePath()
+    const result = await (await this.ensureRunning()).client.loadCardExecutionContexts(cardIds)
+    if (workspacePath !== this.options.getWorkspacePath()) throw kernelMutationError('workspace_not_open')
+    if (!result.ok) throw kernelMutationError(result.error.code)
+    return result.data
+  }
   loadSyncConflicts(limit:number):Promise<import('../../shared/types').SyncConflictPage>{return this.enqueue(async()=>{const result=await(await this.ensureRunning()).client.loadSyncConflicts(limit);if(!result.ok)throw kernelMutationError(result.error.code);return result.data})}
   loadSyncStatus():Promise<import('../../shared/types').SyncStatusSummary>{return this.enqueue(async()=>{const result=await(await this.ensureRunning()).client.loadSyncStatus();if(!result.ok)throw kernelMutationError(result.error.code);return result.data})}
   resolveSyncConflict(id:string,resolution:'keep_local'|'use_remote'):Promise<import('../../application/sync/types').SyncEntityChange|null>{return this.enqueue(async()=>{const result=await(await this.ensureRunning()).client.resolveSyncConflict(id,resolution);if(!result.ok)throw kernelMutationError(result.error.code);return result.data})}
@@ -519,6 +541,7 @@ export class KernelWriteRuntime {
 
   async dispose(): Promise<void> {
     await this.tail.catch(() => undefined)
+    await this.starting?.catch(() => undefined)
     const running = this.running
     this.stopSubscription?.()
     this.stopSubscription = null
@@ -542,27 +565,42 @@ export class KernelWriteRuntime {
     const workspacePath = this.options.getWorkspacePath()
     if (!workspacePath) throw kernelMutationError('workspace_not_open')
     if (this.running && this.workspacePath === workspacePath) return this.running
-    if (this.running) {
-      this.stopSubscription?.(); this.stopSubscription = null
-      await this.running.stop()
+    // Initial project hydration issues several bounded reads concurrently.
+    // They must share one Kernel startup; otherwise each read spawns a process
+    // for the same writable workspace and the first card pages can all stall.
+    if (this.starting) {
+      const sharedStartup = this.starting
+      const running = await sharedStartup
+      if (this.workspacePath === this.options.getWorkspacePath()) return running
+      if (this.starting === sharedStartup) this.starting = null
+      return this.ensureRunning()
     }
-    this.recurrenceCursor = ''
-    this.running = await startKernel(this.options.executable, workspacePath, true)
-    this.workspacePath = workspacePath
-    const health = await this.running.client.health()
-    if (!health.ok || !health.data.capabilities.includes('tag.write') || !health.data.capabilities.includes('project.write') || !health.data.capabilities.includes('kanban.write') || !health.data.capabilities.includes('card.write') || !health.data.capabilities.includes('habit.write') || !health.data.capabilities.includes('events') || !health.data.capabilities.includes('sync') || !health.data.capabilities.includes('note_blocks')) {
-      await this.running.stop()
-      this.running = null
-      this.workspacePath = null
-      throw kernelMutationError('unsupported_protocol')
-    }
-    const cursor = await this.running.client.currentEventSequence()
-    if (!cursor.ok) {
-      await this.running.stop(); this.running = null; this.workspacePath = null
-      throw kernelMutationError(cursor.error.code)
-    }
-    this.stopSubscription = await this.running.client.subscribe(cursor.data.sequence, (event) => this.options.onEvent?.(event))
-    return this.running
+    const starting = (async (): Promise<RunningKernel> => {
+      if (this.running) {
+        this.stopSubscription?.(); this.stopSubscription = null
+        await this.running.stop()
+      }
+      this.recurrenceCursor = ''
+      const running = await startKernel(this.options.executable, workspacePath, true)
+      this.running = running
+      this.workspacePath = workspacePath
+      const health = await running.client.health()
+      if (!health.ok || !health.data.capabilities.includes('tag.write') || !health.data.capabilities.includes('project.write') || !health.data.capabilities.includes('kanban.write') || !health.data.capabilities.includes('card.write') || !health.data.capabilities.includes('habit.write') || !health.data.capabilities.includes('events') || !health.data.capabilities.includes('sync') || !health.data.capabilities.includes('note_blocks')) {
+        await running.stop()
+        if (this.running === running) { this.running = null; this.workspacePath = null }
+        throw kernelMutationError('unsupported_protocol')
+      }
+      const cursor = await running.client.currentEventSequence()
+      if (!cursor.ok) {
+        await running.stop()
+        if (this.running === running) { this.running = null; this.workspacePath = null }
+        throw kernelMutationError(cursor.error.code)
+      }
+      this.stopSubscription = await running.client.subscribe(cursor.data.sequence, (event) => this.options.onEvent?.(event))
+      return running
+    })()
+    this.starting = starting
+    try { return await starting } finally { if (this.starting === starting) this.starting = null }
   }
 
   private async retryTransportOnce<T>(request: () => Promise<T>): Promise<T> {
@@ -601,14 +639,20 @@ function toKernelTag(tag: CardTag): KernelTag {
 
 class KernelMutationError extends Error {}
 
+function kernelTimestamp(value: string): string {
+  const parsed = new Date(value)
+  if (!Number.isFinite(parsed.getTime())) throw new KernelMutationError('The request contains an invalid date or time.')
+  return parsed.toISOString()
+}
+
 function kernelMutationError(code: string): KernelMutationError {
-  if (code === 'conflict') return new KernelMutationError('The Tag changed elsewhere. Refresh and try again.')
-  if (code === 'not_found') return new KernelMutationError('The Tag to update could not be found.')
-  if (code === 'validation_failed' || code === 'invalid_request') return new KernelMutationError('The Tag information is invalid.')
+  if (code === 'conflict') return new KernelMutationError('The item changed elsewhere. Refresh and try again.')
+  if (code === 'not_found') return new KernelMutationError('The requested item could not be found.')
+  if (code === 'validation_failed' || code === 'invalid_request') return new KernelMutationError('The request information is invalid.')
   if (code === 'workspace_not_open' || code === 'workspace_missing' || code === 'workspace_unavailable') {
     return new KernelMutationError('The current workspace is unavailable. Check its location and try again.')
   }
-  return new KernelMutationError('The Tag could not be saved. Try again.')
+  return new KernelMutationError('The request could not be completed. Try again.')
 }
 
 function isValidTag(value: CardTag): boolean {

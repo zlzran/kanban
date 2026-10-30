@@ -17,12 +17,12 @@ const api = {
   rotateProjectPrivacyRecoveryCode: (password: string): Promise<import('../shared/types').ProjectPrivacySetupResult> => ipcRenderer.invoke('privacy:rotate-recovery', password),
   changeProjectPrivacyPassword: (currentPassword: string, newPassword: string): Promise<import('../shared/types').ProjectPrivacyState> => ipcRenderer.invoke('privacy:change-password', currentPassword, newPassword),
   setProjectPrivate: (projectId: string, isPrivate: boolean): Promise<import('../shared/types').ProjectPrivacyState> => ipcRenderer.invoke('privacy:set-project', projectId, isPrivate),
-  onPrepareClose: (callback: () => void): (() => void) => {
-    const listener = (): void => callback()
+  onPrepareClose: (callback: (requestId: number) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, requestId: number): void => callback(requestId)
     ipcRenderer.on('app:prepare-close', listener)
     return () => ipcRenderer.removeListener('app:prepare-close', listener)
   },
-  completeCloseFlush: (): Promise<boolean> => ipcRenderer.invoke('app:close-flush-complete'),
+  completeCloseFlush: (requestId: number, saved: boolean): Promise<boolean> => ipcRenderer.invoke('app:close-flush-complete', requestId, saved),
   setDockIcon: (dataUrl: string): Promise<boolean> => ipcRenderer.invoke('app:set-dock-icon', dataUrl),
   setDockFocusState: (state: 'none' | 'running' | 'paused', language: 'zh-CN' | 'en'): Promise<boolean> => ipcRenderer.invoke('focus:set-dock-state', state, language),
   setStatusBarFocus: (focus: BoardState['focus'], language: 'zh-CN' | 'en', settings: { dockTimerEnabled: boolean; statusBarTimerEnabled: boolean }): Promise<boolean> => ipcRenderer.invoke('focus:set-status-bar', focus, language, settings),

@@ -15,7 +15,7 @@ import (
 
 var ErrInvalidKanban = errors.New("invalid kanban")
 
-const projectInboxPrefix = "__cardex_project_inbox__:"
+const projectInboxPrefix = "__yishankanban_project_inbox__:"
 
 type KanbanMutationResult struct {
 	Kanban KanbanShell  `json:"kanban"`
@@ -51,6 +51,9 @@ func (repository *Repository) PermanentlyDeleteKanban(commandID, id string, expe
 		event, err := insertKanbanEvent(tx, commandID, current, "deleted", []string{"*"}, now)
 		if err != nil {
 			return KanbanMutationResult{}, err
+		}
+		if _, deleteErr := tx.Exec(`DELETE FROM cards WHERE board_id=?`, id); deleteErr != nil {
+			return KanbanMutationResult{}, deleteErr
 		}
 		if result, deleteErr := tx.Exec(`DELETE FROM boards WHERE id=?`, id); deleteErr != nil {
 			return KanbanMutationResult{}, deleteErr

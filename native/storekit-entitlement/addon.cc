@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-extern "C" char* vistask_check_entitlement(const char* product_id);
+extern "C" char* yishankanban_check_entitlement(const char* product_id);
 
 struct QueryWork {
   napi_async_work work = nullptr;
@@ -14,7 +14,7 @@ struct QueryWork {
 
 static void ExecuteQuery(napi_env, void* raw) {
   auto* query = static_cast<QueryWork*>(raw);
-  char* result = vistask_check_entitlement(query->product_id.c_str());
+  char* result = yishankanban_check_entitlement(query->product_id.c_str());
   if (result != nullptr) {
     query->result = result;
     std::free(result);
@@ -63,7 +63,7 @@ static napi_value CheckEntitlement(napi_env env, napi_callback_info info) {
   napi_value promise;
   napi_create_promise(env, &query->deferred, &promise);
   napi_value resource_name;
-  napi_create_string_utf8(env, "VistaskStoreKitEntitlement", NAPI_AUTO_LENGTH, &resource_name);
+  napi_create_string_utf8(env, "YishanKanbanStoreKitEntitlement", NAPI_AUTO_LENGTH, &resource_name);
   napi_create_async_work(env, nullptr, resource_name, ExecuteQuery, CompleteQuery, query, &query->work);
   napi_queue_async_work(env, query->work);
   return promise;

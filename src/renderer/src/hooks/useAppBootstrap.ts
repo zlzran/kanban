@@ -144,9 +144,9 @@ export function useAppBootstrap(params: UseAppBootstrapParams): void {
   // can restart their own bounded query without reloading the workspace.
   useEffect(() => window.api.onEntitiesChanged((changes) => {
     if (!changes.length) return
-    window.dispatchEvent(new CustomEvent<RemoteEntityChange[]>('cardex:entities-changed', { detail: changes }))
+    window.dispatchEvent(new CustomEvent<RemoteEntityChange[]>('yishankanban:entities-changed', { detail: changes }))
     if (changes.some((change) => change.entityType === 'card_relation')) {
-      window.dispatchEvent(new Event('cardex:reference-relations-changed'))
+      window.dispatchEvent(new Event('yishankanban:reference-relations-changed'))
     }
     const deletedCardIds = new Set(changes.filter((change) => change.entityType === 'card' && change.operation === 'delete')
       .map((change) => change.entityId))

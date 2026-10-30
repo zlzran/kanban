@@ -65,6 +65,8 @@ export interface PageFilterSettings {
   /** User-curated daily commitment list. The date is local calendar time. */
   nowTodayDate: string | null
   nowTodayCardIds: string[]
+  /** User order for movable Today-page kanbans. The fixed Today kanban is excluded. */
+  nowBoardOrder: string[]
   nowPrimaryCardId: string | null
   nowPrimaryExpiresAt: string | null
   habitView: 'week' | 'month'
@@ -217,8 +219,8 @@ export interface PurchaseStatus {
 
 export interface ElectronApi {
   getSystemInfo: () => Promise<SystemInfo>
-  onPrepareClose: (callback: () => void) => () => void
-  completeCloseFlush: () => Promise<boolean>
+  onPrepareClose: (callback: (requestId: number) => void) => () => void
+  completeCloseFlush: (requestId: number, saved: boolean) => Promise<boolean>
   setDockIcon: (dataUrl: string) => Promise<boolean>
   setDockFocusState: (state: 'none' | 'running' | 'paused', language: 'zh-CN' | 'en') => Promise<boolean>
   setStatusBarFocus: (

@@ -256,7 +256,9 @@ func cardQualification(query *CardPageQuery, cardAlias, boardAlias string) (stri
 			AND preceding.status NOT IN ('staged','done','abandoned','deleted')
 			AND (preceding.sort<` + cardAlias + `.sort OR (preceding.sort=` + cardAlias + `.sort AND preceding.created_at<` + cardAlias + `.created_at)))))
 		OR EXISTS (SELECT 1 FROM card_dependencies dependency JOIN cards prerequisite ON prerequisite.id=dependency.prerequisite_card_id
-			WHERE dependency.card_id=` + cardAlias + `.id AND prerequisite.status<>'done')))`
+			WHERE dependency.card_id=` + cardAlias + `.id AND prerequisite.card_type='task'
+			AND prerequisite.lifecycle_status='normal' AND prerequisite.deleted_at IS NULL
+			AND prerequisite.note_archived_at IS NULL AND prerequisite.status NOT IN ('done','deleted'))))`
 	clauses := []string{}
 	parameters := []any{}
 	for _, status := range statuses {

@@ -408,6 +408,7 @@ export function SettingsPage({ projectCount, boardCount, cardCount, hiddenProjec
   const [dataManagementLimit, setDataManagementLimit] = useState(DATA_MANAGEMENT_PAGE_SIZE)
   const [dataManagementRecords, setDataManagementRecords] = useState<DataManagementRecord[]>([])
   const [dataManagementTotal, setDataManagementTotal] = useState(0)
+  const [dataManagementHasMore, setDataManagementHasMore] = useState(false)
   const [dataManagementRefresh, setDataManagementRefresh] = useState(0)
   const [syncStatus, setSyncStatus] = useState<SyncStatusSummary | null>(null)
   const [syncConflicts, setSyncConflicts] = useState<SyncConflictItem[]>([])
@@ -427,7 +428,7 @@ export function SettingsPage({ projectCount, boardCount, cardCount, hiddenProjec
   const [s3Endpoint, setS3Endpoint] = useState('')
   const [s3Region, setS3Region] = useState('us-east-1')
   const [s3Bucket, setS3Bucket] = useState('')
-  const [s3Prefix, setS3Prefix] = useState('vistask')
+  const [s3Prefix, setS3Prefix] = useState('yishankanban')
   const [s3PathStyle, setS3PathStyle] = useState(false)
   const [s3AccessKeyId, setS3AccessKeyId] = useState('')
   const [s3SecretAccessKey, setS3SecretAccessKey] = useState('')
@@ -630,8 +631,8 @@ export function SettingsPage({ projectCount, boardCount, cardCount, hiddenProjec
   }
   useEffect(() => {
     const refresh = (): void => setSyncRefresh((value) => value + 1)
-    window.addEventListener('cardex:entities-changed', refresh)
-    return () => window.removeEventListener('cardex:entities-changed', refresh)
+    window.addEventListener('yishankanban:entities-changed', refresh)
+    return () => window.removeEventListener('yishankanban:entities-changed', refresh)
   }, [])
   useEffect(() => {
     if (activeTab !== 'data') return
@@ -647,7 +648,11 @@ export function SettingsPage({ projectCount, boardCount, cardCount, hiddenProjec
         }).sort((left, right) =>
         (right.changedAt || '').localeCompare(left.changedAt || '') || left.id.localeCompare(right.id))
       setDataManagementRecords(records)
-      setDataManagementTotal(hiddenProjectIds.size ? records.length : page.total)
+      // Pagination authority is the unfiltered SQLite result. Privacy filtering
+      // can remove every row from an early page; using the visible length as
+      // the total would stop before later visible records are reached.
+      setDataManagementTotal(page.total)
+      setDataManagementHasMore(page.records.length < page.total)
     }).catch((error) => console.error('加载数据管理列表失败', error))
     return () => { cancelled = true }
   }, [activeTab, dataManagementLimit, dataManagementRefresh, dataManagementTab, hiddenProjectIds, locateTarget])
@@ -896,7 +901,7 @@ export function SettingsPage({ projectCount, boardCount, cardCount, hiddenProjec
     const restore = (): void => {
       void workspaceRepository.restoreEntity(record.type, record.id).then(() => {
         setDataManagementRefresh((value) => value + 1)
-        window.dispatchEvent(new CustomEvent('cardex:data-management-restored', { detail: record }))
+        window.dispatchEvent(new CustomEvent('yishankanban:data-management-restored', { detail: record }))
       }).catch((error) => console.error('恢复数据失败', error))
     }
     return {
@@ -1122,7 +1127,7 @@ export function SettingsPage({ projectCount, boardCount, cardCount, hiddenProjec
           <p>{formatLocalized('将删除“{name}”在云端的全部同步数据，并停止本机对应空间的同步。本地工作空间和 SQLite 文件会保留。其他设备检测到删除记录后也会停止上传，避免旧数据重新创建该空间。',
             'This deletes all synced cloud data for “{name}” and stops syncing its mapped workspace on this device. Local workspaces and SQLite files are kept. Other devices will stop uploading after detecting the deletion marker, preventing stale data from recreating it.',
             { name: remoteWorkspaceDeleteTarget.name })}</p>
-          <p className="remote-workspace-delete-warning">{localize('该操作无法通过 Vistask 撤销。', 'This action cannot be undone in Vistask.')}</p>
+          <p className="remote-workspace-delete-warning">{localize('该操作无法通过 YishanKanban 撤销。', 'This action cannot be undone in YishanKanban.')}</p>
           <footer><button disabled={syncConnectionBusy} onClick={() => setRemoteWorkspaceDeleteTarget(null)}>{localize('取消', 'Cancel')}</button>
             <button className="danger" disabled={syncConnectionBusy} onClick={() => void deleteRemoteWorkspace()}>{syncConnectionBusy
               ? localize('正在删除…', 'Deleting…') : localize('删除云端副本', 'Delete cloud copy')}</button></footer>
@@ -1170,8 +1175,8 @@ export function SettingsPage({ projectCount, boardCount, cardCount, hiddenProjec
               {dataManagementTab === 'deleted' && item.permanentlyDelete && <DataPermanentDeleteAction item={item} />}
             </div>
           </div>})}
-          {locatedDataIndex < 0 && visibleManagedData.length < dataManagementTotal && <AutoLoadMore className="cards-load-more project-level"
-            resetKey={visibleManagedData.length} label={localize('正在加载更多数据', 'Loading more data')}
+          {locatedDataIndex < 0 && dataManagementHasMore && <AutoLoadMore className="cards-load-more project-level"
+            resetKey={`${dataManagementRecords.length}:${dataManagementLimit}`} label={localize('正在加载更多数据', 'Loading more data')}
             onLoad={() => setDataManagementLimit((current) => Math.min(dataManagementTotal, current + DATA_MANAGEMENT_PAGE_SIZE))} />}
         </div>
       </section>
@@ -1179,12 +1184,12 @@ export function SettingsPage({ projectCount, boardCount, cardCount, hiddenProjec
         {!syncConnectionLoaded ? <div className="data-management-empty">{localize('正在读取同步状态…', 'Loading sync status…')}</div> : <>
         <div className="settings-section-label">{localize('云端配置', 'Cloud configuration')}</div>
         <div className={`sync-connection-form${selectedProviderIsConfigured && syncConnectionMode !== 'edit' ? ' summary' : ''}`}>
-          <label className="sync-service-type"><span>{localize('服务类型', 'Service type')}</span><SyncProviderMenu value={syncProviderType}
+          <div className="sync-service-type"><span>{localize('服务类型', 'Service type')}</span><SyncProviderMenu value={syncProviderType}
             disabled={syncConnectionBusy} onChange={(value) => {
               setSyncProviderType(value)
               setSyncConnectionMode('summary')
               setSyncConnectionError('')
-            }} /></label>
+            }} /></div>
           {selectedProviderConnection && syncConnectionMode !== 'edit' ? <>
             <div className="sync-folder-location"><strong title={selectedProviderConnection.location}>{selectedProviderConnection.location}</strong></div>
             <div className="sync-inline-actions">

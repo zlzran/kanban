@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline'
 import { closeStorage, openDatabase, setDatabase } from '../../src/main/storage/connection'
 import { loadBoardCardPage, loadFocusStatistics, loadProjectBoardShells, loadTaskStatistics } from '../../src/main/storage/reader'
 
-const temporaryDirectory = mkdtempSync(join(tmpdir(), 'cardex-kernel-compat-'))
+const temporaryDirectory = mkdtempSync(join(tmpdir(), 'yishankanban-kernel-compat-'))
 const workspacePath = join(temporaryDirectory, 'compat.sqlite')
 const token = 'compatibility-test-token'
 const now = '2026-02-02T12:00:00.000Z'
@@ -19,7 +19,11 @@ function jsonValue<T>(value: T): T {
 
 function electronCardPageShape(value: unknown): unknown {
   const page = value as { kanbanId: string; cards: unknown[]; rootCount: number; nextCursor: unknown }
-  return { boardId: page.kanbanId, cards: page.cards, rootCount: page.rootCount, nextCursor: page.nextCursor }
+  const cards = page.cards.map((value) => {
+    const { reminderCount: _kernelOnlyReminderCount, ...card } = value as Record<string, unknown>
+    return card
+  })
+  return { boardId: page.kanbanId, cards, rootCount: page.rootCount, nextCursor: page.nextCursor }
 }
 
 async function main(): Promise<void> {
@@ -57,9 +61,9 @@ async function main(): Promise<void> {
       ('focus-note','card','note-a','project-1','2026-02-02T11:00:00.000Z',100,2);
   `)
 
-  const executable = resolve('build/native/cardex-kernel')
+  const executable = resolve('build/native/yishankanban-kernel')
   child = spawn(executable, ['--workspace', workspacePath], {
-    env: { ...process.env, CARDEX_KERNEL_TOKEN: token },
+    env: { ...process.env, YISHANKANBAN_KERNEL_TOKEN: token },
     stdio: ['ignore', 'pipe', 'pipe']
   })
   const ready = await new Promise<{ address: string }>((resolveReady, reject) => {

@@ -72,7 +72,8 @@ func reminderIdentity(anchor string, offset int64, triggerAt string) string {
 
 func rebuildReminderRows(tx *sql.Tx, cardID, changedAt string) error {
 	rows, err := tx.Query(`WITH RECURSIVE descendants(id) AS (
-		SELECT id FROM cards WHERE id=? UNION SELECT child.id FROM cards child JOIN descendants parent ON child.parent_id=parent.id
+		SELECT id FROM cards WHERE id=? UNION SELECT child.id FROM cards child JOIN descendants parent
+		ON child.parent_id=parent.id OR child.generated_by_rule_id=parent.id
 	) SELECT id FROM descendants`, cardID)
 	if err != nil {
 		return err
@@ -154,6 +155,9 @@ func rebuildOneReminderRows(tx *sql.Tx, cardID, changedAt string) error {
 		AND c.status<>'deleted' AND c.execution_status<>'done' AND c.status<>'done'
 		AND b.deleted_at IS NULL AND b.status='active'
 		AND (b.project_id IS NULL OR b.project_id='' OR (p.id IS NOT NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL))
+		AND NOT EXISTS (SELECT 1 FROM cards owner WHERE owner.id=c.generated_by_rule_id
+			AND (owner.lifecycle_status<>'normal' OR owner.deleted_at IS NOT NULL OR owner.status='deleted'
+				OR owner.execution_status='done' OR owner.status='done'))
 		AND NOT EXISTS (WITH RECURSIVE ancestors(id,parent_id,execution_status,lifecycle_status,status,deleted_at) AS (
 			SELECT parent.id,parent.parent_id,parent.execution_status,parent.lifecycle_status,parent.status,parent.deleted_at
 			FROM cards parent WHERE parent.id=c.parent_id
@@ -176,11 +180,8 @@ func rebuildOneReminderRows(tx *sql.Tx, cardID, changedAt string) error {
 		if !value.Valid || value.String == "" {
 			continue
 		}
-		anchorTime, err := time.Parse(time.RFC3339Nano, value.String)
-		if err != nil {
-			anchorTime, err = time.Parse(time.RFC3339, value.String)
-		}
-		if err != nil {
+		anchorTime, valid := parseScheduleTimestamp(&value.String)
+		if !valid {
 			continue
 		}
 		trigger := anchorTime.Add(-time.Duration(spec.OffsetMinutes) * time.Minute)
@@ -340,6 +341,9 @@ func (repository *Repository) LoadPendingReminders(limit int) ([]PendingReminder
 		AND c.status<>'deleted' AND c.execution_status<>'done' AND c.status<>'done'
 		AND b.deleted_at IS NULL AND b.status='active'
 		AND (b.project_id IS NULL OR b.project_id='' OR (p.id IS NOT NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL))
+		AND NOT EXISTS (SELECT 1 FROM cards owner WHERE owner.id=c.generated_by_rule_id
+			AND (owner.lifecycle_status<>'normal' OR owner.deleted_at IS NOT NULL OR owner.status='deleted'
+				OR owner.execution_status='done' OR owner.status='done'))
 		AND NOT EXISTS (WITH RECURSIVE ancestors(id,parent_id,execution_status,lifecycle_status,status,deleted_at) AS (
 			SELECT parent.id,parent.parent_id,parent.execution_status,parent.lifecycle_status,parent.status,parent.deleted_at
 			FROM cards parent WHERE parent.id=c.parent_id

@@ -107,7 +107,7 @@ swift += 'public struct KernelFailure: Codable, Sendable { public let ok: Bool; 
 
 const outputs = new Map([
   [path.join(root, 'src/application/kernel/generated/v1.ts'), ts],
-  [path.join(root, 'native/ios/CardexKernelContract/Sources/CardexKernelContract/KernelV1.generated.swift'), swift]
+  [path.join(root, 'native/ios/YishanKanbanKernelContract/Sources/YishanKanbanKernelContract/KernelV1.generated.swift'), swift]
 ])
 if (process.argv.includes('--check')) {
   const stale = [...outputs].filter(([filename, value]) => !fs.existsSync(filename) || fs.readFileSync(filename, 'utf8') !== value)

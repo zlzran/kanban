@@ -1,6 +1,6 @@
 # Build resources
 
-Vistask uses `build/icon.png` as its source application icon. A generated
+YishanKanban uses `build/icon.png` as its source application icon. A generated
 `build/icon.icns` is also kept for macOS packaging and inspection.
 
 ## Mac App Store signing files
@@ -8,11 +8,11 @@ Vistask uses `build/icon.png` as its source application icon. A generated
 The MAS build expects these local provisioning profiles. They are ignored by
 Git and must not be committed:
 
-- `build/Vistask_Development.provisionprofile` — Mac App Development profile
+- `build/YishanKanban_Development.provisionprofile` — Mac App Development profile
   for local `mas-dev` testing.
-- `build/Vistask_MAS.provisionprofile` — Mac App Store distribution profile.
+- `build/YishanKanban_MAS.provisionprofile` — Mac App Store distribution profile.
 
-Both profiles must use the App ID `com.seanran.vistask`. Install the matching
+Both profiles must use the App ID `com.seanran.yishankanban`. Install the matching
 certificates, including their private keys, in the login keychain:
 
 - Apple Development (or the legacy Mac Developer certificate) for `mas-dev`.
@@ -22,7 +22,7 @@ certificates, including their private keys, in the login keychain:
   `3rd Party Mac Developer Installer` for the uploadable `.pkg`.
 
 The App ID must also enable **iCloud / CloudKit** and include the container
-`iCloud.com.seanran.vistask.sync`. After enabling it, regenerate both profiles;
+`iCloud.com.seanran.yishankanban.sync`. After enabling it, regenerate both profiles;
 an older profile without this container cannot sign the current app. The Mac
 build loads CloudKit through `build/native/cloudkit-sync.node`, so the request
 runs inside the entitled app process rather than an independently signed child
@@ -37,7 +37,7 @@ required for user-configured S3 synchronization and other client-side network
 requests while App Sandbox is active.
 
 `build/PrivacyInfo.xcprivacy` is copied to
-`Vistask.app/Contents/Resources/PrivacyInfo.xcprivacy`. It declares that the
+`YishanKanban.app/Contents/Resources/PrivacyInfo.xcprivacy`. It declares that the
 app does not track users or collect data for the developer. Revisit this
 declaration before release if analytics, crash reporting, a developer-operated
 sync service, or another data-collecting SDK is added.
@@ -63,7 +63,7 @@ Run `npm run check:mas -- --development` or
 
 After packaging, validate the signature and embedded entitlements with:
 
-`npm run check:mas:artifact -- "/full/path/to/Vistask.app"`
+`npm run check:mas:artifact -- "/full/path/to/YishanKanban.app"`
 
 For the distribution installer, pass the generated `.pkg` to the same command.
 The remaining interactive sandbox checks are listed in
@@ -72,7 +72,7 @@ The remaining interactive sandbox checks are listed in
 ## Mac App Store in-app purchase
 
 Create one **Non-Consumable** in-app purchase in App Store Connect with the
-exact product ID `com.seanran.vistask.pro`. This is the lifetime Pro unlock.
+exact product ID `com.seanran.yishankanban.pro`. This is the lifetime Pro unlock.
 The first in-app purchase must be submitted together with an app version.
 
 The free edition allows two workspaces, three non-deleted projects in each
@@ -93,7 +93,7 @@ The MAS build includes a universal (Apple silicon + Intel) StoreKit 2 native
 module. It verifies `Transaction.currentEntitlements` at launch, after a
 purchase or restore, and when the application returns to the foreground. A
 verified entitlement unlocks Pro. If Apple stops returning a previously
-verified entitlement, Vistask keeps the last state for a 24-hour grace period
+verified entitlement, YishanKanban keeps the last state for a 24-hour grace period
 and then returns to the free limits. An explicit “Restore purchases” check does
 not use this grace period. A refund or revocation never deletes existing data;
 it only prevents creating items beyond the free limits.

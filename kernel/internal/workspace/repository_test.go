@@ -122,6 +122,30 @@ func createFixture(t *testing.T, filename string) {
 	}
 }
 
+func TestKernelConnectionsEnforceForeignKeyCascades(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "foreign-keys.sqlite")
+	createFixture(t, filename)
+	repository, err := OpenReadWrite(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	var enabled int
+	if err := repository.db.QueryRow(`PRAGMA foreign_keys`).Scan(&enabled); err != nil || enabled != 1 {
+		t.Fatalf("kernel connection did not enable foreign keys: %d (%v)", enabled, err)
+	}
+	if _, err := repository.db.Exec(`CREATE TABLE fk_parent(id TEXT PRIMARY KEY);
+		CREATE TABLE fk_child(parent_id TEXT REFERENCES fk_parent(id) ON DELETE CASCADE);
+		INSERT INTO fk_parent VALUES('parent'); INSERT INTO fk_child VALUES('parent');
+		DELETE FROM fk_parent WHERE id='parent'`); err != nil {
+		t.Fatal(err)
+	}
+	var remaining int
+	if err := repository.db.QueryRow(`SELECT COUNT(*) FROM fk_child`).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("foreign-key cascade left orphaned rows: %d (%v)", remaining, err)
+	}
+}
+
 func TestWritableOpenMigratesLegacyCardColumnsForNativeClients(t *testing.T) {
 	filename := filepath.Join(t.TempDir(), "legacy-cards.sqlite")
 	createFixture(t, filename)

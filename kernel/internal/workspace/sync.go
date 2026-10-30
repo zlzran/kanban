@@ -444,6 +444,21 @@ func applyCoreRemoteChange(tx *sql.Tx, changeID string, revision int64, entityTy
 				Scan(&deletedRelation[0], &deletedRelation[1], &deletedRelation[2], &deletedRelation[3])
 		}
 		if len(conflicts) == 0 {
+			// Kanbans deliberately allow an empty/non-project owner for the system
+			// inbox, so project ownership is not an SQLite foreign key. Apply the
+			// same explicit descendant cleanup used by local permanent deletion.
+			if entityType == "project" {
+				if _, err := tx.Exec(`DELETE FROM cards WHERE board_id IN (SELECT id FROM boards WHERE project_id=?)`, entityID); err != nil {
+					return change, false, err
+				}
+				if _, err := tx.Exec(`DELETE FROM boards WHERE project_id=?`, entityID); err != nil {
+					return change, false, err
+				}
+			} else if entityType == "board" {
+				if _, err := tx.Exec(`DELETE FROM cards WHERE board_id=?`, entityID); err != nil {
+					return change, false, err
+				}
+			}
 			if _, err := tx.Exec(`DELETE FROM `+descriptor.table+` WHERE `+descriptor.key+`=?`, entityID); err != nil {
 				return change, false, err
 			}

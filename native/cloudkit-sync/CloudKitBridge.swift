@@ -27,7 +27,7 @@ private struct BridgeResponse<Value: Encodable>: Encodable {
 
 private struct EmptyResult: Codable {}
 private struct AccountResult: Codable { let status: String }
-private struct DownloadResult: Codable { let found: Bool; let bootstrap: CardexCloudBootstrap? }
+private struct DownloadResult: Codable { let found: Bool; let bootstrap: YishanKanbanCloudBootstrap? }
 private struct AttachmentResult: Codable { let found: Bool }
 private struct ChangeResult: Codable {
   struct Pack: Codable {
@@ -51,7 +51,7 @@ private final class ResultBox: @unchecked Sendable {
   func load() -> String? { lock.lock(); let result = value; lock.unlock(); return result }
 }
 
-private let cloudStore = CardexCloudKitStore()
+private let cloudStore = YishanKanbanCloudKitStore()
 private let bridgeEncoder: JSONEncoder = {
   let encoder = JSONEncoder()
   encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -75,7 +75,7 @@ private func perform(_ request: BridgeRequest) async -> String {
       return encode(BridgeResponse(ok: true, result: try await cloudStore.listWorkspaces(), error: nil))
     case "prepare-workspace":
       guard let workspaceId = request.workspaceId, let name = request.name else {
-        throw CardexCloudKitError.malformedRecord
+        throw YishanKanbanCloudKitError.malformedRecord
       }
       return encode(BridgeResponse(ok: true,
         result: try await cloudStore.prepareWorkspace(id: workspaceId, name: name), error: nil))
@@ -84,23 +84,23 @@ private func perform(_ request: BridgeRequest) async -> String {
             let sequence = request.sequence, let createdAt = request.createdAt,
             let createdDate = ISO8601DateFormatter().date(from: createdAt),
             let payload = request.payloadBase64.flatMap({ Data(base64Encoded: $0) }),
-            let sha256 = request.sha256 else { throw CardexCloudKitError.malformedRecord }
-      let pack = CardexCloudChangePack(workspaceId: workspaceId, deviceId: deviceId,
+            let sha256 = request.sha256 else { throw YishanKanbanCloudKitError.malformedRecord }
+      let pack = YishanKanbanCloudChangePack(workspaceId: workspaceId, deviceId: deviceId,
         sequence: sequence, createdAt: createdDate, payload: payload, sha256: sha256)
       if request.method == "commit-change-pack" { try await cloudStore.commitChangePack(pack) }
       else { try await cloudStore.saveImmutableChangePack(pack) }
       return encode(BridgeResponse(ok: true, result: EmptyResult(), error: nil))
     case "update-device-head":
       guard let workspaceId = request.workspaceId, let deviceId = request.deviceId,
-            let sequence = request.sequence else { throw CardexCloudKitError.malformedRecord }
+            let sequence = request.sequence else { throw YishanKanbanCloudKitError.malformedRecord }
       try await cloudStore.updateDeviceHead(workspaceId: workspaceId, deviceId: deviceId,
         latestSequence: sequence)
       return encode(BridgeResponse(ok: true, result: EmptyResult(), error: nil))
     case "list-device-heads":
-      guard let workspaceId = request.workspaceId else { throw CardexCloudKitError.malformedRecord }
+      guard let workspaceId = request.workspaceId else { throw YishanKanbanCloudKitError.malformedRecord }
       return encode(BridgeResponse(ok: true, result: try await cloudStore.deviceHeads(workspaceId: workspaceId), error: nil))
     case "fetch-changes":
-      guard let workspaceId = request.workspaceId else { throw CardexCloudKitError.malformedRecord }
+      guard let workspaceId = request.workspaceId else { throw YishanKanbanCloudKitError.malformedRecord }
       let changes = try await cloudStore.fetchWorkspaceChanges(workspaceId: workspaceId,
         since: request.tokenBase64.flatMap({ Data(base64Encoded: $0) }), limit: request.limit ?? 200)
       let formatter = ISO8601DateFormatter()
@@ -112,7 +112,7 @@ private func perform(_ request: BridgeRequest) async -> String {
         tokenBase64: changes.tokenData.base64EncodedString(), moreComing: changes.moreComing)
       return encode(BridgeResponse(ok: true, result: result, error: nil))
     case "ensure-subscription":
-      guard let workspaceId = request.workspaceId else { throw CardexCloudKitError.malformedRecord }
+      guard let workspaceId = request.workspaceId else { throw YishanKanbanCloudKitError.malformedRecord }
       try await cloudStore.ensureWorkspaceSubscription(workspaceId: workspaceId)
       return encode(BridgeResponse(ok: true, result: EmptyResult(), error: nil))
     case "upload-bootstrap":
@@ -120,14 +120,14 @@ private func perform(_ request: BridgeRequest) async -> String {
             let createdAt = request.createdAt, let createdDate = ISO8601DateFormatter().date(from: createdAt),
             let byteLength = request.byteLength, let sha256 = request.sha256,
             let through = request.throughBase64.flatMap({ Data(base64Encoded: $0) }),
-            let filePath = request.filePath else { throw CardexCloudKitError.malformedRecord }
-      try await cloudStore.uploadBootstrap(CardexCloudBootstrap(workspaceId: workspaceId,
+            let filePath = request.filePath else { throw YishanKanbanCloudKitError.malformedRecord }
+      try await cloudStore.uploadBootstrap(YishanKanbanCloudBootstrap(workspaceId: workspaceId,
         checkpointId: checkpointId, createdAt: createdDate, byteLength: byteLength,
         sha256: sha256, throughData: through), fileURL: URL(fileURLWithPath: filePath))
       return encode(BridgeResponse(ok: true, result: EmptyResult(), error: nil))
     case "download-bootstrap":
       guard let workspaceId = request.workspaceId, let filePath = request.filePath else {
-        throw CardexCloudKitError.malformedRecord
+        throw YishanKanbanCloudKitError.malformedRecord
       }
       let bootstrap = try await cloudStore.downloadLatestBootstrap(workspaceId: workspaceId,
         destinationURL: URL(fileURLWithPath: filePath))
@@ -136,18 +136,18 @@ private func perform(_ request: BridgeRequest) async -> String {
     case "upload-attachment":
       guard let workspaceId = request.workspaceId, let name = request.attachmentName,
             let sha256 = request.sha256, let byteLength = request.byteLength,
-            let filePath = request.filePath else { throw CardexCloudKitError.malformedRecord }
+            let filePath = request.filePath else { throw YishanKanbanCloudKitError.malformedRecord }
       try await cloudStore.uploadAttachment(workspaceId: workspaceId, name: name,
         sha256: sha256, byteLength: byteLength, fileURL: URL(fileURLWithPath: filePath))
       return encode(BridgeResponse(ok: true, result: EmptyResult(), error: nil))
     case "download-attachment":
       guard let workspaceId = request.workspaceId, let name = request.attachmentName,
-            let filePath = request.filePath else { throw CardexCloudKitError.malformedRecord }
+            let filePath = request.filePath else { throw YishanKanbanCloudKitError.malformedRecord }
       let found = try await cloudStore.downloadAttachment(workspaceId: workspaceId,
         name: name, destinationURL: URL(fileURLWithPath: filePath))
       return encode(BridgeResponse(ok: true, result: AttachmentResult(found: found), error: nil))
     case "delete-workspace":
-      guard let workspaceId = request.workspaceId else { throw CardexCloudKitError.malformedRecord }
+      guard let workspaceId = request.workspaceId else { throw YishanKanbanCloudKitError.malformedRecord }
       try await cloudStore.deleteWorkspace(id: workspaceId)
       return encode(BridgeResponse(ok: true, result: EmptyResult(), error: nil))
     default:
@@ -160,20 +160,20 @@ private func perform(_ request: BridgeRequest) async -> String {
 }
 
 private func safeCloudErrorMessage(_ error: Error) -> String {
-  if let known = error as? CardexCloudKitError { return known.errorDescription ?? "iCloud 同步操作失败，请稍后重试。" }
+  if let known = error as? YishanKanbanCloudKitError { return known.errorDescription ?? "iCloud 同步操作失败，请稍后重试。" }
   guard let cloudError = error as? CKError else { return "iCloud 同步操作失败，请稍后重试。" }
   switch cloudError.code {
   case .notAuthenticated: return "请先在系统设置中登录 iCloud。"
   case .networkUnavailable, .networkFailure: return "当前无法连接 iCloud，请检查网络后重试。"
-  case .permissionFailure: return "Vistask 没有访问 iCloud 同步空间的权限，请检查系统设置。"
+  case .permissionFailure: return "移山看板没有访问 iCloud 同步空间的权限，请检查系统设置。"
   case .quotaExceeded: return "iCloud 储存空间不足，请清理空间后重试。"
   case .requestRateLimited, .serviceUnavailable, .zoneBusy: return "iCloud 当前繁忙，请稍后重试。"
   default: return "iCloud 同步操作失败，请稍后重试。"
   }
 }
 
-@_cdecl("vistask_cloudkit_request")
-public func vistaskCloudKitRequest(_ rawRequest: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
+@_cdecl("yishankanban_cloudkit_request")
+public func yishankanbanCloudKitRequest(_ rawRequest: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
   guard let rawRequest, let data = String(cString: rawRequest).data(using: .utf8),
         let request = try? JSONDecoder().decode(BridgeRequest.self, from: data) else {
     return strdup("{\"ok\":false,\"error\":\"INVALID_REQUEST\"}")

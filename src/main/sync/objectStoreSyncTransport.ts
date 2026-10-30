@@ -47,7 +47,7 @@ export class ObjectStoreSyncTransport implements SyncTransport {
     const metadataKey = `${workspacePrefix(workspaceId)}/metadata.json`
     const previousMetadata = await readJson<WorkspaceMetadata>(this.store, metadataKey, isWorkspaceMetadata)
     await this.store.list(`${workspacePrefix(workspaceId)}/manifests`, null, 1)
-    const key = `vistask-sync/catalog/${this.deviceId}.json`
+    const key = `yishankanban-sync/catalog/${this.deviceId}.json`
     const current = await readJson<DeviceCatalog>(this.store, key, isCatalog)
     const entry = { workspaceId, name: workspaceName.trim().slice(0, 100) || workspaceId, updatedAt: new Date().toISOString() }
     if (!previousMetadata || previousMetadata.name !== entry.name) {
@@ -61,7 +61,7 @@ export class ObjectStoreSyncTransport implements SyncTransport {
   async discoverWorkspaces(): Promise<RemoteWorkspaceDescriptor[]> {
     const deleted = await this.deletedWorkspaceIds()
     const latest = new Map<string, RemoteWorkspaceDescriptor>()
-    for (const key of await listAll(this.store, 'vistask-sync/catalog')) {
+    for (const key of await listAll(this.store, 'yishankanban-sync/catalog')) {
       const catalog = await readJson<DeviceCatalog>(this.store, key, isCatalog)
       for (const workspace of catalog?.workspaces || []) {
         if (deleted.has(workspace.workspaceId)) continue
@@ -209,7 +209,7 @@ export class ObjectStoreSyncTransport implements SyncTransport {
 
   private async deletedWorkspaceIds(): Promise<Set<string>> {
     const ids = new Set<string>()
-    for (const key of await listAll(this.store, 'vistask-sync/deleted-workspaces')) {
+    for (const key of await listAll(this.store, 'yishankanban-sync/deleted-workspaces')) {
       const marker = await readJson<DeletedWorkspace>(this.store, key, isDeletedWorkspace)
       if (marker) ids.add(marker.workspaceId)
     }
@@ -233,9 +233,9 @@ async function discoverWorkspaceIds(store: SyncObjectStore): Promise<Set<string>
   let cursor: string | null = null
   let inspected = 0
   do {
-    const page = await store.list('vistask-sync/workspaces', cursor, 1_000)
+    const page = await store.list('yishankanban-sync/workspaces', cursor, 1_000)
     for (const key of page.keys) {
-      const match = /^vistask-sync\/workspaces\/([a-zA-Z0-9_-]{1,128})\//.exec(key)
+      const match = /^yishankanban-sync\/workspaces\/([a-zA-Z0-9_-]{1,128})\//.exec(key)
       if (match) workspaceIds.add(match[1])
     }
     inspected += page.keys.length
@@ -245,8 +245,8 @@ async function discoverWorkspaceIds(store: SyncObjectStore): Promise<Set<string>
   return workspaceIds
 }
 
-function workspacePrefix(id: string): string { return `vistask-sync/workspaces/${id}` }
-function deletedWorkspaceKey(id: string): string { return `vistask-sync/deleted-workspaces/${id}.json` }
+function workspacePrefix(id: string): string { return `yishankanban-sync/workspaces/${id}` }
+function deletedWorkspaceKey(id: string): string { return `yishankanban-sync/deleted-workspaces/${id}.json` }
 function normalizeWorkspaceName(value: string): string { return value.trim().replace(/\s+/g, ' ').normalize('NFKC').toLocaleLowerCase() }
 function assertSafeId(value: string, label: string): void { if (!SAFE_ID.test(value)) throw new TypeError(`Invalid ${label}`) }
 function packName(sequence: number): string {

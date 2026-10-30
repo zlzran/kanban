@@ -40,9 +40,10 @@ export class KernelHttpClient implements KernelClient {
   }
 
   listRootCards(request: KernelCardPageRequest): Promise<KernelResult<KernelCardPage>> {
-    return this.request(`/v1/kanbans/${encodeURIComponent(request.kanbanId)}/root-cards/query`, {
+    const { kanbanId, ...body } = request
+    return this.request(`/v1/kanbans/${encodeURIComponent(kanbanId)}/root-cards/query`, {
       method: 'POST',
-      body: JSON.stringify(request)
+      body: JSON.stringify(body)
     })
   }
 

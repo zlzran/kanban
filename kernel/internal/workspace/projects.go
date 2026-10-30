@@ -50,6 +50,9 @@ func (repository *Repository) PermanentlyDeleteProject(commandID, id string, exp
 		if err != nil {
 			return ProjectMutationResult{}, err
 		}
+		if _, err = tx.Exec(`DELETE FROM cards WHERE board_id IN (SELECT id FROM boards WHERE project_id=?)`, id); err != nil {
+			return ProjectMutationResult{}, err
+		}
 		if _, err = tx.Exec(`DELETE FROM boards WHERE project_id=?`, id); err != nil {
 			return ProjectMutationResult{}, err
 		}

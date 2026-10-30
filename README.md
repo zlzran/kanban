@@ -1,4 +1,4 @@
-# Vistask
+# 移山看板 / Yishan Kanban
 
 一个使用 electron-vite、React、TypeScript 和 electron-builder 构建的 macOS 日程看板应用。
 
@@ -12,9 +12,7 @@
 - 数据通过 Electron 主进程持久化到 SQLite
 - 可在设置页选择或新建自定义 SQLite 数据库文件
 
-全新安装的默认数据库位于 macOS 的 `~/Library/Application Support/Vistask/vistask.db`。从 Cardex 升级时会自动沿用原数据库及自定义数据库配置，避免数据丢失。首次从旧版 JSON 升级还会自动导入 `boards.json`；旧 JSON 文件会保留为备份，不再作为运行时数据源。
-
-旧版已有看板会在升级时自动归入“默认项目”。
+全新安装的默认数据库位于 macOS 的 `~/Library/Application Support/Yishan Kanban/workspaces/`。
 
 ## 环境要求
 

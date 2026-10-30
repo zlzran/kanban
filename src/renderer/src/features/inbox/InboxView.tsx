@@ -3,9 +3,11 @@ import { CardList } from '../boards/BoardComponents'
 import { InboxHeader } from '../filters/CardStatusFilters'
 import { INBOX_BOARD_ID } from '../../../../shared/constants'
 import type { Tag } from '../../../../shared/types'
+import { usePagedCardExecutionFacts } from '../../hooks/usePagedCardExecutionFacts'
 
 export interface InboxViewProps {
   state: BoardState
+  now: number
   displayedInboxBoard: Board | null
   inboxVisibleCount: number
   activeProjects: Project[]
@@ -44,12 +46,13 @@ export interface InboxViewProps {
 export function InboxView(props: InboxViewProps): React.JSX.Element {
   const {
     state, displayedInboxBoard, inboxVisibleCount, activeProjects, activeProjectIds,
-    activeTags, collapsed, allCards, startBlockersById, dragCardId, dragCardTargetId,
+    activeTags, collapsed, allCards, dragCardId, dragCardTargetId,
     dragCardTargetBoardId, inlineEditingCardId, inlineEditingCardField,
     childDisplaySelections, onInboxSettingsChange, onAutoEditCardComplete,
     onSetChildDisplay, onAssignCard, onAddCard, onEditCard, onUpdateCard,
     onCycleStatus, onToggleCollapse, onDropCard, onStartFocus, addInboxCard, hasMoreCards, onLoadMoreCards
   } = props
+  const execution = usePagedCardExecutionFacts(displayedInboxBoard?.cards || [], state, props.now)
   const onDragStart = props.onDragStart ?? props.onStartCardDrag ?? ((): void => { })
   const onCardDragEnter = props.onCardDragEnter ?? props.onPreviewCardPosition ?? ((): void => { })
 
@@ -58,7 +61,7 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
     <div className="inbox-content-shell page-content-region page-content-padded">
       <section className="inbox-view themed-board-surface bottom-docked-surface">
         <button className="add-card inbox-add-card" onClick={addInboxCard}>{localize("＋ 添加卡片", "+ Add card")}</button>
-        {displayedInboxBoard ? <CardList board={displayedInboxBoard} tags={activeTags} showTypeBadges collapsed={collapsed} focus={state.focus} dragCardId={dragCardId} startBlockers={startBlockersById}
+        {displayedInboxBoard ? <CardList board={displayedInboxBoard} tags={activeTags} showTypeBadges collapsed={collapsed} focus={state.focus} dragCardId={dragCardId} startBlockers={execution.blockers} executionChecks={execution.checks}
           dragCardTargetId={dragCardTargetId} dragCardTargetBoardId={dragCardTargetBoardId}
           autoEditCardId={inlineEditingCardId} autoEditCardField={inlineEditingCardField} onAutoEditComplete={onAutoEditCardComplete}
           childDisplaySelections={childDisplaySelections} onSetChildDisplay={onSetChildDisplay}

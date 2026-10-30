@@ -1,10 +1,57 @@
-import type { BoardCard, CardExecutionStatus, CardLifecycleStatus, CardType, TaskContentMode } from '../types/card'
+import type { BoardCard, BoardFilter, CardExecutionStatus, CardLifecycleStatus, CardType, RepeatUnit, TaskContentMode } from '../types/card'
+
+export function recurrenceInstanceIdOf(card: Pick<BoardCard, 'triggerAt' | 'dueAt' | 'repeatCycleUnit' | 'repeatUnit'>): string {
+  const value = card.triggerAt || card.dueAt
+  if (!value) return ''
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return ''
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  const hours = String(date.getHours()).padStart(2, '0')
+  const minutes = String(date.getMinutes()).padStart(2, '0')
+  const unit: RepeatUnit = card.repeatCycleUnit || card.repeatUnit
+  if (unit === 'month') return `${year}${month}`
+  if (unit === 'week' || unit === 'day') return `${year}${month}${day}`
+  if (unit === 'hour') return `${year}${month}${day}${hours}`
+  return `${year}${month}${day}${hours}${minutes}`
+}
 
 export function cardTypeOf(card: BoardCard): CardType {
   if (card.cardType) return card.cardType
   if (card.repeatEnabled) return 'recurrence_rule'
   if (card.isDirectory) return 'directory'
   return card.kind === 'note' ? 'note' : 'task'
+}
+
+/**
+ * Returns the server-side status candidates for a paged child list.
+ *
+ * A recurring rule with serial children can only know whether an instance is
+ * waiting after its target-scoped execution context arrives in the renderer.
+ * Include waiting candidates whenever In Progress is selected, then let the
+ * exact client-side classification apply the saved waiting toggle. Otherwise
+ * an instance can be filtered out before it has a chance to be classified.
+ */
+export function childPageStatuses(
+  filter: BoardFilter,
+  parent?: BoardCard
+): Array<Exclude<keyof BoardFilter, 'deleted'>> {
+  const statuses = (['waiting', 'staged', 'in_progress', 'done', 'abandoned'] as const)
+    .filter((status) => filter[status] !== false)
+  if (parent && cardTypeOf(parent) === 'recurrence_rule' && filter.in_progress && !statuses.includes('waiting')) {
+    statuses.unshift('waiting')
+  }
+  return statuses
+}
+
+/** Recurrence instances keep trigger-time ordering and are never valid
+ * hierarchy-reorder targets, including during the "Start now" workflow. */
+export function canAutoReorderForStart(card: {
+  repeatInstance?: boolean
+  generatedByRuleId?: string | null
+}): boolean {
+  return !card.repeatInstance && !card.generatedByRuleId
 }
 
 export function contentModeOf(card: BoardCard): TaskContentMode {

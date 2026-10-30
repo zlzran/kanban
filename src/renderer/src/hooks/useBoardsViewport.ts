@@ -54,6 +54,12 @@ export function useBoardsViewport(params: UseBoardsViewportParams): void {
     return () => window.clearTimeout(timer)
   }, [activeProjectId, locatedSearchResult, setLocatedSearchResult, view])
 
+  // Reset only for navigation/layout preferences, not mutations that hide a
+  // now-empty kanban. Overflow observation must never move the viewport.
+  useEffect(() => {
+    if (view === 'boards') boardsViewportRef.current?.scrollTo({ left: 0, top: 0 })
+  }, [activeProjectId, boardColumns, boardWidth, boardsViewportRef, view])
+
   // Publish horizontal/vertical overflow so scroll arrows render.
   useEffect(() => {
     if (view !== 'boards') {
@@ -64,7 +70,6 @@ export function useBoardsViewport(params: UseBoardsViewportParams): void {
     const viewport = boardsViewportRef.current
     const row = viewport?.querySelector<HTMLElement>('.boards-row')
     if (!viewport || !row) return
-    viewport.scrollTo({ left: 0, top: 0 })
     const updateOverflow = (): void => {
       const viewportRect = viewport.getBoundingClientRect()
       const contentItems = Array.from(row.children).filter(

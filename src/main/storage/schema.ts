@@ -89,6 +89,40 @@ function repairLegacyCrossTypeHierarchy(target: DatabaseSync): number {
   }
 }
 
+/**
+ * Development builds before the product rename persisted branded inbox ids.
+ * Move every reference before removing the obsolete kanban rows. A savepoint
+ * keeps the migration atomic even when ensureSchema is called by a caller
+ * that already owns a transaction.
+ */
+export function migrateLegacyInboxIds(target: DatabaseSync): void {
+  target.exec('SAVEPOINT migrate_legacy_inbox_ids')
+  try {
+    target.exec(`
+      UPDATE cards SET board_id = '__yishankanban_inbox__'
+        WHERE board_id = '__cardex_inbox__';
+      UPDATE cards SET board_id = '__yishankanban_project_inbox__:' || substr(board_id, length('__cardex_project_inbox__:') + 1)
+        WHERE board_id GLOB '__cardex_project_inbox__:*';
+      UPDATE kernel_events SET kanban_id = '__yishankanban_inbox__'
+        WHERE kanban_id = '__cardex_inbox__';
+      UPDATE kernel_events SET kanban_id = '__yishankanban_project_inbox__:' || substr(kanban_id, length('__cardex_project_inbox__:') + 1)
+        WHERE kanban_id GLOB '__cardex_project_inbox__:*';
+      UPDATE focus_records SET target_id = '__yishankanban_inbox__'
+        WHERE target_type = 'board' AND target_id = '__cardex_inbox__';
+      UPDATE focus_records SET target_id = '__yishankanban_project_inbox__:' || substr(target_id, length('__cardex_project_inbox__:') + 1)
+        WHERE target_type = 'board' AND target_id GLOB '__cardex_project_inbox__:*';
+      DELETE FROM boards WHERE id = '__cardex_inbox__' OR id GLOB '__cardex_project_inbox__:*';
+    `)
+    target.exec('RELEASE SAVEPOINT migrate_legacy_inbox_ids')
+  } catch (error) {
+    try {
+      target.exec('ROLLBACK TO SAVEPOINT migrate_legacy_inbox_ids')
+      target.exec('RELEASE SAVEPOINT migrate_legacy_inbox_ids')
+    } catch { /* preserve the original migration failure */ }
+    throw error
+  }
+}
+
 // Pure schema setup + column migrations for a freshly-opened (or brand-new) db.
 // No access to global connection/state — operates entirely on its argument.
 export function ensureSchema(target: DatabaseSync): void {
@@ -417,6 +451,7 @@ export function ensureSchema(target: DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS idx_focus_records_completed_at ON focus_records(completed_at);
     CREATE INDEX IF NOT EXISTS idx_focus_records_project_completed ON focus_records(project_id, completed_at);
+    CREATE INDEX IF NOT EXISTS idx_focus_records_target_completed ON focus_records(target_type, target_id, completed_at DESC);
 
     CREATE TABLE IF NOT EXISTS sync_outbox (
       operation_id TEXT PRIMARY KEY,
@@ -649,7 +684,7 @@ export function ensureSchema(target: DatabaseSync): void {
   }
   if (!boardColumns.some((column) => column.name === 'title_auto_generated')) {
     target.exec('ALTER TABLE boards ADD COLUMN title_auto_generated INTEGER NOT NULL DEFAULT 0')
-    target.exec("UPDATE boards SET title_auto_generated = 1 WHERE id = '__cardex_inbox__'")
+    target.exec("UPDATE boards SET title_auto_generated = 1 WHERE id = '__yishankanban_inbox__'")
   }
   // Older workspaces represented inboxes only as renderer-side shells. That
   // allowed a calendar card to appear optimistically and then disappear when
@@ -659,18 +694,23 @@ export function ensureSchema(target: DatabaseSync): void {
     INSERT OR IGNORE INTO boards (id, project_id, status, status_changed_at, title, title_auto_generated, color, sort, height,
       execution_mode, focus_minutes, pomodoro_count, filter_pending, filter_staged, filter_in_progress,
       filter_done, filter_abandoned, filter_deleted, created_at, updated_at, deleted_at)
-    VALUES ('__cardex_inbox__', '', 'active', NULL, '__CARDEX_INBOX__', 1, '#aeb1b9', -1, NULL,
+    VALUES ('__yishankanban_inbox__', '', 'active', NULL, '__YISHANKANBAN_INBOX__', 1, '#aeb1b9', -1, NULL,
       'parallel', 0, 0, 1, 1, 1, 0, 0, 0,
       strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), NULL);
 
     INSERT OR IGNORE INTO boards (id, project_id, status, status_changed_at, title, title_auto_generated, color, sort, height,
       execution_mode, focus_minutes, pomodoro_count, filter_pending, filter_staged, filter_in_progress,
       filter_done, filter_abandoned, filter_deleted, created_at, updated_at, deleted_at)
-    SELECT '__cardex_project_inbox__:' || id, id, 'active', NULL, '__CARDEX_INBOX__', 1, '#aeb1b9', -1, NULL,
+    SELECT '__yishankanban_project_inbox__:' || id, id, 'active', NULL, '__YISHANKANBAN_INBOX__', 1, '#aeb1b9', -1, NULL,
       'parallel', 0, 0, 1, 1, 1, 0, 0, 0,
       strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), NULL
     FROM projects;
   `)
+  // The pre-rename development builds persisted branded inbox ids. Reusing a
+  // new branded id made the old fixed inbox look like an ordinary kanban and
+  // created a duplicate inbox for every project. Merge those rows into the
+  // current fixed inboxes before any user-facing reads; cards stay intact.
+  migrateLegacyInboxIds(target)
   const cardColumns = target.prepare('PRAGMA table_info(cards)').all() as unknown as Array<{ name: string }>
   if (!cardColumns.some((column) => column.name === 'reference_count')) {
     target.exec('ALTER TABLE cards ADD COLUMN reference_count INTEGER NOT NULL DEFAULT 0')
@@ -934,13 +974,13 @@ export function ensureSchema(target: DatabaseSync): void {
         WHERE cards.id = focus_records.target_id
       ) WHERE project_id IS NULL AND target_type = 'card';
     `)
-  const boardCount = (target.prepare("SELECT COUNT(*) AS count FROM boards WHERE deleted_at IS NULL AND id <> '__cardex_inbox__'").get() as { count: number }).count
+  const boardCount = (target.prepare("SELECT COUNT(*) AS count FROM boards WHERE deleted_at IS NULL AND id <> '__yishankanban_inbox__'").get() as { count: number }).count
   const projectCount = (target.prepare('SELECT COUNT(*) AS count FROM projects WHERE deleted_at IS NULL').get() as { count: number }).count
   if (boardCount > 0 && projectCount === 0) {
     const now = new Date().toISOString()
     target.prepare('INSERT INTO projects (id, title, title_auto_generated, color, sort, created_at, updated_at) VALUES (?, ?, 1, ?, 0, ?, ?)')
       .run('default-project', '默认项目', '#657df0', now, now)
-    target.prepare("UPDATE boards SET project_id = ? WHERE id <> '__cardex_inbox__' AND (project_id IS NULL OR project_id = ?)").run('default-project', '')
+    target.prepare("UPDATE boards SET project_id = ? WHERE id <> '__yishankanban_inbox__' AND (project_id IS NULL OR project_id = ?)").run('default-project', '')
   }
   const calendarFilterDefaultMigration = target.prepare("SELECT value FROM metadata WHERE key = 'calendar_filter_all_default_v1'").get() as { value?: string } | undefined
   if (!calendarFilterDefaultMigration) {

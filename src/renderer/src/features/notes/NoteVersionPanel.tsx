@@ -9,7 +9,7 @@ const NoteVersionPreview = lazy(() => import('./NoteVersionPreview'))
 function versionFailureMessage(reason: unknown, operation: 'save' | 'restore'): string {
   const message = reason instanceof Error ? reason.message : String(reason || '')
   if (/No handler registered|is not a function|createNoteVersion|restoreNoteVersion/i.test(message)) {
-    return localize('版本功能已更新，请完全退出并重新打开 Vistask 后再试', 'Version history was updated. Quit and reopen Vistask, then try again.')
+    return localize('版本功能已更新，请完全退出并重新打开 YishanKanban 后再试', 'Version history was updated. Quit and reopen YishanKanban, then try again.')
   }
   if (/SQLITE_BUSY|database is locked|database is busy/i.test(message)) {
     return localize('笔记正在保存，请稍等片刻后重试', 'The note is still being saved. Wait a moment and try again.')
@@ -39,7 +39,7 @@ export function NoteVersionPanel({ noteId, onClose, onRestored }: {
       console.error('Failed to load note versions', reason)
       const message = reason instanceof Error ? reason.message : String(reason || '')
       setError(/No handler registered|is not a function|loadNoteVersions/i.test(message)
-        ? localize('版本功能已更新，请完全退出并重新打开 Vistask 后再试', 'Version history was updated. Quit and reopen Vistask, then try again.')
+        ? localize('版本功能已更新，请完全退出并重新打开 YishanKanban 后再试', 'Version history was updated. Quit and reopen YishanKanban, then try again.')
         : localize('无法读取版本历史，请重试', 'Could not load version history. Try again.'))
     }
   }, [noteId])

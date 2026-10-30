@@ -56,7 +56,7 @@ export function useFocusTimer(params: UseFocusTimerParams): void {
       }
     })
     if ((completedFocus.targetType || 'card') === 'global') {
-      window.dispatchEvent(new CustomEvent('cardex:global-focus-recorded', { detail: {
+      window.dispatchEvent(new CustomEvent('yishankanban:global-focus-recorded', { detail: {
         recordId: focusRecordId, completedAt: completedFocus.completedAt
       } }))
     }

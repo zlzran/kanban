@@ -32,6 +32,7 @@ export interface UseUndoRedoResult {
   clearHistory: () => void
   markSnapshotIgnoredNext: () => void
   showNotice: (message: string) => void
+  showCardCompletionNotice: (message: string) => void
   showImportantNotice: (message: string) => void
   historyNotice: string | null
   importantNotice: string | null
@@ -61,6 +62,18 @@ export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
 
   const showHistoryNotice = useCallback((message: string): void => {
     if (!OPERATION_COMPLETION_NOTICES_ENABLED) return
+    if (historyNoticeTimerRef.current !== null) window.clearTimeout(historyNoticeTimerRef.current)
+    setHistoryNotice(message)
+    historyNoticeTimerRef.current = window.setTimeout(() => {
+      historyNoticeTimerRef.current = null
+      setHistoryNotice(null)
+    }, NOTICE_DURATION_MS)
+  }, [])
+
+  // Card completion is the one routine action that deliberately keeps a
+  // lightweight acknowledgement. Keep it separate from the disabled generic
+  // operation notices so unrelated edits and navigation remain quiet.
+  const showCardCompletionNotice = useCallback((message: string): void => {
     if (historyNoticeTimerRef.current !== null) window.clearTimeout(historyNoticeTimerRef.current)
     setHistoryNotice(message)
     historyNoticeTimerRef.current = window.setTimeout(() => {
@@ -169,6 +182,7 @@ export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
     clearHistory,
     markSnapshotIgnoredNext,
     showNotice: showHistoryNotice,
+    showCardCompletionNotice,
     showImportantNotice,
     historyNotice,
     importantNotice

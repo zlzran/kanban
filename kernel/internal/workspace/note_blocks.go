@@ -335,7 +335,7 @@ func projectSyncedBlocks(items []any) ([]string, []string) {
 				if label == "" {
 					label = targetID
 				}
-				line = "[" + escapeMarkdown(label) + "](vistask-embed://" + targetType + "/" + urlEncode(targetID) + ")"
+				line = "[" + escapeMarkdown(label) + "](yishankanban-embed://" + targetType + "/" + urlEncode(targetID) + ")"
 			}
 		case "task_list_item":
 			checked, _ := props["checked"].(bool)
@@ -392,7 +392,7 @@ func projectNoteInline(raw any) (string, string) {
 			if label == "" {
 				label = targetID
 			}
-			markdown.WriteString("[" + escapeMarkdown(label) + "](vistask-ref://" + targetType + "/" + urlEncode(targetID) + ")")
+			markdown.WriteString("[" + escapeMarkdown(label) + "](yishankanban-ref://" + targetType + "/" + urlEncode(targetID) + ")")
 			plain.WriteString(label)
 		case "text":
 			text, _ := inline["text"].(string)

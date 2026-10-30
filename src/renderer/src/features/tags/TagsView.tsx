@@ -105,11 +105,12 @@ export function TagsView(props: TagsViewProps): React.JSX.Element {
   const loadPage = useCallback((pageCursor: GlobalCardPageCursor | null, replace: boolean): void => {
     if (!replace && loadingRef.current) return
     const generation = replace ? generationRef.current + 1 : generationRef.current
+    const activeQuery = queryRef.current
     if (replace) generationRef.current = generation
     if (replace) setTotalCount(null)
     loadingRef.current = true
     setLoading(true)
-    void workspaceRepository.loadTagCards(queryRef.current, pageCursor, 60).then((page) => {
+    void workspaceRepository.loadTagCards(activeQuery, pageCursor, 60).then((page) => {
       if (generation !== generationRef.current) return
       setQueryCards((current) => {
         const byId = new Map((replace ? [] : current).map((card) => [card.id, card]))
@@ -123,7 +124,7 @@ export function TagsView(props: TagsViewProps): React.JSX.Element {
       })
       setCursor(page.nextCursor)
       if (replace) {
-        void workspaceRepository.loadTagCardCount(queryRef.current).then((total) => {
+        void workspaceRepository.loadTagCardCount(activeQuery).then((total) => {
           if (generation === generationRef.current) setTotalCount(total)
         }).catch((error) => console.error('加载标签卡片总数失败', error))
       }
@@ -135,7 +136,7 @@ export function TagsView(props: TagsViewProps): React.JSX.Element {
   }, [])
   useEffect(() => {
     const refresh = (event: Event): void => {
-      if (event.type === 'cardex:card-tags-changed') {
+      if (event.type === 'yishankanban:card-tags-changed') {
         setQueryVersion((version) => version + 1)
         return
       }
@@ -147,11 +148,11 @@ export function TagsView(props: TagsViewProps): React.JSX.Element {
         setQueryVersion((version) => version + 1)
       }
     }
-    window.addEventListener('cardex:card-tags-changed', refresh)
-    window.addEventListener('cardex:entities-changed', refresh)
+    window.addEventListener('yishankanban:card-tags-changed', refresh)
+    window.addEventListener('yishankanban:entities-changed', refresh)
     return () => {
-      window.removeEventListener('cardex:card-tags-changed', refresh)
-      window.removeEventListener('cardex:entities-changed', refresh)
+      window.removeEventListener('yishankanban:card-tags-changed', refresh)
+      window.removeEventListener('yishankanban:entities-changed', refresh)
     }
   }, [])
   useEffect(() => {
@@ -166,15 +167,19 @@ export function TagsView(props: TagsViewProps): React.JSX.Element {
         return next
       })
       setEntityVersion((version) => version + 1)
+      // Status, hierarchy, lifecycle and tags can all change membership and
+      // the authoritative count. The mutation event is published only after
+      // the narrow write commits, so replacing page 1 is safe and bounded.
+      loadPage(null, true)
     }
     const refreshEntity = (): void => setEntityVersion((version) => version + 1)
-    window.addEventListener('cardex:card-mutated', applyMutation)
-    window.addEventListener('cardex:entities-changed', refreshEntity)
+    window.addEventListener('yishankanban:card-mutated', applyMutation)
+    window.addEventListener('yishankanban:entities-changed', refreshEntity)
     return () => {
-      window.removeEventListener('cardex:card-mutated', applyMutation)
-      window.removeEventListener('cardex:entities-changed', refreshEntity)
+      window.removeEventListener('yishankanban:card-mutated', applyMutation)
+      window.removeEventListener('yishankanban:entities-changed', refreshEntity)
     }
-  }, [])
+  }, [loadPage])
   useEffect(() => {
     if (!query.tagIds.length) {
       generationRef.current += 1
@@ -185,20 +190,18 @@ export function TagsView(props: TagsViewProps): React.JSX.Element {
       setLoading(false)
       return
     }
-    let cancelled = false
-    void workspaceRepository.flushPendingWrites().then(() => {
-      if (!cancelled) loadPage(null, true)
-    }).catch((error) => console.error('准备标签卡片查询失败', error))
-    return () => { cancelled = true }
+    // Do not block navigation on unrelated pending writes. Once a relevant
+    // write commits, the mutation/tag events above refresh this exact query.
+    loadPage(null, true)
   }, [loadPage, query, queryVersion])
   const taggedCards = useMemo(() => queryCards, [entityVersion, queryCards])
-  const pageExecutionFacts = usePagedCardExecutionFacts(taggedCards, state, now)
+  const { blockers: pageExecutionFacts, checks: executionChecks } = usePagedCardExecutionFacts(taggedCards, state, now)
   const queryContextBoards = useMemo<Board[]>(() => queryBoards.map((board) => ({
     ...board,
     cards: taggedCards.filter((card) => card.boardId === board.id)
   })), [queryBoards, taggedCards])
   const tagBoard = useMemo<Board>(() => ({
-    id: '__vistask_tags__', projectId: '', status: 'active', statusChangedAt: null,
+    id: '__yishankanban_tags__', projectId: '', status: 'active', statusChangedAt: null,
     title: 'Tag', titleAutoGenerated: true, color: '#25ae9f', sort: 0, height: null,
     executionMode: 'parallel', focusMinutes: 0, pomodoroCount: 0,
     filter: { ...tagFilter, deleted: false }, cards: taggedCards
@@ -256,7 +259,7 @@ export function TagsView(props: TagsViewProps): React.JSX.Element {
     <section className="tags-page page-content-region page-content-padded">
       <TagManager tags={activeTags} selectedTagId={selectedTagId} onSelect={onSelectTag} onAdd={onAddTag} onRename={onRenameTag} onDelete={onDeleteTag} onReorder={onReorderTags} />
       <section className="tag-cards-panel themed-board-surface bottom-docked-surface">
-        {selectedTagId ? <CardList board={tagBoard} tags={activeTags} aggregate flat showTypeBadges contextCards={taggedCards} contextBoards={queryContextBoards} contextProjects={state.projects} startBlockers={pageExecutionFacts}
+        {selectedTagId ? <CardList board={tagBoard} tags={activeTags} aggregate flat showTypeBadges contextCards={taggedCards} contextBoards={queryContextBoards} contextProjects={state.projects} startBlockers={pageExecutionFacts} executionChecks={executionChecks}
           collapsed={collapsed} focus={state.focus} dragCardId={dragCardId}
           dragCardTargetId={dragCardTargetId} dragCardTargetBoardId={dragCardTargetBoardId}
           autoEditCardId={inlineEditingCardId} autoEditCardField={inlineEditingCardField} onAutoEditComplete={onAutoEditCardComplete}

@@ -25,7 +25,7 @@ func TestSaveNoteDocumentOwnsProjectionIndexesReferencesAndSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Document.Revision != 1 || result.Document.MarkdownProjection != "## **Plan**\n\n- [ ] [Linked task](vistask-ref://card/task-target)" ||
+	if result.Document.Revision != 1 || result.Document.MarkdownProjection != "## **Plan**\n\n- [ ] [Linked task](yishankanban-ref://card/task-target)" ||
 		result.Document.PlainTextProjection != "Plan\nLinked task" || result.Event == nil {
 		t.Fatalf("unexpected note result: %#v", result)
 	}

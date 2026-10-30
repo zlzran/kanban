@@ -16,11 +16,11 @@ export const EntityReferenceExtension = Node.create({
     }
   },
   parseHTML() {
-    return [{ tag: 'span[data-vistask-reference]' }]
+    return [{ tag: 'span[data-yishankanban-reference]' }]
   },
   renderHTML({ node, HTMLAttributes }) {
     return ['span', mergeAttributes(HTMLAttributes, {
-      'data-vistask-reference': '',
+      'data-yishankanban-reference': '',
       'data-target-type': node.attrs.targetType,
       'data-target-id': node.attrs.targetId,
       'data-note-id': node.attrs.noteId || '',
@@ -37,7 +37,7 @@ export const EntityReferenceExtension = Node.create({
     const label = String(node.attrs?.label || node.attrs?.targetId || '引用').replaceAll(']', '\\]')
     const targetType = String(node.attrs?.targetType || 'note_block')
     const targetId = encodeURIComponent(String(node.attrs?.targetId || ''))
-    return `[${label}](vistask-ref://${targetType}/${targetId})`
+    return `[${label}](yishankanban-ref://${targetType}/${targetId})`
   }
 } as Parameters<typeof Node.create>[0] & {
   markdownName: string

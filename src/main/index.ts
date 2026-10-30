@@ -46,10 +46,15 @@ import { KernelWriteRuntime } from './kernel/kernelWriteRuntime'
 import { refreshReminderScheduler, startReminderScheduler, stopReminderScheduler } from './system/reminderScheduler'
 import { initializeMacReminderNotifications } from './system/macReminderNotifications'
 
-app.setName('Vistask')
+const APP_DISPLAY_NAME = '移山看板'
+// In development macOS launches the Electron host bundle, whose executable
+// name is otherwise exposed by the Dock. Keep both Electron's application
+// name and the native process title aligned with the packaged display name.
+app.setName(APP_DISPLAY_NAME)
+process.title = APP_DISPLAY_NAME
 if (process.platform === 'darwin') initializeMacReminderNotifications()
 protocol.registerSchemesAsPrivileged([{
-  scheme: 'vistask-attachment',
+  scheme: 'yishankanban-attachment',
   privileges: { standard: true, secure: true, supportFetchAPI: true }
 }])
 const appIconPath = join(app.getAppPath(), 'build/icon.png')
@@ -110,14 +115,14 @@ if (!hasSingleInstanceLock) app.quit()
 app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) return
   const startupReadyAt = performance.now()
-  electronApp.setAppUserModelId('com.seanran.vistask')
+  electronApp.setAppUserModelId('com.seanran.yishankanban')
   if (process.platform === 'darwin' && app.dock && existsSync(appIconPath)) {
     const icon = nativeImage.createFromPath(appIconPath)
     if (!icon.isEmpty()) app.dock.setIcon(icon)
   }
   await initializeStorage(app.getPath('userData'))
   if (!app.isPackaged) console.info(`[startup] storage ready in ${(performance.now() - startupReadyAt).toFixed(1)}ms`)
-  protocol.handle('vistask-attachment', (request) => {
+  protocol.handle('yishankanban-attachment', (request) => {
     try {
       const url = new URL(request.url)
       if (url.hostname !== 'image') return new Response(null, { status: 404 })
@@ -187,9 +192,9 @@ app.whenReady().then(async () => {
   )
   const openQuickInbox = (): void => openInbox(appIconPath)
 
-  if (!app.isPackaged && process.env.CARDEX_KERNEL_WRITES === '1') {
+  if (!app.isPackaged && process.env.YISHANKANBAN_KERNEL_WRITES === '1') {
     kernelWriter = new KernelWriteRuntime({
-      executable: join(app.getAppPath(), 'build/native/cardex-kernel'),
+      executable: join(app.getAppPath(), 'build/native/yishankanban-kernel'),
       getWorkspacePath: () => getDatabaseInfo().path,
       getTagRecordVersion: (tagId) => loadTagRecordVersion(tagId),
       getProjectRecordVersion: (projectId) => loadProjectRecordVersion(projectId),
@@ -266,8 +271,8 @@ app.whenReady().then(async () => {
   })
   scheduleKernelRecurrenceForegroundCheck()
   scheduleKernelRecurrenceMinuteCheck()
-  if (!app.isPackaged && process.env.CARDEX_KERNEL_SHADOW_READ === '1') {
-    const kernelExecutable = join(app.getAppPath(), 'build/native/cardex-kernel')
+  if (!app.isPackaged && process.env.YISHANKANBAN_KERNEL_SHADOW_READ === '1') {
+    const kernelExecutable = join(app.getAppPath(), 'build/native/yishankanban-kernel')
     setTimeout(() => {
       void runKernelShadowRead(kernelExecutable)
         .then(() => console.info('[kernel] shadow read passed'))
@@ -329,18 +334,20 @@ app.whenReady().then(async () => {
   })
 }).catch((error) => {
   console.error('Failed to initialize application storage', error)
-  dialog.showErrorBox('无法启动 Vistask', '无法打开工作空间数据。请确认工作空间文件夹仍然存在，并允许 Vistask 访问该文件夹，然后重新启动应用。')
+  dialog.showErrorBox('无法启动移山看板', '无法打开工作空间数据。请确认工作空间文件夹仍然存在，并允许移山看板访问该文件夹，然后重新启动应用。')
   app.quit()
 })
 
 app.on('before-quit', () => {
   setAppQuitting(true)
-  stopKernelRecurrenceScheduler()
-  stopReminderScheduler()
-  if (kernelWriter) void kernelWriter.dispose()
 })
 
 app.on('will-quit', () => {
+  // The save handshake may cancel quitting. Keep writers and schedulers alive
+  // until closure is actually approved, including while final drafts drain.
+  stopKernelRecurrenceScheduler()
+  stopReminderScheduler()
+  if (kernelWriter) void kernelWriter.dispose()
   const { statusBarTimer: liveTimer } = { statusBarTimer: statusBarTimer }
   if (liveTimer) { clearInterval(liveTimer); setStatusBarTimer(null) }
   statusBarTray?.destroy()

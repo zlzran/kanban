@@ -178,7 +178,7 @@ func (repository *Repository) searchKanbans(request SearchRequest, lifecycles []
 		id AS board_id,NULL AS card_status,NULL AS card_kind,updated_at,lifecycle='active' AS navigable,COUNT(*) OVER() AS total_count FROM (
 		SELECT b.id,b.title,b.title_auto_generated,b.project_id,b.updated_at,CASE WHEN p.deleted_at IS NOT NULL OR b.status='deleted' OR b.deleted_at IS NOT NULL THEN 'deleted'
 		WHEN p.archived_at IS NOT NULL OR b.status='archived' THEN 'archived' ELSE 'active' END AS lifecycle
-		FROM boards b LEFT JOIN projects p ON p.id=b.project_id WHERE b.id<>'__cardex_inbox__') WHERE 1=1` + where + `)
+		FROM boards b LEFT JOIN projects p ON p.id=b.project_id WHERE b.id<>'__yishankanban_inbox__') WHERE 1=1` + where + `)
 		SELECT * FROM eligible WHERE 1=1`
 	query, args = appendSearchCursor(query, args, cursor, "updated_at")
 	return repository.scanSearchRows(query+` ORDER BY updated_at DESC,id LIMIT ?`, append(args, limit+1), limit)

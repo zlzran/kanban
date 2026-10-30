@@ -144,6 +144,47 @@ func TestKernelSyncConsumesLegacyGlobalFocusCardPatch(t *testing.T) {
 	}
 }
 
+func TestRemoteProjectDeletionRemovesOwnedKanbansAndCards(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "sync-project-delete.sqlite")
+	createCardFixture(t, filename)
+	db, err := sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE sync_inbox(change_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,operation TEXT NOT NULL,payload_json TEXT NOT NULL,device_id TEXT,changed_at TEXT NOT NULL,applied_at TEXT,apply_error TEXT);
+		CREATE TABLE sync_outbox(operation_id TEXT PRIMARY KEY,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,operation TEXT NOT NULL,payload_json TEXT NOT NULL,created_at TEXT NOT NULL,synced_at TEXT,coalesce_key TEXT,base_revision INTEGER NOT NULL DEFAULT 0,entity_version INTEGER NOT NULL DEFAULT 1,device_id TEXT,retry_count INTEGER NOT NULL DEFAULT 0,next_attempt_at TEXT,last_error TEXT);
+		CREATE UNIQUE INDEX idx_sync_project_delete_outbox ON sync_outbox(coalesce_key) WHERE synced_at IS NULL AND coalesce_key IS NOT NULL;
+		CREATE TABLE sync_conflicts(id TEXT PRIMARY KEY,change_id TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,conflicting_fields_json TEXT NOT NULL,local_payload_json TEXT NOT NULL,remote_payload_json TEXT NOT NULL,created_at TEXT NOT NULL,resolved_at TEXT);
+		INSERT INTO metadata(key,value) VALUES('workspace_sync_id','workspace-1'),('replica_id','replica-1')`)
+	_ = db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository, err := OpenReadWrite(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	batch := SyncPullBatch{Changes: []RemoteSyncChange{{
+		ChangeID: "delete-project-a", Revision: 4, EntityType: "project", EntityID: "project-a", Operation: "delete",
+		Payload: map[string]any{"permanentlyDeleted": true}, DeviceID: "remote", ChangedAt: "2026-10-16T00:00:00Z",
+	}}}
+	if err = repository.StageRemoteSyncBatch(batch); err != nil {
+		t.Fatal(err)
+	}
+	result, err := repository.ApplyStagedCoreSync(10)
+	if err != nil || result.Applied != 1 || result.Remaining {
+		t.Fatalf("remote project deletion failed: %#v (%v)", result, err)
+	}
+	var projects, boards, cards int
+	_ = repository.db.QueryRow(`SELECT COUNT(*) FROM projects WHERE id='project-a'`).Scan(&projects)
+	_ = repository.db.QueryRow(`SELECT COUNT(*) FROM boards WHERE project_id='project-a'`).Scan(&boards)
+	_ = repository.db.QueryRow(`SELECT COUNT(*) FROM cards WHERE board_id IN ('kanban-a','kanban-hidden')`).Scan(&cards)
+	if projects != 0 || boards != 0 || cards != 0 {
+		t.Fatalf("remote project deletion left descendants: projects=%d kanbans=%d cards=%d", projects, boards, cards)
+	}
+}
+
 func TestRemoteLegacyTaskNoteParentBecomesSemanticRelation(t *testing.T) {
 	filename := filepath.Join(t.TempDir(), "sync-hierarchy.sqlite")
 	createCardFixture(t, filename)

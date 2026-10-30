@@ -506,6 +506,15 @@ function applyOne(target: DatabaseSync, row: InboxRow): { conflict: boolean } {
         .get(row.entity_id) as { source_card_id: string; target_type: string; target_id: string; relation_kind: string } | undefined
       : undefined
     if (!conflicting.length) {
+      // Project ids are intentionally not foreign keys on kanbans because the
+      // system inbox has no project owner. Mirror local permanent deletion by
+      // explicitly removing project kanbans before deleting the project row.
+      if (row.entity_type === 'project') {
+        target.prepare('DELETE FROM cards WHERE board_id IN (SELECT id FROM boards WHERE project_id=?)').run(row.entity_id)
+        target.prepare('DELETE FROM boards WHERE project_id=?').run(row.entity_id)
+      } else if (row.entity_type === 'board') {
+        target.prepare('DELETE FROM cards WHERE board_id=?').run(row.entity_id)
+      }
       target.prepare(`DELETE FROM ${descriptor.table} WHERE ${descriptor.key} = ?`).run(row.entity_id)
       if (deletedNoteId) rebuildRemoteNoteFromBlocks(target, deletedNoteId, row.changed_at)
       if (deletedRelation) {

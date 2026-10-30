@@ -36,7 +36,7 @@ test('Command+N and Command+Shift+N create and persist sibling and child cards',
   await cardTitle.fill('子卡片')
   await cardTitle.press('Enter')
   await expect(mainPage.locator('.subcards-list').getByText('子卡片', { exact: true })).toBeVisible()
-  await expect(mainPage.getByText('Vistask 渲染时出现错误')).toHaveCount(0)
+  await expect(mainPage.getByText('移山看板渲染时出现错误')).toHaveCount(0)
   expect(rendererErrors.filter((message) => message.includes('Maximum update depth') || message.includes('React error #185'))).toEqual([])
 
   await mainPage.reload()

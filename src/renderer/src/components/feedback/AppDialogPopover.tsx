@@ -11,6 +11,7 @@ export interface AppDialogOptions {
   cancelLabel?: string
   danger?: boolean
   verificationText?: string
+  returnFocus?: () => HTMLElement | null
 }
 
 export interface AppDialogChoiceOptions {
@@ -57,8 +58,10 @@ function enqueue(kind: AppDialogRequest['kind'], options: AppDialogOptions & { c
 
 function settleCurrent(result: AppDialogResult): void {
   const request = requestQueue.shift()
+  const returnFocus = request?.returnFocus?.()
   request?.resolve(result)
   requestListener?.(requestQueue[0] || null)
+  returnFocus?.focus({ preventScroll: true })
 }
 
 export async function showAppAlert(options: AppDialogOptions): Promise<void> {
@@ -88,6 +91,7 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
   const [cardOffset, setCardOffset] = useState(0)
   const [cardHasMore, setCardHasMore] = useState(false)
   const [cardLoading, setCardLoading] = useState(false)
+  const [loadedCardBoardId, setLoadedCardBoardId] = useState('')
   const [taskSelectOpen, setTaskSelectOpen] = useState(false)
   const popoverRef = useRef<HTMLDivElement | null>(null)
   const selectedBoardRef = useRef('')
@@ -108,6 +112,7 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
     setCardOffset(0)
     setCardHasMore(false)
     setCardLoading(false)
+    setLoadedCardBoardId('')
     setTaskSelectOpen(false)
   }, [request?.id])
 
@@ -134,12 +139,16 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
   useEffect(() => {
     if (request?.kind !== 'focus-end' || !selectedBoardId) {
       setCardOffset(0); setCardHasMore(false); setCardLoading(false)
+      setLoadedCardBoardId('')
       setAssignmentTargets((current) => current.filter((target) => target.type !== 'card'))
       return
     }
+    // Ending focus already has an exact initial target. Do not read a card page
+    // merely to display the confirmation dialog; card choices are an optional
+    // drill-down and are loaded only when the user opens that selector.
+    if (!taskSelectOpen || loadedCardBoardId === selectedBoardId) return
     let cancelled = false
     const boardId = selectedBoardId
-    setTaskSelectOpen(false)
     setCardLoading(true)
     void workspaceRepository.searchFocusAllocationTargets('', selectedProjectId ? [selectedProjectId] : [], FOCUS_TASK_PAGE_SIZE, boardId, 0)
       .then((targets) => {
@@ -150,11 +159,17 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
         setAssignmentTargets((current) => [...current.filter((target) => target.type !== 'card'), ...cards])
         setCardOffset(targets.length)
         setCardHasMore(targets.length === FOCUS_TASK_PAGE_SIZE)
+        setLoadedCardBoardId(boardId)
       })
-      .catch(() => { if (!cancelled) setCardHasMore(false) })
+      .catch(() => {
+        if (!cancelled) {
+          setCardHasMore(false)
+          setLoadedCardBoardId(boardId)
+        }
+      })
       .finally(() => { if (!cancelled) setCardLoading(false) })
     return () => { cancelled = true }
-  }, [request, selectedBoardId, selectedProjectId])
+  }, [loadedCardBoardId, request, selectedBoardId, selectedProjectId, taskSelectOpen])
 
   const loadMoreCards = (): void => {
     if (request?.kind !== 'focus-end' || !selectedBoardId || cardLoading || !cardHasMore) return
@@ -203,6 +218,9 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
       resizeObserver.disconnect()
       window.removeEventListener('resize', updatePosition)
       if (popover.matches(':popover-open')) popover.hidePopover()
+      if (request.returnFocus) {
+        window.setTimeout(() => request.returnFocus?.()?.focus({ preventScroll: true }), 0)
+      }
     }
   }, [request])
 

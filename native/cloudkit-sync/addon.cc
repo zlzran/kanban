@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-extern "C" char* vistask_cloudkit_request(const char* request);
+extern "C" char* yishankanban_cloudkit_request(const char* request);
 
 struct RequestWork {
   napi_async_work work = nullptr;
@@ -14,7 +14,7 @@ struct RequestWork {
 
 static void ExecuteRequest(napi_env, void* raw) {
   auto* query = static_cast<RequestWork*>(raw);
-  char* result = vistask_cloudkit_request(query->request.c_str());
+  char* result = yishankanban_cloudkit_request(query->request.c_str());
   if (result != nullptr) { query->result = result; std::free(result); }
 }
 
@@ -51,7 +51,7 @@ static napi_value Request(napi_env env, napi_callback_info info) {
   query->request.assign(buffer.data(), length);
   napi_value promise, resource_name;
   napi_create_promise(env, &query->deferred, &promise);
-  napi_create_string_utf8(env, "VistaskCloudKitRequest", NAPI_AUTO_LENGTH, &resource_name);
+  napi_create_string_utf8(env, "YishanKanbanCloudKitRequest", NAPI_AUTO_LENGTH, &resource_name);
   napi_create_async_work(env, nullptr, resource_name, ExecuteRequest, CompleteRequest, query, &query->work);
   napi_queue_async_work(env, query->work);
   return promise;

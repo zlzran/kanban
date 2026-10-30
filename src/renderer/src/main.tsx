@@ -31,7 +31,7 @@ class RootErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState
           padding: '32px', color: '#253c38', background: '#f3f3f2',
           fontFamily: 'system-ui, -apple-system, sans-serif'
         }}>
-          <div style={{ fontSize: 20, fontWeight: 600 }}>{localize('Vistask 渲染时出现错误', 'Vistask hit a render error')}</div>
+          <div style={{ fontSize: 20, fontWeight: 600 }}>{localize('移山看板渲染时出现错误', 'Yishan Kanban hit a render error')}</div>
           <pre style={{
             maxWidth: 720, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
             padding: 16, borderRadius: 8, background: '#fff', border: '1px solid #d8dad8',

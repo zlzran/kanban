@@ -1,10 +1,10 @@
-# Cardex / Vistask Agent Guide
+# Yishan Kanban Agent Guide
 
 This file is the working contract for coding agents in this repository. Read it before changing code. Prefer the current implementation when this file and old chat history disagree, and ask only when a product decision would materially change behavior.
 
 ## Product
 
-Cardex (currently packaged as `Vistask`) is a macOS-first Electron task manager built around projects, kanbans, hierarchical cards, schedules, recurrence, focus timers, statistics, and Markdown notes.
+Yishan Kanban (`移山看板`) is a macOS-first Electron task manager built around projects, kanbans, hierarchical cards, schedules, recurrence, focus timers, statistics, and Markdown notes.
 
 The application remains task-first. Notes are a distinct card type with Markdown content and deliberately limited task behavior.
 
@@ -27,6 +27,7 @@ In English UI copy, use **kanban**, not **board**, except for internal code iden
 - Workspaces are user-selected SQLite files and may live at arbitrary paths.
 - Opening a workspace must use it in place; never silently copy or relocate it.
 - Removing a workspace removes only the app's reference. It must not delete the database file.
+- Workspace switches drain submitted writes and reset renderer write-version caches. Late read/write responses from the previous workspace must not repopulate those caches.
 - A missing or inaccessible workspace must still be removable from the app.
 - Do not expose raw IPC, SQLite, stack-trace, or system error wording to users. Translate failures into direct, actionable language.
 - Preserve backward compatibility in schema changes. Update types, schema/migrations, readers, writers, and normalizers together.
@@ -79,6 +80,7 @@ The authoritative model is `cardType: task | note | directory | recurrence_rule`
 - Tag views always show individual recurring cards and do not expose a hide/merge-repeat setting.
 - New tag views select every ordinary card-status filter by default; deleted cards remain excluded.
 - Notes view fills the project content region and uses a left kanban/note outline plus a right block editor.
+- Note editing popups, including Recent notes, offer an “Open in Notes view” action that saves pending edits before locating the note in its owning project's Notes view.
 - Notes view can create and manage kanbans. Its kanban menu reuses the main kanban management component but hides execution mode.
 - Deferred note kanbans must remain visible while their first card page loads, even when empty-container filtering is enabled. Show loading state and persisted counts instead of presenting unloaded kanban shells as genuinely empty.
 - Notes view supports dragging notes to reorder siblings, reparent them under another note or kanban, and move them between kanbans. Kanbans can be reordered but cannot become children.
@@ -103,6 +105,8 @@ The authoritative model is `cardType: task | note | directory | recurrence_rule`
 - Date/time pickers toggle closed when their trigger is clicked again.
 - Validate start/due ordering on focus loss. Do not silently rewrite either value; invalid values must block closing until corrected.
 - After a card status selector changes a status that current filters would hide, keep the card visible briefly in its original surface with the new status shown, then let normal filtering remove it. Persist the status immediately; the feedback delay is visual only.
+- Execution-check loading and retry affordances on ordinary cards must not change card height. Kanban visibility changes must not reset the viewport scroll position; navigation and explicit layout preference changes may reset it.
+- Pagination preserves per-card execution classifications. Revalidation keeps the prior filter classification while execution controls are disabled; never temporarily reveal previously filtered cards merely because a check is pending. Initial unresolved ordinary cards use a static placeholder, and failures retain an accessible retry control.
 - Clicking the status selector of a waiting card lists every active blocker in a compact message and offers both “Start now” and “Complete anyway”. “Start now” changes future start times on the card/ancestor chain to one minute before the current time so minute-precision comparisons cannot leave the card waiting, and moves affected nodes to the front of their sequential sibling queues, applying both when needed, then explains the result in the bottom important notice. “Complete anyway” changes only the card status; it does not clear start times, reorder cards, or alter dependency states.
 - Waiting task cards use a compact yellow hourglass action icon. Hovering shows and clicking pins a detail popover that identifies the waiting state and lists every current blocker without omission, including sequential parent/kanban execution, unfinished dependencies, and future start times when applicable.
 
@@ -150,8 +154,10 @@ The authoritative model is `cardType: task | note | directory | recurrence_rule`
 - Deleting a note task item saves the note-block removal before deleting its generated task, so task-to-note mirroring cannot form a feedback loop. Only the exact ordinary task generated from that note and stable block id may be deleted with it; a manual binding, stale reference, or note self-reference is detached without deleting its target.
 - Do not force `.milkdown-toolbar` into document flow; it is the floating selection toolbar. The persistent toolbar is `.milkdown-top-bar`.
 - Save the block document after a short typing pause and flush on focus loss, note switch, or unmount. Window close is a save-before-close handshake: the main process delays closure, editors synchronously flush final drafts, the renderer waits for all submitted incremental writes, and only then acknowledges closure. Keep `beforeunload` as a fallback; ordinary typing must remain asynchronous.
+- Failed saves must not acknowledge a successful close. A close timeout offers return/wait/explicit force-close instead of silently discarding drafts; acknowledgements from cancelled close attempts are ignored.
+- Ordinary card title/content inputs also submit their current drafts in the close handshake without relying on blur. Failed writes are tracked by entity and field: successful retries clear only the fields actually saved, regardless of how fields are grouped into patches.
 - Clicking unused space below the block document moves the caret to the end of the last real block. It must not select ProseMirror's synthetic top-level trailing paragraph, but an existing empty nested block such as a blank list item remains a valid caret target.
-- Note images are copied into the active workspace's `assets/images` directory, deduplicated by content hash, and referenced through `vistask-attachment://image/...` URLs in Markdown. Keep the protocol resolver filename-whitelisted; never persist blob URLs or arbitrary local paths.
+- Note images are copied into the active workspace's `assets/images` directory, deduplicated by content hash, and referenced through `yishankanban-attachment://image/...` URLs in Markdown. Keep the protocol resolver filename-whitelisted; never persist blob URLs or arbitrary local paths.
 - Selecting Markdown text exposes a “Convert to task cards” action. It converts only the current selection, accepts `Title | Details` with either half-width `|` or full-width `｜`, keeps the original note unchanged, and uses a compact popover to choose a project, kanban, and optional valid task/directory parent. Remember the last successfully used project and kanban.
 - Note image width presets use the image node's persisted ratio as a content-width fraction (25%, 50%, 75%, or 100%). Image captions are not shown. List folding must not change document content; persist stable folded block ids in the lightweight `note_block_folds` app-state record.
 - Theme the block editor through its CSS variables and narrowly scoped `.note-block-editor` selectors. Do not use broad global button/list resets.
@@ -161,7 +167,7 @@ The authoritative model is `cardType: task | note | directory | recurrence_rule`
 - The block-menu handle is also the drag handle. Same-parent block reordering moves the existing ProseMirror node so its stable block id and inbound references survive; show a themed before/after insertion line and reject structurally invalid cross-parent drops.
 - The reference picker offers inline Reference and block Embed modes inside the block editor. Embeds store only target identity and resolve their latest SQLite projection on render, local reference changes, and window focus; they remain clickable source links and show an unavailable state without deleting the reference.
 - Newly created empty notes initialize a `blocks_v1` document and first paragraph in the same SQLite transaction as the card, so they open directly in the block editor. A note without a valid block document is invalid data and must surface a direct load failure; do not fall back to `BoardCard.content`.
-- Markdown projections use `vistask-ref://` for inline references and `vistask-embed://` for standalone embeds. Import restores only those schemes into reference nodes, decodes target ids defensively, escapes labels/attributes, and leaves ordinary Markdown links untouched.
+- Markdown projections use `yishankanban-ref://` for inline references and `yishankanban-embed://` for standalone embeds. Import restores only those schemes into reference nodes, decodes target ids defensively, escapes labels/attributes, and leaves ordinary Markdown links untouched.
 - Block documents sync as the independent `note_document` entity after their owning card. Applying a remote document and rebuilding its block/search/reference projections is one SQLite transaction. Concurrent local and remote document fields create an explicit sync conflict; never silently resolve one by overwriting the other.
 
 ## Performance
@@ -169,6 +175,8 @@ The authoritative model is `cardType: task | note | directory | recurrence_rule`
 - Startup must read only shell settings before creating the main window. Do not block first paint on StoreKit/network verification. Initial workspace hydration reads every kanban shell for the restored project plus only the first root-card pages needed for the first rendered kanbans; root-card pages load on visibility/scroll, unrelated active projects are discovered only when selected or when a global surface needs them, and archived/deleted projects remain on demand.
 - Hydration is scope-gated. Entering a project loads all of that project's lightweight kanban shells in one request so kanbans never appear progressively. Once discovered, project and kanban shells remain resident across project switches; do not impose a recent-project count limit or unload them into a dormant cache. Cards inside each kanban remain independently paged, and unvisited projects remain undiscovered until selected. Global surfaces may temporarily hydrate legacy resident card data one kanban per idle turn until each surface has its own database-backed page query; do not restore eager project-wide card hydration.
 - Avoid repeated whole-workspace scans inside per-card loops. Build `Map`/`Set` indexes once per calculation.
+- Paged execution contexts are invalidated by relevant persisted entity changes, including ancestors and predecessors. Loading/error states are separate from waiting: keep query rows visible, disable execution controls until classified, and allow retry. Exact blocker evaluation must not index unrelated resident kanbans.
+- Task kanbans (including project inboxes) and the system inbox use the same bounded execution-context path as global paged lists. A parallel immediate parent does not rule out blockers inherited from an unloaded ancestor or its sequential predecessors.
 - Skip blocker evaluation for parallel root cards without a future start time; they cannot be waiting. Large workspaces may contain tens of thousands of ordinary in-progress cards.
 - Gate expensive page-specific calculations so hidden pages do not recompute them. Compute calendar entries only on the calendar tab and agenda groups only on the schedule tab.
 - Schedule reads active task rows directly from SQLite with a stable `(effective schedule time, id)` cursor. Filter changes replace the query generation; automatic scroll-boundary loading appends bounded pages without hydrating unrelated projects.

@@ -1,25 +1,64 @@
 // Main (application) BrowserWindow factory. Knows nothing about IPC.
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { app, BrowserWindow, shell } from 'electron'
+import { app, BrowserWindow, dialog, shell } from 'electron'
 import { is } from '@electron-toolkit/utils'
-import { appQuitting, setMainWindow, mainWindow } from '../system/appState'
+import { appQuitting, setAppQuitting, setMainWindow, mainWindow } from '../system/appState'
+import { mainLocalize } from '../system/localize'
+import { CloseHandshake } from '../../application/workspace/CloseHandshake'
 
-const closeStates = new WeakMap<BrowserWindow, { approved: boolean; pending: boolean; timeout: ReturnType<typeof setTimeout> | null }>()
+type CloseState = CloseHandshake & { timeout: ReturnType<typeof setTimeout> | null; prompting: boolean }
+const closeStates = new WeakMap<BrowserWindow, CloseState>()
 
 function shouldKeepTestWindowHidden(): boolean {
-  return process.env.VISTASK_E2E === '1' && process.env.VISTASK_E2E_VISIBLE !== '1'
+  return process.env.YISHANKANBAN_E2E === '1' && process.env.YISHANKANBAN_E2E_VISIBLE !== '1'
 }
 
-export function finishMainWindowClose(window: BrowserWindow): void {
+export function finishMainWindowClose(window: BrowserWindow, requestId: number, saved: boolean): void {
   const state = closeStates.get(window)
-  if (!state || window.isDestroyed()) return
-  state.approved = true
-  state.pending = false
+  if (!state || window.isDestroyed() || !state.pending || state.requestId !== requestId) return
+  if (!saved) {
+    void confirmUnsavedClose(window, state, requestId, true)
+    return
+  }
+  if (!state.complete(requestId)) return
   if (state.timeout) clearTimeout(state.timeout)
   state.timeout = null
   window.close()
   if (appQuitting) app.quit()
+}
+
+async function confirmUnsavedClose(window: BrowserWindow, state: CloseState, requestId: number, failed = false): Promise<void> {
+  if (window.isDestroyed() || !state.pending || state.requestId !== requestId || state.prompting) return
+  state.prompting = true
+  if (state.timeout) clearTimeout(state.timeout)
+  state.timeout = null
+  try {
+    const result = await dialog.showMessageBox(window, {
+      type: 'warning',
+      message: failed
+        ? mainLocalize('部分修改尚未保存', 'Some changes have not been saved')
+        : mainLocalize('仍在保存修改', 'Changes are still being saved'),
+      detail: mainLocalize('强制关闭可能丢失未保存的内容。可返回应用检查保存状态，或继续等待。', 'Force closing may lose unsaved content. Return to the app to check saving, or keep waiting.'),
+      buttons: [mainLocalize('返回应用', 'Return to app'), mainLocalize('继续等待', 'Keep waiting'), mainLocalize('强制关闭', 'Force close')],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    })
+    if (window.isDestroyed() || !state.pending || state.requestId !== requestId) return
+    if (result.response === 2) finishMainWindowClose(window, requestId, true)
+    else if (result.response === 1) {
+      state.timeout = setTimeout(() => { void confirmUnsavedClose(window, state, requestId, failed) }, 5_000)
+    } else {
+      state.cancel()
+      setAppQuitting(false)
+    }
+  } catch {
+    state.cancel()
+    setAppQuitting(false)
+  } finally {
+    state.prompting = false
+  }
 }
 
 function createWindow(appIconPath: string): BrowserWindow {
@@ -42,7 +81,7 @@ function createWindow(appIconPath: string): BrowserWindow {
     }
   })
   setMainWindow(created)
-  const closeState = { approved: false, pending: false, timeout: null as ReturnType<typeof setTimeout> | null }
+  const closeState: CloseState = Object.assign(new CloseHandshake(), { timeout: null, prompting: false })
   closeStates.set(created, closeState)
   created.on('close', (event) => {
     if (closeState.approved || created.webContents.isDestroyed()) return
@@ -52,10 +91,10 @@ function createWindow(appIconPath: string): BrowserWindow {
     }
     event.preventDefault()
     if (closeState.pending) return
-    closeState.pending = true
-    created.webContents.send('app:prepare-close')
-    // A broken renderer must not make the application impossible to close.
-    closeState.timeout = setTimeout(() => finishMainWindowClose(created), 5_000)
+    const requestId = closeState.begin()
+    created.webContents.send('app:prepare-close', requestId)
+    // A slow/broken renderer may prompt, but must never silently discard drafts.
+    closeState.timeout = setTimeout(() => { void confirmUnsavedClose(created, closeState, requestId) }, 5_000)
   })
   created.on('closed', () => {
     if (closeState.timeout) clearTimeout(closeState.timeout)

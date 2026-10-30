@@ -20,10 +20,10 @@ function EntityReferenceEmbedView({ node, selected }: NodeViewProps): React.JSX.
 
   useEffect(() => {
     load()
-    window.addEventListener('cardex:reference-relations-changed', load)
+    window.addEventListener('yishankanban:reference-relations-changed', load)
     window.addEventListener('focus', load)
     return () => {
-      window.removeEventListener('cardex:reference-relations-changed', load)
+      window.removeEventListener('yishankanban:reference-relations-changed', load)
       window.removeEventListener('focus', load)
     }
   }, [load])
@@ -34,8 +34,8 @@ function EntityReferenceEmbedView({ node, selected }: NodeViewProps): React.JSX.
       const targetCardId = targetType === 'note_block' ? location?.cardId : targetId
       if (targetCardId && changes.some((change) => (change.entityType === 'card' || change.entityType === 'note_document') && change.entityId === targetCardId)) load()
     }
-    window.addEventListener('cardex:entities-changed', refreshTarget)
-    return () => window.removeEventListener('cardex:entities-changed', refreshTarget)
+    window.addEventListener('yishankanban:entities-changed', refreshTarget)
+    return () => window.removeEventListener('yishankanban:entities-changed', refreshTarget)
   }, [load, location?.cardId, targetId, targetType])
 
   return <NodeViewWrapper className={`note-reference-embed${selected ? ' selected' : ''}`} data-id={node.attrs.id || undefined} data-target-type={targetType} data-target-id={targetId}>
@@ -65,10 +65,10 @@ export const EntityReferenceEmbedExtension = Node.create({
       label: { default: '', parseHTML: (element) => element.getAttribute('data-label') || '' }
     }
   },
-  parseHTML() { return [{ tag: 'div[data-vistask-reference-embed]' }] },
+  parseHTML() { return [{ tag: 'div[data-yishankanban-reference-embed]' }] },
   renderHTML({ node, HTMLAttributes }) {
     return ['div', mergeAttributes(HTMLAttributes, {
-      'data-vistask-reference-embed': '',
+      'data-yishankanban-reference-embed': '',
       'data-target-type': node.attrs.targetType,
       'data-target-id': node.attrs.targetId,
       'data-label': node.attrs.label || ''
@@ -80,7 +80,7 @@ export const EntityReferenceEmbedExtension = Node.create({
     const label = String(node.attrs?.label || node.attrs?.targetId || '嵌入引用').replaceAll(']', '\\]')
     const type = String(node.attrs?.targetType || 'note_block')
     const id = encodeURIComponent(String(node.attrs?.targetId || ''))
-    return `[${label}](vistask-embed://${type}/${id})`
+    return `[${label}](yishankanban-embed://${type}/${id})`
   }
 } as Parameters<typeof Node.create>[0] & {
   markdownName: string

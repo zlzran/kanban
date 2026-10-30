@@ -1,0 +1,50 @@
+import { expect, test } from './fixtures'
+import { cardFixture } from '../contracts/cardFixture'
+
+test('note popup defers Now queries and reopens the latest saved document', async ({ mainPage, electronApp }) => {
+  await mainPage.getByRole('button', { name: '添加项目' }).click()
+  await mainPage.getByRole('textbox', { name: '重命名项目' }).press('Enter')
+  const boardId = await mainPage.evaluate(async () => {
+    const state = await window.api.loadBoards()
+    return state.boards.find((board) => board.projectId === state.lastProjectId)!.id
+  })
+  await mainPage.evaluate((note) => window.api.createCards([note]), cardFixture({
+    id: 'modal-refresh-note', boardId, title: '弹窗编辑回归', kind: 'note', cardType: 'note', contentMode: 'note',
+    updatedAt: new Date().toISOString()
+  }))
+  await mainPage.locator('.nav-button[aria-label="现在"]').click()
+  await mainPage.locator('.now-recent-note').filter({ hasText: '弹窗编辑回归' }).click()
+  const editor = mainPage.locator('.note-card-edit-modal .tiptap')
+  await expect(editor).toBeVisible()
+  // Count the real handler calls without replacing the database implementation.
+  await electronApp.evaluate(({ ipcMain }) => {
+    const ipc = ipcMain as typeof ipcMain & { _invokeHandlers: Map<string, (...args: any[]) => any> }
+    const channel = [...ipc._invokeHandlers.keys()].find((key) => key.includes('now') && key.includes('card'))!
+    if (!channel) throw new Error('Now query handler missing')
+    const original = ipc._invokeHandlers.get(channel)!
+    ;(globalThis as any).noteModalNowQueries = 0
+    ipc._invokeHandlers.set(channel, (...args: any[]) => {
+      ;(globalThis as any).noteModalNowQueries++
+      return original(...args)
+    })
+  })
+  await editor.fill('弹窗输入保留第一段')
+  await mainPage.evaluate(() => {
+    for (let index = 0; index < 5; index++) {
+      window.dispatchEvent(new CustomEvent('yishankanban:entities-changed', { detail: [] }))
+    }
+  })
+  await expect.poll(() => mainPage.evaluate(async () =>
+    JSON.stringify((await window.api.loadNoteDocument('modal-refresh-note')).document)
+  )).toContain('弹窗输入保留第一段')
+  expect(await electronApp.evaluate(() => (globalThis as any).noteModalNowQueries)).toBe(0)
+  await mainPage.keyboard.press('Escape')
+  await expect(mainPage.locator('.note-card-edit-modal')).toHaveCount(0)
+  await expect.poll(() => electronApp.evaluate(() => (globalThis as any).noteModalNowQueries)).toBeGreaterThan(0)
+  await mainPage.locator('.now-recent-note').filter({ hasText: '弹窗编辑回归' }).click()
+  await expect(editor).toContainText('弹窗输入保留第一段')
+  await editor.fill('第二次编辑也必须保存')
+  await expect.poll(() => mainPage.evaluate(async () =>
+    JSON.stringify((await window.api.loadNoteDocument('modal-refresh-note')).document)
+  )).toContain('第二次编辑也必须保存')
+})

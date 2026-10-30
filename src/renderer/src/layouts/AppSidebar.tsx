@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { CalendarOutlined, CheckSquareOutlined, EllipsisOutlined, LineChartOutlined, MailOutlined, ProjectOutlined, PushpinFilled, PushpinOutlined, TagsOutlined } from '@ant-design/icons'
-import { SparklesIcon } from '../components/icons/AppIcons'
+import { FlagIcon } from '../components/icons/AppIcons'
 import { formatLocalized, localize } from '../contexts/LanguageContext'
 import { formatShortcut } from '../utils/shortcuts'
 import type { AppView, ShortcutSettings, SidebarItemId, VisitHistoryDestination } from '../../../shared/types'
@@ -41,7 +41,7 @@ export const AppSidebar = memo(function AppSidebar({
   const items: Record<SidebarItemId, { label: string; view: AppView; title: string; icon: React.ReactNode; active: boolean }> = {
     boards: { label: localize('项目', 'Projects'), view: 'boards', title: shortcutTitle(localize('项目主页', 'Projects'), shortcuts.boards), icon: <ProjectOutlined className="projects-nav-icon" aria-hidden="true" />, active: view === 'boards' },
     inbox: { label: localize('收件箱', 'Inbox'), view: 'inbox', title: shortcutTitle(localize('收件箱', 'Inbox'), shortcuts.inboxView), icon: <MailOutlined className="inbox-nav-icon" />, active: view === 'inbox' },
-    now: { label: localize('现在', 'Now'), view: 'now', title: localize('现在', 'Now'), icon: <SparklesIcon />, active: view === 'now' || view === 'flagged' },
+    now: { label: localize('今天', 'Today'), view: 'now', title: localize('今天', 'Today'), icon: <FlagIcon />, active: view === 'now' || view === 'flagged' },
     overdue: { label: localize('计划', 'Plan'), view: 'overdue', title: shortcutTitle(localize('计划', 'Plan'), shortcuts.plan), icon: <CalendarOutlined className="schedule-nav-icon" aria-hidden="true" />, active: view === 'overdue' },
     habits: { label: localize('习惯', 'Habits'), view: 'habits', title: shortcutTitle(localize('习惯', 'Habits'), shortcuts.habits), icon: <CheckSquareOutlined className="habits-nav-icon" />, active: view === 'habits' },
     tags: { label: 'Tag', view: 'tags', title: shortcutTitle('Tag', shortcuts.tags), icon: <TagsOutlined className="tags-nav-icon" />, active: view === 'tags' },
@@ -73,7 +73,7 @@ export const AppSidebar = memo(function AppSidebar({
     nextOrder.splice(nextOrder.indexOf(targetId), 0, draggedItem)
     onSidebarLayoutChange(nextOrder, effectivePinned)
   }
-  return <aside className="sidebar" onPointerDownCapture={() => window.dispatchEvent(new Event('cardex:dismiss-bottom-popovers'))}>
+  return <aside className="sidebar" onPointerDownCapture={() => window.dispatchEvent(new Event('yishankanban:dismiss-bottom-popovers'))}>
     <nav>
       {effectiveOrder.filter((id) => pinnedSet.has(id)).map((id) => {
         const item = items[id]

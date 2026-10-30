@@ -127,7 +127,7 @@ func (repository *Repository) loadManagementType(lifecycle, kind string, limit i
 			items = append(items, value)
 		}
 	case "board":
-		base := ` FROM boards b LEFT JOIN projects p ON p.id=b.project_id WHERE b.status=? AND b.id<>'__cardex_inbox__'`
+		base := ` FROM boards b LEFT JOIN projects p ON p.id=b.project_id WHERE b.status=? AND b.id<>'__yishankanban_inbox__'`
 		countArgs := []any{lifecycle}
 		if exact != "" {
 			base += ` AND b.id=?`

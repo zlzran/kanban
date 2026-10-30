@@ -103,8 +103,8 @@ function SearchDialogComponent({ state, privateProjectIds, filterSettings, proje
 
   useEffect(() => {
     const refresh = (): void => setEntityVersion((version) => version + 1)
-    window.addEventListener('cardex:entities-changed', refresh)
-    return () => window.removeEventListener('cardex:entities-changed', refresh)
+    window.addEventListener('yishankanban:entities-changed', refresh)
+    return () => window.removeEventListener('yishankanban:entities-changed', refresh)
   }, [])
 
   useLayoutEffect(() => {

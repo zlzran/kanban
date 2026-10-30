@@ -91,7 +91,7 @@ export function restoreAfterQuickInbox(): void {
     window.focus()
     return
   }
-  // The shortcut came from another application. Keep Vistask from taking over
+  // The shortcut came from another application. Keep YishanKanban from taking over
   // after the capture window closes; macOS then returns focus to that app.
   if (process.platform === 'darwin') app.hide()
 }

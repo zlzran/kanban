@@ -156,7 +156,7 @@ function rebuildEntries(): void {
   }
   const now = Date.now()
   for (const board of boards.values()) {
-    if (board.id !== '__cardex_inbox__') next.push({ id: board.id, type: 'board', title: board.title, content: '', lifecycle: board.lifecycle,
+    if (board.id !== '__yishankanban_inbox__') next.push({ id: board.id, type: 'board', title: board.title, content: '', lifecycle: board.lifecycle,
       projectId: board.projectId, boardId: board.id, cardStatus: null, cardKind: null, updatedAt: board.updatedAt,
       navigable: board.lifecycle === 'active', normalizedText: board.title.toLocaleLowerCase(),
       updatedTime: timestamp(board.updatedAt), repeatInstance: false, repeatRootId: null })

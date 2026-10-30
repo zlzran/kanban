@@ -7,16 +7,19 @@ import { Children, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { useCardStatusFeedback } from '../../contexts/CardStatusFeedbackContext'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
 import { classifyCardArrayChange } from '../../domain/cardArrayChange'
-import { OverflowIcon } from '../../components/icons/AppIcons'
 import { AutoLoadMore } from '../../components/AutoLoadMore'
 import { newCard } from '../../../../shared/normalizers'
 import type { BoardCardPageCursor, NoteTaskGroup } from '../../../../shared/types'
-import { shouldShowChildPageLoader } from '../../../../shared/utils/childPagination'
+import { isChildPageScrollBoundary, shouldContinueChildPageScan, shouldShowChildPageLoader } from '../../../../shared/utils/childPagination'
 
 const CHILD_VISIBLE_LIMIT = 5
 const CHILD_RENDER_PAGE_SIZE = 40
 
-function SubcardsList({ children, scrollLimited }: { children: React.ReactNode; scrollLimited: boolean }): React.JSX.Element {
+function SubcardsList({ children, scrollLimited, onReachEnd }: {
+  children: React.ReactNode
+  scrollLimited: boolean
+  onReachEnd?: () => void
+}): React.JSX.Element {
   const listRef = useRef<HTMLDivElement | null>(null)
   const [maxHeight, setMaxHeight] = useState<number | undefined>()
   const childCount = Children.count(children)
@@ -64,12 +67,18 @@ function SubcardsList({ children, scrollLimited }: { children: React.ReactNode; 
 
   return <div ref={listRef} className={`subcards-list${scrollLimited ? ' repeat-children-scroll' : ''}`}
     onWheel={forwardBoundaryWheel}
+    onScroll={(event) => {
+      const list = event.currentTarget
+      if (scrollLimited && onReachEnd
+        && isChildPageScrollBoundary(list.scrollHeight, list.scrollTop, list.clientHeight)) onReachEnd()
+    }}
     style={maxHeight ? { maxHeight } : undefined}>{children}</div>
 }
 
 interface CardListProps {
   board: Board; tags: CardTag[]; collapsed: Set<string>; focus: FocusSession | null; dragCardId: string | null
   startBlockers?: Record<string, string[]>
+  executionChecks?: Record<string, import('../../../../shared/utils/executionContexts').ExecutionCheck>
   virtual?: boolean
   showNoteTaskGroups?: boolean
   noteTaskGroupsVersion?: number
@@ -98,6 +107,7 @@ interface CardListProps {
   assignmentProjects?: Project[]
   assignmentBoards?: Board[]
   assignmentMode?: 'project' | 'board'
+  supplementaryActions?: (card: BoardCard) => React.ReactNode
   footer?: React.ReactNode
   hasMoreCards?: boolean
   pageLoadResetKey?: string | number
@@ -107,7 +117,7 @@ interface CardListProps {
   onAddCard: (boardId: string, parentId?: string | null) => void
   onAddDirectory?: (boardId: string, parentId?: string | null) => void
   onEditCard: (card: BoardCard, anchor: DOMRect, intent?: 'manage' | 'content') => void
-  onUpdateCard: (cardId: string, patch: Partial<BoardCard>, sourceCard?: BoardCard) => void; onCycleStatus: (card: BoardCard) => void
+  onUpdateCard: (cardId: string, patch: Partial<BoardCard>, sourceCard?: BoardCard) => void; onCycleStatus: (card: BoardCard) => void | Promise<unknown>
   onToggleCollapse: (cardId: string) => void; onDragStart: (cardId: string | null) => void
   onLoadMoreChildren?: (cardId: string, onFirstPage?: () => void, onSettled?: (hasMore?: boolean) => void) => void
   onCardDragEnter: (boardId: string, beforeId?: string | null) => void
@@ -187,8 +197,8 @@ export default function CardList(props: CardListProps): React.JSX.Element {
     const timer = window.setTimeout(() => {
       const chunks: string[][] = []
       for (let index = 0; index < hierarchyStatisticIds.length; index += 400) chunks.push(hierarchyStatisticIds.slice(index, index + 400))
-      void workspaceRepository.flushPendingWrites().then(() => Promise.all(chunks.map((ids) =>
-        workspaceRepository.loadCardHierarchyStatistics(ids, new Date(overdueMinute * 60_000).toISOString()))))
+      void Promise.all(chunks.map((ids) =>
+        workspaceRepository.loadCardHierarchyStatistics(ids, new Date(overdueMinute * 60_000).toISOString())))
         .then((statistics) => { if (!cancelled) setDatabaseDescendantStats(Object.assign({}, ...statistics)) })
         .catch((error) => console.error('加载子卡片统计失败', error))
     }, 60)
@@ -231,6 +241,9 @@ export default function CardList(props: CardListProps): React.JSX.Element {
     || cardFilterStatusFromBlockers(card, props.startBlockers?.[card.id])
   const matchesParentDisplay = (card: BoardCard): boolean => {
     if (card.status === 'deleted') return false
+    // Execution classification is asynchronous. CardItem owns the pending and
+    // retry presentation, so an unresolved check must never remove the card
+    // itself from the paged surface.
     // Status/tag virtual kanbans receive cards that App has already assigned to
     // their exact destination column. Filtering the same cards again here can
     // disagree after an interacted query result is materialized (most visibly,
@@ -325,7 +338,7 @@ export default function CardList(props: CardListProps): React.JSX.Element {
   // to avoid rebuilding a whole project index. The card array itself is the
   // immutable change token; without this dependency, root cards keep the old
   // object (most visibly an old title) until a full reload rebuilds the Map.
-  }, [board.cards, board.filter, cardsById, props.contextCards, props.flat, props.mergeRepeats, props.parentDisplay, props.showNoteTaskGroups, props.startBlockers, props.virtual, statusFeedback.previousStatuses])
+  }, [board.cards, board.filter, cardsById, props.contextCards, props.executionChecks, props.flat, props.mergeRepeats, props.parentDisplay, props.showNoteTaskGroups, props.startBlockers, props.virtual, statusFeedback.previousStatuses])
   const INITIAL_CARD_RENDER_BUDGET = props.minimal ? 80 : 40
   const CARD_RENDER_PAGE_SIZE = props.minimal ? 80 : 40
   const ensuredRootIndex = useMemo(() => {
@@ -346,6 +359,8 @@ export default function CardList(props: CardListProps): React.JSX.Element {
   const [rootPageAttempt, setRootPageAttempt] = useState(0)
   const [loadingChildIds, setLoadingChildIds] = useState<Set<string>>(new Set())
   const [childPageHasMore, setChildPageHasMore] = useState<Record<string, boolean | undefined>>({})
+  const [childPageAttempts, setChildPageAttempts] = useState<Record<string, number>>({})
+  const visibleChildCountsRef = useRef(new Map<string, number>())
   // An expanded parent may have a persisted child count while its children are
   // absent from this bounded surface (for example, a status column can place a
   // child in another column).  Retrying that same empty page after every
@@ -353,6 +368,25 @@ export default function CardList(props: CardListProps): React.JSX.Element {
   // one attempt per observed parent/count/page state; a changed count or a
   // newly merged child naturally produces a new key and permits another load.
   const attemptedChildPageKeysRef = useRef<Set<string>>(new Set())
+  const loadChildPagesToVisibleTarget = useCallback((cardId: string, targetVisibleCount: number,
+    onComplete: (hasMore: boolean) => void): void => {
+    const requestNext = (): void => {
+      props.onLoadMoreChildren?.(cardId, undefined, (hasMore) => {
+        const more = Boolean(hasMore)
+        const visibleCount = visibleChildCountsRef.current.get(cardId) || 0
+        // Child-page SQL intentionally includes execution candidates which
+        // exact classification can hide under the active filter. Keep paging
+        // those invisible rows in the background until the first five visible
+        // children are filled, or the database cursor is truly exhausted.
+        if (shouldContinueChildPageScan(more, visibleCount, targetVisibleCount)) {
+          requestNext()
+          return
+        }
+        onComplete(more)
+      })
+    }
+    requestNext()
+  }, [props.onLoadMoreChildren])
   const cardsListRef = useRef<HTMLDivElement | null>(null)
   const renderedCards = useMemo(() => cards.slice(0, Math.max(cardRenderBudget, ensuredRootIndex + 1)),
     [cardRenderBudget, cards, ensuredRootIndex])
@@ -372,12 +406,22 @@ export default function CardList(props: CardListProps): React.JSX.Element {
 
   useEffect(() => {
     setRootPageLoading(false)
+  }, [board.id, props.hasMoreCards, props.pageLoadResetKey])
+
+  useEffect(() => {
+    // Child-page requests may themselves append cards to this kanban. Clearing
+    // their in-flight/attempt state on every length change makes an empty or
+    // filtered child page immediately eligible again, producing a perpetual
+    // loading-indicator mount/unmount loop. Reset only when the kanban or its
+    // authoritative page scope changes.
     setLoadingChildIds(new Set())
+    setChildPageAttempts({})
     attemptedChildPageKeysRef.current.clear()
-  }, [board.cards.length, props.hasMoreCards, props.pageLoadResetKey])
+  }, [board.id, props.pageLoadResetKey])
 
   useEffect(() => {
     setChildPageHasMore({})
+    setChildPageAttempts({})
     attemptedChildPageKeysRef.current.clear()
   }, [board.id, props.childDisplaySelections, props.parentDisplay])
 
@@ -403,14 +447,15 @@ export default function CardList(props: CardListProps): React.JSX.Element {
     if (!requests.length) return
     requests.forEach(({ attemptKey }) => attemptedChildPageKeysRef.current.add(attemptKey))
     setLoadingChildIds((current) => new Set([...current, ...requests.map(({ cardId }) => cardId)]))
-    requests.forEach(({ cardId }) => props.onLoadMoreChildren?.(cardId, undefined, (hasMore) => {
-      if (hasMore !== undefined) setChildPageHasMore((current) => ({ ...current, [cardId]: hasMore }))
+    requests.forEach(({ cardId }) => loadChildPagesToVisibleTarget(cardId, CHILD_VISIBLE_LIMIT, (hasMore) => {
+      setChildPageHasMore((current) => ({ ...current, [cardId]: hasMore }))
+      setChildPageAttempts((current) => ({ ...current, [cardId]: (current[cardId] || 0) + 1 }))
       setLoadingChildIds((current) => {
         if (!current.has(cardId)) return current
         const next = new Set(current); next.delete(cardId); return next
       })
     }))
-  }, [board.cards, childrenByParent, databaseDescendantStats, loadingChildIds, noteTaskGroupCards, props.collapsed, props.flat, props.onLoadMoreChildren])
+  }, [board.cards, childrenByParent, databaseDescendantStats, loadChildPagesToVisibleTarget, loadingChildIds, noteTaskGroupCards, props.collapsed, props.flat, props.onLoadMoreChildren])
 
   useEffect(() => {
     const list = cardsListRef.current
@@ -522,6 +567,7 @@ export default function CardList(props: CardListProps): React.JSX.Element {
       displayStatus, revealCompletedBranch)
     const allChildren = props.flat || props.collapsed.has(card.id) ? []
       : props.mergeRepeats ? hideRepeatedCards(displayedChildren, board.cards) : displayedChildren
+    visibleChildCountsRef.current.set(card.id, allChildren.length)
     let ensuredChildIndex = -1
     if (props.ensureCardId && allChildren.length) {
       let target = cardsById.get(props.ensureCardId)
@@ -539,7 +585,8 @@ export default function CardList(props: CardListProps): React.JSX.Element {
     const sourceParent = card.parentId ? contextCardsById.get(card.parentId) : undefined
     const repeatSource = card.repeatInstance && sourceParent ? sourceParent : sourceParent?.repeatEnabled ? sourceParent : card.repeatEnabled ? card : undefined
     const instanceTriggerTime = card.repeatInstance ? (card.triggerAt || card.dueAt) : null
-    const instanceTriggerLabel = instanceTriggerTime ? formatTriggerDateTime(instanceTriggerTime) : ''
+    const instanceCycleUnit = card.repeatCycleUnit || repeatSource?.repeatUnit || card.repeatUnit
+    const instanceTriggerLabel = instanceTriggerTime ? formatTriggerDateTime(instanceTriggerTime, instanceCycleUnit) : ''
     const repeatTaskBadgeTooltip = repeatSource
       ? repeatSource.id === card.id
         ? instanceTriggerLabel
@@ -551,9 +598,22 @@ export default function CardList(props: CardListProps): React.JSX.Element {
       : instanceTriggerLabel
         ? formatLocalized('该卡片为重复任务。\n实例触发时间：{time}', 'This is a recurring task.\nInstance trigger time: {time}', { time: instanceTriggerLabel })
         : undefined
+    const loadNextChildPage = (): void => {
+      if (loadingChildIds.has(card.id) || !hasUnloadedChildPage) return
+      setLoadingChildIds((current) => new Set(current).add(card.id))
+      loadChildPagesToVisibleTarget(card.id, allChildren.length + CHILD_VISIBLE_LIMIT, (hasMore) => {
+        setChildPageHasMore((current) => ({ ...current, [card.id]: hasMore }))
+        setChildPageAttempts((current) => ({ ...current, [card.id]: (current[card.id] || 0) + 1 }))
+        setLoadingChildIds((current) => {
+          if (!current.has(card.id)) return current
+          const next = new Set(current); next.delete(card.id); return next
+        })
+      })
+    }
     return <CardItem key={card.id} card={card} isChild={depth > 0} childCount={knownChildCount}
       minimal={props.minimal} embedded={depth > 0}
       startBlockers={props.startBlockers?.[card.id] || []}
+      executionCheck={props.executionChecks?.[card.id]}
       tags={props.tags}
       disableDrag={props.disableDrag}
       dragging={props.dragCardId === card.id} dragTarget={props.dragCardId !== card.id && props.dragCardTargetId === card.id}
@@ -591,30 +651,25 @@ export default function CardList(props: CardListProps): React.JSX.Element {
       }}
       assignmentProjects={props.assignmentProjects} assignmentBoards={props.assignmentBoards}
       assignmentMode={props.assignmentMode}
+      supplementaryActions={props.supplementaryActions?.(card)}
       onAssign={props.onAssignCard && !card.repeatInstance ? (targetBoardId) => props.onAssignCard?.(card, targetBoardId) : undefined}
       onStartFocus={() => props.onStartFocus(card.id)} onDragStart={() => props.onDragStart(card.id)} onDragEnd={() => props.onDragStart(null)}
       onDragEnter={() => props.onCardDragEnter(props.virtual ? board.id : card.boardId, card.id)}
       onDrop={() => { if (props.dragCardId) props.onDropCard(props.dragCardId, props.virtual ? board.id : card.boardId, card.id); props.onDragStart(null) }}>
       {!props.collapsed.has(card.id) && (children.length > 0 || childrenNotLoaded) && <SubcardsList
         scrollLimited={limitRepeatChildren || allChildren.length > CHILD_VISIBLE_LIMIT
-          || hasUnloadedChildPage}>
+          || hasUnloadedChildPage}
+        onReachEnd={hasUnloadedChildPage ? loadNextChildPage : undefined}>
         {children.map((child) => renderCard(child, depth + 1, nextAncestors))}
         {children.length < allChildren.length && <AutoLoadMore className="cards-load-more parent-level" resetKey={children.length}
           label={localize('正在加载更多子卡片', 'Loading more subcards')}
           onLoad={() => setChildRenderBudgets((current) => ({ ...current, [card.id]: childBudget + CHILD_RENDER_PAGE_SIZE }))} />}
-        {hasUnloadedChildPage && (loadingChildIds.has(card.id)
-          ? <span className="cards-load-more parent-level loading" role="status" aria-label={localize('正在加载更多子卡片', 'Loading more subcards')}><OverflowIcon direction="down" /></span>
-          : <AutoLoadMore className="cards-load-more parent-level" resetKey={directChildren.length}
-          label={localize('正在从数据库加载更多子卡片', 'Loading more subcards from the database')} onLoad={() => {
-            setLoadingChildIds((current) => new Set(current).add(card.id))
-            props.onLoadMoreChildren?.(card.id, undefined, (hasMore) => {
-              if (hasMore !== undefined) setChildPageHasMore((current) => ({ ...current, [card.id]: hasMore }))
-              setLoadingChildIds((current) => {
-                if (!current.has(card.id)) return current
-                const next = new Set(current); next.delete(card.id); return next
-              })
-            })
-          }} />)}
+        {hasUnloadedChildPage && !loadingChildIds.has(card.id) && <AutoLoadMore className="cards-load-more parent-level"
+          loading={loadingChildIds.has(card.id)}
+          observe={false}
+          resetKey={`${directChildren.length}:${childPageAttempts[card.id] || 0}`}
+          label={localize('滚动到底部时自动加载更多子卡片', 'More subcards load automatically near the bottom')}
+          onLoad={loadNextChildPage} />}
       </SubcardsList>}
     </CardItem>
   }
@@ -677,16 +732,19 @@ export default function CardList(props: CardListProps): React.JSX.Element {
       if (!props.aggregate && props.dragCardId) props.onDropCard(props.dragCardId, board.id)
       props.onDragStart(null)
     }}>
-    {cards.length === 0 && noteTaskGroups.length === 0 && <div className="board-empty">{localize("暂无卡片", "No cards")}</div>}
+    {cards.length === 0 && noteTaskGroups.length === 0 && !props.hasMoreCards
+      && <div className="board-empty">{localize("暂无卡片", "No cards")}</div>}
     {noteTaskGroups.map(renderNoteTaskGroup)}
     {renderedCards.map((card) => {
       const currentCard = cardsById.get(card.id) || card
       return renderCard(currentCard, props.flat || !cardsById.has(currentCard.parentId || '') ? 0 : 1)
     })}
-    {(renderedCards.length < cards.length || props.hasMoreCards) && (rootPageLoading
-      ? <span className="cards-load-more board-level loading" role="status" aria-label={localize('正在加载更多卡片', 'Loading more cards')}><OverflowIcon direction="down" /></span>
-      : <AutoLoadMore className="cards-load-more board-level" resetKey={`${renderedCards.length}:${cards.length}:${props.pageLoadResetKey ?? ''}:${rootPageAttempt}`}
-        label={localize('正在加载更多卡片', 'Loading more cards')} onLoad={revealMoreCards} />)}
+    {(renderedCards.length < cards.length || props.hasMoreCards) && <AutoLoadMore
+      className="cards-load-more board-level"
+      resetKey={`${renderedCards.length}:${cards.length}:${props.pageLoadResetKey ?? ''}:${rootPageAttempt}`}
+      label={localize('正在加载更多卡片', 'Loading more cards')}
+      loading={rootPageLoading}
+      onLoad={revealMoreCards} />}
     {props.footer}
   </div>
 }

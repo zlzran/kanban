@@ -1,4 +1,4 @@
-module cardex/kernel
+module yishankanban/kernel
 
 go 1.27.0
 

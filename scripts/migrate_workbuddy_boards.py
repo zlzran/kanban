@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import active Workbuddy boards/cards into the configured Vistask database."""
+"""Import active Workbuddy boards/cards into the configured YishanKanban database."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 SOURCE = Path("/Users/ranshaoqiang/Library/CloudStorage/OneDrive-个人/lmrt/transactions.db")
-TARGET = Path("/Users/ranshaoqiang/Library/CloudStorage/OneDrive-个人/vistask.db")
+TARGET = Path("/Users/ranshaoqiang/Library/CloudStorage/OneDrive-个人/yishankanban.db")
 PROJECT_ID = "workbuddy-import-20260731"
 PROJECT_TITLE = "Workbuddy"
 

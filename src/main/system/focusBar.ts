@@ -142,15 +142,15 @@ export function updateFocusSurfaces(
     }
     statusBarTray?.setTitle(` ${focus.running ? '' : 'Ⅱ '}${time}`)
     statusBarTray?.setToolTip(mainLocalize(
-      `Vistask 番茄钟 · ${focus.running ? '正在推进' : '已暂停'} · ${time}`,
-      `Vistask Focus Timer · ${focus.running ? 'Focusing' : 'Paused'} · ${time}`
+      `移山看板番茄钟 · ${focus.running ? '正在推进' : '已暂停'} · ${time}`,
+      `Yishan Kanban Focus Timer · ${focus.running ? 'Focusing' : 'Paused'} · ${time}`
     ))
     statusBarTray?.setContextMenu(Menu.buildFromTemplate([
       focus.running
         ? { label: mainLocalize('暂停推进', 'Pause Focus'), click: () => performAction('pause') }
         : { label: mainLocalize('继续推进', 'Resume Focus'), click: () => performAction('resume') },
       { type: 'separator' },
-      { label: mainLocalize('显示 Vistask', 'Show Vistask'), click: showWindow }
+      { label: mainLocalize('显示移山看板', 'Show Yishan Kanban'), click: showWindow }
     ]))
   } catch (error) {
     console.error('更新状态栏番茄钟失败', error)

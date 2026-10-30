@@ -67,7 +67,7 @@ if (config) {
         const source = readFileSync(path, 'utf8')
         for (const required of ['com.apple.security.network.client',
           'com.apple.developer.icloud-container-identifiers',
-          'iCloud.com.seanran.vistask.sync', 'com.apple.developer.icloud-services', 'CloudKit']) {
+          'iCloud.com.seanran.yishankanban.sync', 'com.apple.developer.icloud-services', 'CloudKit']) {
           if (!source.includes(required)) problems.push(`主程序权限文件缺少 iCloud 配置：${required}`)
         }
       }
@@ -82,7 +82,7 @@ if (config) {
         problems.push(`描述文件的 App ID 与 ${appId} 不匹配，请重新生成`)
       }
       for (const required of ['com.apple.developer.icloud-container-identifiers',
-        'iCloud.com.seanran.vistask.sync', 'com.apple.developer.icloud-services', 'CloudKit']) {
+        'iCloud.com.seanran.yishankanban.sync', 'com.apple.developer.icloud-services', 'CloudKit']) {
         if (!profile.includes(required)) problems.push(`描述文件缺少 iCloud 权限：${required}，请在 Developer 后台启用 CloudKit 后重新生成`)
       }
     }
@@ -91,7 +91,7 @@ if (config) {
 
 requireFile('CloudKit 原生同步模块构建脚本', 'scripts/build-cloudkit-helper.mjs')
 requireFile('CloudKit 原生同步桥接源码', 'native/cloudkit-sync/CloudKitBridge.swift')
-requireFile('CloudKit 共享存储源码', 'native/apple/CardexCloudSync/CardexCloudKitStore.swift')
+requireFile('CloudKit 共享存储源码', 'native/apple/YishanKanbanCloudSync/YishanKanbanCloudKitStore.swift')
 
 const xcode = run(systemTool('xcodebuild'), ['-version'])
 const xcodeOutput = `${xcode.stdout || ''}\n${xcode.stderr || ''}`.trim()

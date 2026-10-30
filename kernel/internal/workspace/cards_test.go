@@ -214,7 +214,7 @@ func TestCreateTaskInProjectInboxMaterializesInboxKanban(t *testing.T) {
 	if err = repository.db.QueryRow(`SELECT project_id,title FROM boards WHERE id=?`, boardID).Scan(&projectID, &title); err != nil {
 		t.Fatal(err)
 	}
-	if projectID != "project-a" || title != "__CARDEX_INBOX__" {
+	if projectID != "project-a" || title != "__YISHANKANBAN_INBOX__" {
 		t.Fatalf("unexpected project inbox: project=%q title=%q", projectID, title)
 	}
 }

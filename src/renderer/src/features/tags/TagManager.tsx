@@ -66,7 +66,7 @@ export function TagManager({ tags, selectedTagId, onSelect, onAdd, onRename, onD
       style={{ '--tag-depth': depth } as React.CSSProperties}
       onDragStart={(event) => {
         event.dataTransfer.effectAllowed = 'move'
-        event.dataTransfer.setData('text/x-vistask-tag', tag.id)
+        event.dataTransfer.setData('text/x-yishankanban-tag', tag.id)
         setScaledDragPreview(event, event.currentTarget)
         setDraggedTagId(tag.id)
         setDragTargetTagId(null)

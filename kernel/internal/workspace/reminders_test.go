@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestRecurrenceRuleRemindersFollowGeneratedTaskLifecycle(t *testing.T) {
@@ -19,7 +20,7 @@ func TestRecurrenceRuleRemindersFollowGeneratedTaskLifecycle(t *testing.T) {
 		'2099-01-01T08:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
 		INSERT INTO cards(id,board_id,parent_id,title,card_type,kind,execution_status,lifecycle_status,status,
 			generated_by_rule_id,repeat_instance,trigger_at,due_at,created_at,updated_at)
-		VALUES('instance-reminder','kanban-a','rule-reminder','Daily review','task','task','in_progress','normal','in_progress',
+		VALUES('instance-reminder','kanban-a',NULL,'Daily review','task','task','in_progress','normal','in_progress',
 			'rule-reminder',1,'2099-01-02T08:00:00Z','2099-01-02T09:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`)
 	_ = db.Close()
 	if err != nil {
@@ -95,6 +96,33 @@ func TestRecurrenceRuleRemindersFollowGeneratedTaskLifecycle(t *testing.T) {
 	var pending int
 	if err = repository.db.QueryRow(`SELECT COUNT(*) FROM reminders WHERE card_id='instance-reminder' AND status='pending'`).Scan(&pending); err != nil || pending != 0 {
 		t.Fatalf("completed rule left active child reminders: %d %v", pending, err)
+	}
+}
+
+func TestReminderRowsAcceptRendererLocalScheduleValues(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "local-time-reminders.sqlite")
+	createCardFixture(t, filename)
+	repository, err := OpenReadWrite(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	if _, err = repository.db.Exec(`UPDATE cards SET available_at='2099-06-01T08:15',due_at='2099-06-01T09:45' WHERE id='root-1'`); err != nil {
+		t.Fatal(err)
+	}
+	reminders, err := repository.SaveCardReminderSettings("root-1", []ReminderSpec{
+		{Anchor: "start", OffsetMinutes: 10}, {Anchor: "due", OffsetMinutes: 30},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reminders) != 2 || reminders[0].Status != "pending" || reminders[1].Status != "pending" {
+		t.Fatalf("renderer local schedule values did not create pending reminders: %#v", reminders)
+	}
+	for _, reminder := range reminders {
+		if _, err := time.Parse(time.RFC3339Nano, reminder.TriggerAt); err != nil {
+			t.Fatalf("reminder trigger was not normalized: %q (%v)", reminder.TriggerAt, err)
+		}
 	}
 }
 

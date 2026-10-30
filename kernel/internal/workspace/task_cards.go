@@ -72,14 +72,15 @@ func (repository *Repository) PermanentlyDeleteTaskCard(commandID, id string, ex
 	if err != nil {
 		return CardLifecycleMutationResult{}, err
 	}
-	if root.RecordVersion != expectedVersion || !isConvertibleTaskDirectory(root) ||
+	if root.RecordVersion != expectedVersion || !isLifecycleManagedCard(root) ||
 		(root.Status != "deleted" && root.LifecycleStatus != "deleted") {
 		return CardLifecycleMutationResult{}, ErrInvalidTaskCard
 	}
 	rows, err := tx.Query(`WITH RECURSIVE branch(id,path,depth) AS (
 		SELECT id,','||id||',',0 FROM cards WHERE id=?
 		UNION ALL
-		SELECT child.id,branch.path||child.id||',',branch.depth+1 FROM cards child JOIN branch ON child.parent_id=branch.id
+		SELECT child.id,branch.path||child.id||',',branch.depth+1 FROM cards child JOIN branch
+		ON child.parent_id=branch.id OR child.generated_by_rule_id=branch.id
 		WHERE branch.depth<1000 AND instr(branch.path,','||child.id||',')=0
 	) SELECT id FROM branch ORDER BY depth DESC,id`, id)
 	if err != nil {
@@ -100,7 +101,7 @@ func (repository *Repository) PermanentlyDeleteTaskCard(commandID, id string, ex
 	cards := make([]Card, 0, len(ids))
 	for _, cardID := range ids {
 		card, readErr := readTaskCardTx(tx, cardID)
-		if readErr != nil || !isConvertibleTaskDirectory(card) {
+		if readErr != nil || !isLifecycleManagedCard(card) {
 			return CardLifecycleMutationResult{}, ErrInvalidTaskCard
 		}
 		cards = append(cards, card)
@@ -160,10 +161,10 @@ func (repository *Repository) RestoreTaskCard(commandID, id string, expectedVers
 	if err != nil {
 		return CardLifecycleMutationResult{}, err
 	}
-	if !isConvertibleTaskDirectory(root) || root.RecordVersion != expectedVersion || (root.Status != "deleted" && root.LifecycleStatus != "deleted") {
+	if !isLifecycleManagedCard(root) || root.RecordVersion != expectedVersion || (root.Status != "deleted" && root.LifecycleStatus != "deleted") {
 		return CardLifecycleMutationResult{}, ErrInvalidTaskCard
 	}
-	rows, err := tx.Query(`WITH RECURSIVE branch(id,path) AS (SELECT id,','||id||',' FROM cards WHERE id=? UNION ALL SELECT child.id,branch.path||child.id||',' FROM cards child JOIN branch ON child.parent_id=branch.id WHERE instr(branch.path,','||child.id||',')=0) SELECT id FROM branch`, id)
+	rows, err := tx.Query(`WITH RECURSIVE branch(id,path) AS (SELECT id,','||id||',' FROM cards WHERE id=? UNION ALL SELECT child.id,branch.path||child.id||',' FROM cards child JOIN branch ON child.parent_id=branch.id OR child.generated_by_rule_id=branch.id WHERE instr(branch.path,','||child.id||',')=0) SELECT id FROM branch`, id)
 	if err != nil {
 		return CardLifecycleMutationResult{}, err
 	}
@@ -907,7 +908,7 @@ func (repository *Repository) CreateTaskCards(commandID string, cards []Card) (C
 
 func ensureSpecialInboxKanban(tx *sql.Tx, boardID string) error {
 	projectID := ""
-	if boardID == "__cardex_inbox__" {
+	if boardID == "__yishankanban_inbox__" {
 		// The system inbox deliberately has no project owner.
 	} else if strings.HasPrefix(boardID, projectInboxPrefix) {
 		projectID = strings.TrimPrefix(boardID, projectInboxPrefix)
@@ -929,7 +930,7 @@ func ensureSpecialInboxKanban(tx *sql.Tx, boardID string) error {
 		(id,project_id,status,status_changed_at,title,title_auto_generated,color,sort,height,execution_mode,
 		focus_minutes,pomodoro_count,filter_pending,filter_staged,filter_in_progress,filter_done,
 		filter_abandoned,filter_deleted,record_version,sync_revision,created_at,updated_at,deleted_at)
-		VALUES (?,?,'active',NULL,'__CARDEX_INBOX__',1,'#aeb1b9',-1,NULL,'parallel',0,0,1,0,1,0,0,0,1,0,?,?,NULL)`,
+		VALUES (?,?,'active',NULL,'__YISHANKANBAN_INBOX__',1,'#aeb1b9',-1,NULL,'parallel',0,0,1,0,1,0,0,0,1,0,?,?,NULL)`,
 		boardID, projectID, now, now)
 	return err
 }
@@ -941,6 +942,18 @@ func isOrdinaryTask(card Card) bool {
 func isConvertibleTaskDirectory(card Card) bool {
 	return card.Kind != "note" && (card.CardType == "task" || card.CardType == "directory" || card.CardType == "") &&
 		!card.RepeatEnabled && !card.RepeatInstance && card.GeneratedByRuleID == nil
+}
+
+func isLifecycleManagedCard(card Card) bool {
+	cardType := card.CardType
+	if cardType == "" {
+		if card.Kind == "note" {
+			cardType = "note"
+		} else {
+			cardType = "task"
+		}
+	}
+	return containsString([]string{"task", "note", "directory", "recurrence_rule"}, cardType)
 }
 
 func isPatchableTaskCard(card Card) bool {

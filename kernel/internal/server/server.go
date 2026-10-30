@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"cardex/kernel/internal/protocol"
-	"cardex/kernel/internal/workspace"
+	"yishankanban/kernel/internal/protocol"
+	"yishankanban/kernel/internal/workspace"
 )
 
 type Config struct {

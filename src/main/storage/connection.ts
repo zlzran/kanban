@@ -37,18 +37,18 @@ export function openDatabase(filePath: string): DatabaseSync {
   return target
 }
 
-function validateVistaskDatabase(target: DatabaseSync): void {
+function validateYishanKanbanDatabase(target: DatabaseSync): void {
   const tables = target.prepare(`
     SELECT name FROM sqlite_master
     WHERE type = 'table' AND name IN ('metadata', 'boards', 'cards')
   `).all() as unknown as Array<{ name: string }>
-  if (tables.length !== 3) throw new Error(mainLocalize('所选文件不是 Vistask 数据库', 'The selected file is not a Vistask database'))
+  if (tables.length !== 3) throw new Error(mainLocalize('所选文件不是移山看板数据库', 'The selected file is not a Yishan Kanban database'))
 }
 
-export function inspectExistingVistaskDatabase(filePath: string): DatabaseSync {
+export function inspectExistingYishanKanbanDatabase(filePath: string): DatabaseSync {
   const target = new DatabaseSync(filePath)
   try {
-    validateVistaskDatabase(target)
+    validateYishanKanbanDatabase(target)
     return target
   } catch (error) {
     target.close()
@@ -56,10 +56,10 @@ export function inspectExistingVistaskDatabase(filePath: string): DatabaseSync {
   }
 }
 
-export function openExistingVistaskDatabase(filePath: string): DatabaseSync {
+export function openExistingYishanKanbanDatabase(filePath: string): DatabaseSync {
   const target = new DatabaseSync(filePath)
   try {
-    validateVistaskDatabase(target)
+    validateYishanKanbanDatabase(target)
     ensureSchema(target)
     return target
   } catch (error) {

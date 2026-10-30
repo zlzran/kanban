@@ -1,8 +1,8 @@
-// 向【既有】Vistask 工作空间的指定项目注入大量性能测试卡片。
+// 向【既有】YishanKanban 工作空间的指定项目注入大量性能测试卡片。
 // 与 seed-perf-cards.mjs 的区别：不新建工作空间、不新建项目，而是复用已存在的项目
 // （按标题或 id 定位），在其下新建专用看板并灌入卡片，绝不触碰项目内既有看板/卡片。
 //
-// ⚠️ 运行前必须【完全退出 Vistask】（所有 dev / Electron 实例）。
+// ⚠️ 运行前必须【完全退出 YishanKanban】（所有 dev / Electron 实例）。
 //    否则渲染层的自动保存会做全量快照，把不在内存 state 里的卡片全部删除——
 //    本次写入会被清掉，还可能触发 SQLITE_BUSY 锁冲突。
 //
@@ -188,13 +188,13 @@ try {
   console.log(`  项目：${project.title}（${projectId}）`)
   console.log(`  本次新建看板：${boardCount} 个（${args.boardPrefix} 1..${boardCount}）`)
   console.log(`  本次写入卡片：${total} 张；该项目现有卡片总计 ${projCards} 张`)
-  console.log('\n下一步：重新打开 Vistask（dev 则重跑 npm run dev），进入“性能测试”项目即可开始测试。')
+  console.log('\n下一步：重新打开 YishanKanban（dev 则重跑 npm run dev），进入“性能测试”项目即可开始测试。')
   console.log(`测试结束清理：node scripts/seed-perf-into-project.mjs --db "${args.db}" --project-id ${projectId} --cleanup`)
 } catch (error) {
   const msg = String(error && error.message ? error.message : error)
   if (/busy|locked/i.test(msg)) {
-    console.error('\n✖ 数据库被占用（SQLITE_BUSY / locked）——Vistask 很可能仍在运行。')
-    console.error('  请【完全退出所有 Vistask 实例】后重试；否则写入会被自动保存清掉。')
+    console.error('\n✖ 数据库被占用（SQLITE_BUSY / locked）——YishanKanban 很可能仍在运行。')
+    console.error('  请【完全退出所有 YishanKanban 实例】后重试；否则写入会被自动保存清掉。')
   } else {
     console.error('\n✖ 写入失败（已回滚，未改动既有数据）：', error)
   }

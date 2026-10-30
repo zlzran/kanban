@@ -104,6 +104,6 @@ export interface WorkspaceRepository {
   patchPageFocusTarget(pageKey: string, target: BoardState['pageFilterSettings']['pageFocusTargets'][string] | null): Promise<boolean>
   savePageNavigation(navigation: { selectedTagId?: string | null }): Promise<boolean>
   patchPageFilterSettings(patch: Partial<BoardState['pageFilterSettings']>): Promise<boolean>
-  /** Wait until every incremental mutation already submitted by the renderer settles. */
+  /** Drain submitted mutations; reject while a failed write has not been successfully retried. */
   flushPendingWrites(): Promise<void>
 }

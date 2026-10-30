@@ -552,6 +552,7 @@ function loadWorkspaceShellState(): StoredState {
       nowTodayDate: typeof stored?.nowTodayDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(stored.nowTodayDate)
         ? stored.nowTodayDate : null,
       nowTodayCardIds: normalizeIds(stored?.nowTodayCardIds).slice(0, 100),
+      nowBoardOrder: normalizeIds(stored?.nowBoardOrder).slice(0, 20),
       nowPrimaryCardId: typeof stored?.nowPrimaryCardId === 'string' && stored.nowPrimaryCardId ? stored.nowPrimaryCardId : null,
       nowPrimaryExpiresAt: typeof stored?.nowPrimaryExpiresAt === 'string' && Number.isFinite(new Date(stored.nowPrimaryExpiresAt).getTime())
         ? stored.nowPrimaryExpiresAt
@@ -783,12 +784,13 @@ export function loadCardKernelMutationMetadata(cardId: unknown): CardKernelMutat
         WITH RECURSIVE branch(id,path) AS (
           SELECT id,','||id||',' FROM cards WHERE id = ?
           UNION ALL
-          SELECT child.id,branch.path||child.id||',' FROM cards child JOIN branch ON child.parent_id=branch.id
+          SELECT child.id,branch.path||child.id||',' FROM cards child JOIN branch
+            ON child.parent_id=branch.id OR child.generated_by_rule_id=branch.id
           WHERE instr(branch.path,','||child.id||',')=0
         )
         SELECT 1 FROM cards descendant JOIN branch ON branch.id=descendant.id
-        WHERE descendant.kind='note' OR COALESCE(descendant.card_type,'task') NOT IN ('task','directory')
-          OR descendant.repeat_enabled<>0 OR descendant.repeat_instance<>0 OR descendant.generated_by_rule_id IS NOT NULL
+        WHERE COALESCE(descendant.card_type, CASE WHEN descendant.kind='note' THEN 'note' ELSE 'task' END)
+          NOT IN ('task','note','directory','recurrence_rule')
       ) AS permanently_deletable
     FROM cards WHERE id = ?
   `).get(cardId, cardId) as {
@@ -811,8 +813,8 @@ export function loadCardKernelMutationMetadata(cardId: unknown): CardKernelMutat
       && !row.repeat_instance && !row.generated_by_rule_id,
     recurrenceInstance: row.kind !== 'note' && row.card_type === 'task' && !row.repeat_enabled
       && Boolean(row.repeat_instance) && Boolean(row.generated_by_rule_id),
-    restorable: row.kind !== 'note' && (!row.card_type || row.card_type === 'task' || row.card_type === 'directory')
-      && !row.repeat_enabled && !row.repeat_instance && !row.generated_by_rule_id
+    restorable: (!row.card_type || row.card_type === 'task' || row.card_type === 'note'
+      || row.card_type === 'directory' || row.card_type === 'recurrence_rule')
       && (row.status === 'deleted' || row.lifecycle_status === 'deleted' || Boolean(row.deleted_at)),
     permanentlyDeletable: Boolean(row.permanently_deletable)
       && (row.status === 'deleted' || row.lifecycle_status === 'deleted' || Boolean(row.deleted_at))
@@ -878,7 +880,9 @@ function cardPageQualification(query: BoardCardPageQuery | null, cardAlias: stri
           AND (preceding.sort < ${cardAlias}.sort OR (preceding.sort = ${cardAlias}.sort AND preceding.created_at < ${cardAlias}.created_at)))
     ))
     OR EXISTS (SELECT 1 FROM card_dependencies dependency JOIN cards prerequisite ON prerequisite.id = dependency.prerequisite_card_id
-      WHERE dependency.card_id = ${cardAlias}.id AND prerequisite.status <> 'done')))`
+      WHERE dependency.card_id = ${cardAlias}.id AND prerequisite.card_type = 'task'
+        AND prerequisite.lifecycle_status = 'normal' AND prerequisite.deleted_at IS NULL
+        AND prerequisite.note_archived_at IS NULL AND prerequisite.status NOT IN ('done', 'deleted'))))`
   const clauses = query.statuses.filter((status) => status !== 'waiting' && status !== 'in_progress')
     .map((status) => `${cardAlias}.status = '${status}'`)
   const includesWaiting = query.statuses.includes('waiting')
@@ -1173,6 +1177,7 @@ export function loadCardExecutionContext(cardIdValue: unknown, includeHierarchy 
   const firstUnfinished = target.prepare(`
     SELECT * FROM cards
     WHERE board_id = ? AND parent_id IS ? AND deleted_at IS NULL
+      AND card_type = 'task'
       AND lifecycle_status = 'normal' AND note_archived_at IS NULL
       AND status NOT IN ('staged', 'done', 'abandoned', 'deleted')
     ORDER BY CASE WHEN ? THEN COALESCE(due_at, '9999-12-31T23:59:59.999Z') ELSE '' END,
@@ -1210,11 +1215,15 @@ export function loadCardExecutionContext(cardIdValue: unknown, includeHierarchy 
         AND repeat_instance = 0 LIMIT 1
     `).get(cardIdValue) : undefined
   const dependencyRows = target.prepare(`
-    SELECT prerequisite.id, prerequisite.title, prerequisite.title_auto_generated
+    SELECT prerequisite.id, prerequisite.title, prerequisite.title_auto_generated,
+      prerequisite.repeat_instance, prerequisite.generated_by_rule_id,
+      prerequisite.trigger_at, prerequisite.repeat_cycle_unit
     FROM card_dependencies dependency JOIN cards prerequisite ON prerequisite.id = dependency.prerequisite_card_id
-    WHERE dependency.card_id = ? AND prerequisite.status <> 'done'
+    WHERE dependency.card_id = ? AND prerequisite.card_type = 'task'
+      AND prerequisite.lifecycle_status = 'normal' AND prerequisite.deleted_at IS NULL
+      AND prerequisite.note_archived_at IS NULL AND prerequisite.status NOT IN ('done', 'deleted')
     ORDER BY prerequisite.updated_at, prerequisite.id
-  `).all(cardIdValue) as Array<{ id: string; title: string; title_auto_generated: number }>
+  `).all(cardIdValue) as Array<{ id: string; title: string; title_auto_generated: number; repeat_instance: number; generated_by_rule_id: string | null; trigger_at: string | null; repeat_cycle_unit: import('../../shared/types').RepeatUnit | null }>
   return {
     board: {
       id: boardRow.id, projectId: boardRow.project_id,
@@ -1229,7 +1238,9 @@ export function loadCardExecutionContext(cardIdValue: unknown, includeHierarchy 
     hierarchy,
     hasManualChildren: Boolean(manualRow),
     unfinishedDependencies: dependencyRows.map((row) => ({
-      id: row.id, title: row.title, titleAutoGenerated: Boolean(row.title_auto_generated)
+      id: row.id, title: row.title, titleAutoGenerated: Boolean(row.title_auto_generated),
+      repeatInstance: Boolean(row.repeat_instance), generatedByRuleId: row.generated_by_rule_id || null,
+      triggerAt: row.trigger_at || null, repeatCycleUnit: row.repeat_cycle_unit || null
     }))
   }
 }
@@ -1244,7 +1255,10 @@ export function loadCardExecutionContexts(cardIdsValue: unknown): Record<string,
     SELECT card.id FROM cards card JOIN boards board ON board.id = card.board_id
     WHERE card.id IN (${placeholders}) AND (
       card.parent_id IS NOT NULL OR card.available_at IS NOT NULL OR board.execution_mode = 'serial'
-      OR EXISTS (SELECT 1 FROM card_dependencies dependency WHERE dependency.card_id = card.id)
+      OR EXISTS (SELECT 1 FROM card_dependencies dependency JOIN cards prerequisite ON prerequisite.id = dependency.prerequisite_card_id
+        WHERE dependency.card_id = card.id AND prerequisite.card_type = 'task'
+          AND prerequisite.lifecycle_status = 'normal' AND prerequisite.deleted_at IS NULL
+          AND prerequisite.note_archived_at IS NULL AND prerequisite.status NOT IN ('done', 'deleted'))
     )
   `).all(...ids) as Array<{ id: string }>
   for (const { id } of candidateRows) {
@@ -1410,6 +1424,19 @@ export function loadDueRecurrenceContexts(atValue: unknown): CardLoadContext[] {
     throw new TypeError('Invalid recurrence check time')
   }
   const rows = currentDatabase().prepare(`
+    WITH RECURSIVE rule_ancestors(rule_id, id, parent_id, path) AS (
+      SELECT id, id, parent_id, ',' || id || ',' FROM cards WHERE repeat_enabled = 1
+      UNION ALL
+      SELECT chain.rule_id, parent.id, parent.parent_id, chain.path || parent.id || ','
+      FROM rule_ancestors chain JOIN cards parent ON parent.id = chain.parent_id
+      WHERE instr(chain.path, ',' || parent.id || ',') = 0
+    ), blocked_rules AS (
+      SELECT DISTINCT chain.rule_id
+      FROM rule_ancestors chain JOIN cards ancestor ON ancestor.id = chain.id
+      WHERE chain.id <> chain.rule_id
+        AND (ancestor.status = 'done' OR ancestor.deleted_at IS NOT NULL
+          OR ancestor.lifecycle_status <> 'normal' OR ancestor.note_archived_at IS NOT NULL)
+    )
     SELECT rule.id
     FROM cards rule
     JOIN boards board ON board.id = rule.board_id
@@ -1423,8 +1450,10 @@ export function loadDueRecurrenceContexts(atValue: unknown): CardLoadContext[] {
       AND board.status = 'active'
       AND board.deleted_at IS NULL
       AND (board.project_id = '' OR (project.id IS NOT NULL AND project.deleted_at IS NULL AND project.archived_at IS NULL))
+      AND NOT EXISTS (SELECT 1 FROM blocked_rules blocked WHERE blocked.rule_id = rule.id)
       AND (
         rule.repeat_start IS NULL
+        OR rule.repeat_auto_abandon_enabled = 1
         OR (SELECT COUNT(*) FROM cards child
             WHERE COALESCE(child.generated_by_rule_id,
               CASE WHEN child.repeat_instance = 1 THEN child.parent_id END) = rule.id
@@ -2126,7 +2155,9 @@ const globalTaskWaitingExpression = `(c.card_type = 'task' AND (c.available_at I
           OR (preceding.created_at = c.created_at AND preceding.id < c.id))) END))
   ))
   OR EXISTS (SELECT 1 FROM card_dependencies dependency JOIN cards prerequisite ON prerequisite.id = dependency.prerequisite_card_id
-    WHERE dependency.card_id = c.id AND prerequisite.status <> 'done')))`
+    WHERE dependency.card_id = c.id AND prerequisite.card_type = 'task'
+      AND prerequisite.lifecycle_status = 'normal' AND prerequisite.deleted_at IS NULL
+      AND prerequisite.note_archived_at IS NULL AND prerequisite.status NOT IN ('done', 'deleted'))))`
 
 export function loadOverdueCards(queryValue: unknown, cursorValue: unknown, limitValue: unknown): GlobalCardPage {
   if (!queryValue || typeof queryValue !== 'object' || Array.isArray(queryValue)) throw new TypeError('Invalid overdue query')
@@ -2337,13 +2368,27 @@ export function loadNowCards(queryValue: unknown, limitValue: unknown): NowCardP
   `
   const eligibilityParams = [candidate.now, candidate.now, ...projectIds]
   const perQueueLimit = 6
+  // Ranking cheap metadata across the workspace is fast, but evaluating the
+  // recursive ancestry and serial-queue predicates for every active task is
+  // not. Keep a generous bounded pool per queue, then run the exact
+  // executability checks only for that pool. This keeps the first Now paint
+  // proportional to the amount displayed rather than workspace size.
+  const candidatePoolLimit = 24
   const rows = target.prepare(`
-    WITH eligible AS (
+    WITH candidate_base AS MATERIALIZED (
       SELECT c.id, c.due_at, c.flagged, c.status, c.updated_at, recent_focus.recently_focused_at,
         CASE WHEN c.id = ? THEN 1 ELSE 0 END AS current_focus,
         CASE WHEN c.due_at IS NOT NULL AND julianday(c.due_at) - julianday(?) <= 3 THEN 1 ELSE 0 END AS urgent,
         julianday(?) - julianday(c.updated_at) AS idle_days
-      ${eligibleSql} ${skippedPredicate}
+      FROM cards c JOIN boards b ON b.id = c.board_id LEFT JOIN projects p ON p.id = b.project_id
+      LEFT JOIN (
+        SELECT target_id, MAX(completed_at) AS recently_focused_at
+        FROM focus_records WHERE target_type = 'card' GROUP BY target_id
+      ) recent_focus ON recent_focus.target_id = c.id
+      WHERE c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL
+        AND c.status IN ('staged', 'in_progress') AND c.card_type = 'task' AND b.status = 'active'
+        AND (b.project_id = '' OR (p.archived_at IS NULL AND p.deleted_at IS NULL)) ${projectPredicate}
+        ${skippedPredicate}
     ), categorized AS (
       SELECT *, CASE
         WHEN current_focus = 1 OR recently_focused_at IS NOT NULL THEN 'focused_unfinished'
@@ -2352,11 +2397,9 @@ export function loadNowCards(queryValue: unknown, limitValue: unknown): NowCardP
         WHEN urgent = 1 THEN 'quadrant_3'
         WHEN idle_days >= 7 THEN 'backlog'
         ELSE NULL
-      END AS queue FROM eligible
-    ), suggestions AS (
-      SELECT * FROM categorized WHERE queue IS NOT NULL
-    ), ranked AS (
-      SELECT *, COUNT(*) OVER () AS total_count,
+      END AS queue FROM candidate_base
+    ), ranked_candidates AS MATERIALIZED (
+      SELECT *,
         ROW_NUMBER() OVER (PARTITION BY queue, CASE
           WHEN queue = 'quadrant_1' AND julianday(due_at) < julianday(?) THEN 'long_overdue'
           WHEN queue = 'quadrant_1' THEN 'due_soon'
@@ -2365,21 +2408,45 @@ export function loadNowCards(queryValue: unknown, limitValue: unknown): NowCardP
           CASE WHEN queue IN ('quadrant_1', 'quadrant_3') THEN due_at END,
           CASE WHEN queue = 'backlog' THEN updated_at END,
           updated_at DESC, id) AS queue_rank
-      FROM suggestions
+      FROM categorized WHERE queue IS NOT NULL
+    ), candidate_pool AS MATERIALIZED (
+      SELECT * FROM ranked_candidates WHERE queue_rank <= ?
+    ), eligible AS MATERIALIZED (
+      SELECT pool.*
+      FROM candidate_pool pool
+      JOIN cards c ON c.id = pool.id
+      JOIN boards b ON b.id = c.board_id
+      LEFT JOIN projects p ON p.id = b.project_id
+      WHERE 1 = 1 ${visibleCardAncestryPredicate}
+        AND NOT ${globalTaskWaitingExpression}
+    ), ranked AS (
+      SELECT *, ROW_NUMBER() OVER (PARTITION BY queue, CASE
+        WHEN queue = 'quadrant_1' AND julianday(due_at) < julianday(?) THEN 'long_overdue'
+        WHEN queue = 'quadrant_1' THEN 'due_soon'
+        ELSE queue END ORDER BY
+        CASE WHEN queue = 'focused_unfinished' THEN recently_focused_at END DESC,
+        CASE WHEN queue IN ('quadrant_1', 'quadrant_3') THEN due_at END,
+        CASE WHEN queue = 'backlog' THEN updated_at END,
+        updated_at DESC, id) AS final_rank
+      FROM eligible
     )
-    SELECT id, queue, recently_focused_at, total_count FROM ranked
-    WHERE queue_rank <= CASE WHEN queue = 'quadrant_1' THEN ? ELSE ? END
+    SELECT id, queue, recently_focused_at FROM ranked
+    WHERE final_rank <= CASE WHEN queue = 'quadrant_1' THEN ? ELSE ? END
     ORDER BY CASE queue
       WHEN 'focused_unfinished' THEN 1 WHEN 'quadrant_1' THEN 2 WHEN 'quadrant_2' THEN 3
-      WHEN 'quadrant_3' THEN 4 WHEN 'backlog' THEN 5 ELSE 6 END, queue_rank
+      WHEN 'quadrant_3' THEN 4 WHEN 'backlog' THEN 5 ELSE 6 END, final_rank
     LIMIT ?
-  `).all(focusCardId, candidate.now, candidate.now, ...eligibilityParams, ...skippedCardIds, candidate.now, Math.max(1, Math.floor(perQueueLimit / 2)), perQueueLimit, limit) as Array<{
+  `).all(
+    focusCardId, candidate.now, candidate.now, ...projectIds, ...skippedCardIds,
+    candidate.now, candidatePoolLimit,
+    candidate.now, candidate.now,
+    candidate.now, Math.max(1, Math.floor(perQueueLimit / 2)), perQueueLimit, limit
+  ) as Array<{
     id: string
     queue: NowCandidate['queue']
     recently_focused_at: string | null
-    total_count: number
   }>
-  const total = Number(rows[0]?.total_count) || 0
+  const total = rows.length
 
   const recentNoteRows = target.prepare(`
     SELECT c.id FROM cards c
@@ -2390,7 +2457,7 @@ export function loadNowCards(queryValue: unknown, limitValue: unknown): NowCardP
       AND c.status <> 'deleted' AND c.card_type = 'note' AND b.status = 'active'
       ${visibleCardAncestryPredicate}
       AND (b.project_id = '' OR (p.archived_at IS NULL AND p.deleted_at IS NULL)) ${projectPredicate}
-    ORDER BY document.updated_at DESC, c.id LIMIT 3
+    ORDER BY document.updated_at DESC, c.id LIMIT 5
   `).all(...projectIds) as Array<{ id: string }>
   const recentNoteIds = recentNoteRows.map((row) => row.id)
 

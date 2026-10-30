@@ -42,6 +42,21 @@ func (repository *Repository) ExpandRecurrenceRule(commandID, ruleID string, exp
 	if err != nil || rule.RecordVersion != expectedVersion || !rule.RepeatEnabled || rule.RepeatInstance || rule.GeneratedByRuleID != nil || rule.RepeatStart == nil {
 		return CardBatchMutationResult{}, ErrInvalidTaskCard
 	}
+	var blockedByAncestor int
+	if err = tx.QueryRow(`WITH RECURSIVE ancestors(id,parent_id,path) AS (
+		SELECT id,parent_id,','||id||',' FROM cards WHERE id=?
+		UNION ALL
+		SELECT parent.id,parent.parent_id,ancestors.path||parent.id||','
+		FROM cards parent JOIN ancestors ON parent.id=ancestors.parent_id
+		WHERE instr(ancestors.path,','||parent.id||',')=0
+	) SELECT COUNT(*) FROM ancestors JOIN cards ancestor ON ancestor.id=ancestors.id
+	WHERE ancestor.id<>? AND (ancestor.status='done' OR ancestor.deleted_at IS NOT NULL
+		OR ancestor.lifecycle_status<>'normal' OR ancestor.note_archived_at IS NOT NULL)`, ruleID, ruleID).Scan(&blockedByAncestor); err != nil {
+		return CardBatchMutationResult{}, err
+	}
+	if blockedByAncestor > 0 {
+		return CardBatchMutationResult{Cards: []Card{}, Events: []ChangeEvent{}}, nil
+	}
 	start, ok := parseScheduleTimestamp(rule.RepeatStart)
 	if !ok {
 		return CardBatchMutationResult{}, ErrInvalidTaskCard

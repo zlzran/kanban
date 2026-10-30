@@ -37,8 +37,8 @@ private func encoded(_ response: EntitlementResponse) -> UnsafeMutablePointer<CC
     }
 }
 
-@_cdecl("vistask_check_entitlement")
-public func vistaskCheckEntitlement(_ rawProductId: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
+@_cdecl("yishankanban_check_entitlement")
+public func yishankanbanCheckEntitlement(_ rawProductId: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
     guard let rawProductId else {
         return encoded(EntitlementResponse(status: "error", productId: "", transactionId: nil, revocationDate: nil, error: "Missing product identifier"))
     }

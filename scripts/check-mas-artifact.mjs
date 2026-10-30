@@ -4,7 +4,7 @@ import { extname, resolve } from 'node:path'
 
 const input = process.argv[2]
 if (!input) {
-  console.error('请提供打包后的 Vistask.app 或 .pkg 完整路径')
+  console.error('请提供打包后的 YishanKanban.app 或 .pkg 完整路径')
   process.exit(1)
 }
 
@@ -65,7 +65,7 @@ if (!existsSync(cloudKitBridge)) {
 }
 
 const bundleId = run('plutil', ['-extract', 'CFBundleIdentifier', 'raw', `${artifact}/Contents/Info.plist`])
-if (bundleId.status !== 0 || bundleId.stdout.trim() !== 'com.seanran.vistask') {
+if (bundleId.status !== 0 || bundleId.stdout.trim() !== 'com.seanran.yishankanban') {
   problems.push(`App ID 不匹配：${bundleId.stdout.trim() || '无法读取'}`)
 }
 
@@ -104,7 +104,7 @@ for (const entitlement of [
   'com.apple.security.files.user-selected.read-write',
   'com.apple.security.network.client',
   'com.apple.developer.icloud-container-identifiers',
-  'iCloud.com.seanran.vistask.sync',
+  'iCloud.com.seanran.yishankanban.sync',
   'com.apple.developer.icloud-services',
   'CloudKit'
 ]) {

@@ -17,7 +17,7 @@ import { createRemoteWorkspaceShell, installRemoteWorkspaceBootstrap } from '../
 import { AttachmentSyncTransport, downloadReferencedWorkspaceImages } from './attachmentSyncTransport'
 import { probeObjectStore } from './objectStoreProbe'
 import { downloadLatestWorkspaceBootstrap, LogicalCheckpointTransport } from './logicalCheckpointTransport'
-import { inspectExistingVistaskDatabase } from '../storage/connection'
+import { inspectExistingYishanKanbanDatabase } from '../storage/connection'
 import type { KernelWriteRuntime } from '../kernel/kernelWriteRuntime'
 import { CloudKitHelperClient } from './cloudKitHelperClient'
 import { CloudKitSyncTransport } from './cloudKitSyncTransport'
@@ -269,13 +269,13 @@ export async function importRemoteSyncWorkspace(value: unknown): Promise<string>
     try {
       bootstrap = await downloadLatestCloudKitBootstrap(helper, remote.workspaceId)
       if (bootstrap) {
-        const db = inspectExistingVistaskDatabase(bootstrap.databasePath)
+        const db = inspectExistingYishanKanbanDatabase(bootstrap.databasePath)
         let contents: unknown[] = []
         try {
-          contents = (db.prepare("SELECT content FROM cards WHERE content LIKE '%vistask-attachment://image/%'")
+          contents = (db.prepare("SELECT content FROM cards WHERE content LIKE '%yishankanban-attachment://image/%'")
             .all() as Array<{ content: string }>).map((row) => row.content)
           const hasBlocks = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='note_block_sync'").get())
-          if (hasBlocks) contents.push(...(db.prepare("SELECT block_json FROM note_block_sync WHERE block_json LIKE '%vistask-attachment://image/%'")
+          if (hasBlocks) contents.push(...(db.prepare("SELECT block_json FROM note_block_sync WHERE block_json LIKE '%yishankanban-attachment://image/%'")
             .all() as Array<{ block_json: string }>).map((row) => row.block_json))
         } finally { db.close() }
         await downloadCloudKitReferencedImages(helper, remote.workspaceId,
@@ -299,13 +299,13 @@ export async function importRemoteSyncWorkspace(value: unknown): Promise<string>
   try {
     bootstrap = await downloadLatestWorkspaceBootstrap(store, remote.workspaceId)
     if (bootstrap) {
-      const db = inspectExistingVistaskDatabase(bootstrap.databasePath)
+      const db = inspectExistingYishanKanbanDatabase(bootstrap.databasePath)
       let contents: unknown[] = []
       try {
-        contents = (db.prepare("SELECT content FROM cards WHERE content LIKE '%vistask-attachment://image/%'")
+        contents = (db.prepare("SELECT content FROM cards WHERE content LIKE '%yishankanban-attachment://image/%'")
           .all() as Array<{ content: string }>).map((row) => row.content)
         const hasBlocks = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='note_block_sync'").get())
-        if (hasBlocks) contents.push(...(db.prepare("SELECT block_json FROM note_block_sync WHERE block_json LIKE '%vistask-attachment://image/%'")
+        if (hasBlocks) contents.push(...(db.prepare("SELECT block_json FROM note_block_sync WHERE block_json LIKE '%yishankanban-attachment://image/%'")
           .all() as Array<{ block_json: string }>).map((row) => row.block_json))
       } finally { db.close() }
       await downloadReferencedWorkspaceImages(store, remote.workspaceId,

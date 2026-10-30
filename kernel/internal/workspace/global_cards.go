@@ -603,7 +603,7 @@ func (repository *Repository) LoadNowCards(request NowCardQuery) (NowCardPage, e
 		WHERE c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.note_archived_at IS NULL
 		AND c.status<>'deleted' AND c.card_type='note' AND b.status='active'
 		AND (b.project_id='' OR (p.archived_at IS NULL AND p.deleted_at IS NULL))`+projectPredicate+
-		globalVisibleAncestry("c")+` ORDER BY d.updated_at DESC,c.id LIMIT 3`, recentArgs...)
+		globalVisibleAncestry("c")+` ORDER BY d.updated_at DESC,c.id LIMIT 5`, recentArgs...)
 	if err != nil {
 		return page, fmt.Errorf("load recent notes: %w", err)
 	}
@@ -934,7 +934,9 @@ func globalWaitingPredicate(cardAlias, boardAlias string) string {
 		(preceding.sort<` + cardAlias + `.sort OR (preceding.sort=` + cardAlias + `.sort AND (preceding.created_at<` + cardAlias + `.created_at OR
 		(preceding.created_at=` + cardAlias + `.created_at AND preceding.id<` + cardAlias + `.id))))) ELSE preceding.sort<` + cardAlias + `.sort OR
 		(preceding.sort=` + cardAlias + `.sort AND (preceding.created_at<` + cardAlias + `.created_at OR (preceding.created_at=` + cardAlias + `.created_at AND preceding.id<` + cardAlias + `.id))) END))))
-		OR EXISTS (SELECT 1 FROM card_dependencies dependency JOIN cards prerequisite ON prerequisite.id=dependency.prerequisite_card_id WHERE dependency.card_id=` + cardAlias + `.id AND prerequisite.status<>'done')))`
+		OR EXISTS (SELECT 1 FROM card_dependencies dependency JOIN cards prerequisite ON prerequisite.id=dependency.prerequisite_card_id
+		WHERE dependency.card_id=` + cardAlias + `.id AND prerequisite.card_type='task' AND prerequisite.lifecycle_status='normal'
+		AND prerequisite.deleted_at IS NULL AND prerequisite.note_archived_at IS NULL AND prerequisite.status NOT IN ('done','deleted'))))`
 }
 
 type globalCandidate struct{ id, time string }

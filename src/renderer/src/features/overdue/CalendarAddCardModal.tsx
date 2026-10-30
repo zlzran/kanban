@@ -23,9 +23,10 @@ export function CalendarAddCardModal({ startAt, dueAt, projects, boards, initial
     ? boards.filter((board) => board.projectId === projectId && board.status === 'active')
       .sort((left, right) => Number(!isProjectInboxBoardId(left.id)) - Number(!isProjectInboxBoardId(right.id)) || left.sort - right.sort)
     : []
+  const targetBoardReady = boards.some((board) => board.id === boardId && board.status === 'active')
   const submit = (): void => {
     const nextTitle = title.trim()
-    if (!nextTitle) return
+    if (!nextTitle || !targetBoardReady) return
     onCreate(boardId, nextTitle, content.trim())
   }
   return createPortal(<div className="modal-backdrop calendar-add-card-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
@@ -67,7 +68,9 @@ export function CalendarAddCardModal({ startAt, dueAt, projects, boards, initial
         </div>
       </div>
       <footer><button className="secondary-button" onClick={onClose}>{localize('取消', 'Cancel')}</button>
-        <button className="primary-button" disabled={!title.trim()} onClick={submit}>{localize('确认添加', 'Add card')}</button></footer>
+        <button className="primary-button" disabled={!title.trim() || !targetBoardReady} onClick={submit}>
+          {targetBoardReady ? localize('确认添加', 'Add card') : localize('正在加载目标看板…', 'Loading target kanban…')}
+        </button></footer>
     </section>
   </div>, document.body)
 }
