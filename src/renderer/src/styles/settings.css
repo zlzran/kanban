@@ -265,6 +265,7 @@
 .workspace-sync-toggle { display: inline-flex; align-items: center; gap: 7px; color: var(--text-muted); font-size: var(--font-body); white-space: nowrap; }
 .workspace-sync-toggle input { width: 15px; height: 15px; margin: 0; accent-color: var(--control-primary); }
 .workspace-sync-toggle:has(input:checked) { color: var(--control-primary-hover); }
+.workspace-sync-guidance { min-width: 0; color: var(--text-muted); font-size: var(--font-small); line-height: 1.35; }
 .database-path { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .database-error { color: var(--danger) !important; }
 .database-actions { min-width: 0; display: grid; justify-items: end; gap: 8px; }
