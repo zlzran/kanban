@@ -2154,6 +2154,29 @@ function App(): React.JSX.Element {
     window.addEventListener('yishankanban:navigate-reference', navigate)
     return () => { requestGeneration += 1; window.removeEventListener('yishankanban:navigate-reference', navigate) }
   }, [openSearchResult, showImportantNotice])
+  const openRecentNote = useCallback(async (noteId: string): Promise<void> => {
+    window.dispatchEvent(new Event('yishankanban:flush-before-close'))
+    try {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0))
+      await workspaceRepository.flushPendingWrites()
+      const location = await workspaceRepository.resolveReferenceTarget('note', noteId)
+      if (!location) {
+        showImportantNotice(localize('引用目标已不存在', 'The referenced item no longer exists'))
+        return
+      }
+      if (location.navigable) {
+        locateCardInProject(location.cardId)
+        return
+      }
+      openSearchResult({
+        id: location.cardId, type: 'card', title: location.title, content: location.content,
+        lifecycle: location.lifecycle, projectId: location.projectId, boardId: location.boardId,
+        cardStatus: null, cardKind: location.cardKind, updatedAt: null, navigable: location.navigable
+      })
+    } catch {
+      showImportantNotice(localize('暂时无法打开引用目标', 'The referenced item cannot be opened right now'))
+    }
+  }, [locateCardInProject, openSearchResult, showImportantNotice])
   const addCalendarCardAt = useCallback((startAt: string, dueAt: string): void => {
     if (calendarProjectIds.size === 1) ensureProjectBoardShells([...calendarProjectIds][0])
     setPendingCalendarRange({ startAt, dueAt })
@@ -3031,7 +3054,8 @@ function App(): React.JSX.Element {
             today={{ date: pageFilterSettings.nowTodayDate, cardIds: pageFilterSettings.nowTodayCardIds }}
             onTodayChange={updateNowToday}
             boardOrder={pageFilterSettings.nowBoardOrder} onBoardOrderChange={updateNowBoardOrder}
-            onEditCard={openCardEditor} onUpdateCard={updateCard} onCycleStatus={cycleCardStatus}
+            onEditCard={openCardEditor} onOpenRecentNote={(noteId) => { void openRecentNote(noteId) }}
+            onUpdateCard={updateCard} onCycleStatus={cycleCardStatus}
             onAddCard={openNewCard} onStartFocus={startFocus} />
         )}
         {view === 'overdue' && (

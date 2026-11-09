@@ -211,7 +211,7 @@ test('Now separates review queues and keeps a persistent Today list', async ({ m
   await expect(mainPage.getByText('移山看板渲染时出现错误')).toHaveCount(0)
 })
 
-test('Recent note popup saves its title and opens the selected note in Notes view', async ({ mainPage }) => {
+test('clicking a recent note in the current project opens it directly in Notes view', async ({ mainPage }) => {
   await mainPage.getByRole('button', { name: '添加项目' }).click()
   await mainPage.getByRole('textbox', { name: '重命名项目' }).fill('笔记跳转测试')
   await mainPage.getByRole('textbox', { name: '重命名项目' }).press('Enter')
@@ -219,20 +219,69 @@ test('Recent note popup saves its title and opens the selected note in Notes vie
     const state = await window.api.loadBoards()
     return state.boards.find((board) => board.projectId === state.lastProjectId)!.id
   })
-  await mainPage.evaluate((note) => window.api.createCards(Array.from({ length: 6 }, (_, index) => ({
-    ...note, id: `${note.id}-${index}`, title: `最近笔记 ${index + 1}`
-  }))), cardFixture({
+  await mainPage.evaluate((note) => window.api.createCards([note]), cardFixture({
     id: 'recent-navigation-note', boardId, title: '最近笔记 1', kind: 'note', cardType: 'note', contentMode: 'note',
     updatedAt: new Date().toISOString()
   }))
-  await mainPage.locator('.nav-button[aria-label="现在"]').click()
-  await expect(mainPage.locator('.now-recent-note')).toHaveCount(5)
-  await mainPage.locator('.now-recent-notes').getByText('最近笔记 1', { exact: true }).click()
-  const noteDialog = mainPage.getByRole('dialog', { name: '编辑笔记' })
-  await expect(noteDialog).toBeVisible()
-  await noteDialog.getByRole('textbox', { name: '笔记标题' }).fill('跳转前的笔记标题')
-  await noteDialog.getByRole('button', { name: '跳转到笔记视图' }).click()
-  await expect(noteDialog).toHaveCount(0)
-  await expect(mainPage.locator('.notes-title-row.active')).toContainText('跳转前的笔记标题')
+  await mainPage.reload()
+  await mainPage.locator('.nav-button[aria-label="今天"]').click()
+  const recentNotes = mainPage.locator('.now-reused-board').filter({ has: mainPage.locator('.board-title', { hasText: '最近编辑的笔记' }) })
+  await recentNotes.getByText('最近笔记 1', { exact: true }).click()
+  await expect(mainPage.getByRole('dialog', { name: '编辑笔记' })).toHaveCount(0)
+  await expect(mainPage.locator('.notes-title-row.active')).toContainText('最近笔记 1')
   await expect(mainPage.locator('.note-editor-host')).toBeVisible()
+})
+
+test('clicking a recent note switches to its owning project and selects it', async ({ mainPage }) => {
+  await mainPage.getByRole('button', { name: '添加项目' }).click()
+  const projectTitle = mainPage.getByRole('textbox', { name: '重命名项目' })
+  await projectTitle.fill('笔记来源项目')
+  await projectTitle.press('Enter')
+  const sourceBoardId = await mainPage.evaluate(async () => {
+    const state = await window.api.loadBoards()
+    return state.boards.find((board) => board.projectId === state.lastProjectId)!.id
+  })
+  await mainPage.evaluate((note) => window.api.createCards([note]), cardFixture({
+    id: 'cross-project-recent-note', boardId: sourceBoardId, title: '跨项目最近笔记',
+    kind: 'note', cardType: 'note', contentMode: 'note', updatedAt: new Date().toISOString()
+  }))
+  await mainPage.getByRole('button', { name: '添加项目' }).click()
+  await projectTitle.fill('当前项目')
+  await projectTitle.press('Enter')
+
+  await mainPage.reload()
+  await mainPage.locator('.nav-button[aria-label="今天"]').click()
+  const recentNotes = mainPage.locator('.now-reused-board').filter({ has: mainPage.locator('.board-title', { hasText: '最近编辑的笔记' }) })
+  await recentNotes.getByText('跨项目最近笔记', { exact: true }).click()
+
+  await expect(mainPage.locator('.project-bar .project-tab.active')).toContainText('笔记来源项目')
+  await expect(mainPage.locator('.notes-title-row.active')).toContainText('跨项目最近笔记')
+  await expect(mainPage.locator('.note-editor-host')).toBeVisible()
+})
+
+test('clicking a recent note that became deleted locates it in Data Management', async ({ mainPage }) => {
+  await mainPage.getByRole('button', { name: '添加项目' }).click()
+  await mainPage.getByRole('textbox', { name: '重命名项目' }).press('Enter')
+  const boardId = await mainPage.evaluate(async () => {
+    const state = await window.api.loadBoards()
+    return state.boards.find((board) => board.projectId === state.lastProjectId)!.id
+  })
+  await mainPage.evaluate((note) => window.api.createCards([note]), cardFixture({
+    id: 'deleted-recent-note', boardId, title: '刚被删除的最近笔记',
+    kind: 'note', cardType: 'note', contentMode: 'note', updatedAt: new Date().toISOString()
+  }))
+  await mainPage.reload()
+  await mainPage.locator('.nav-button[aria-label="今天"]').click()
+  const recentNotes = mainPage.locator('.now-reused-board').filter({ has: mainPage.locator('.board-title', { hasText: '最近编辑的笔记' }) })
+  const recentNote = recentNotes.getByText('刚被删除的最近笔记', { exact: true })
+  await expect(recentNote).toBeVisible()
+  await recentNote.evaluate((element) => {
+    element.addEventListener('click', () => {
+      void window.api.patchCard('deleted-recent-note', { status: 'deleted', lifecycleStatus: 'deleted' })
+    }, { capture: true, once: true })
+  })
+  await recentNote.click()
+
+  await expect(mainPage.getByText('正在数据管理中定位“刚被删除的最近笔记”')).toBeVisible()
+  await expect(mainPage.getByRole('button', { name: '返回原位置' })).toBeVisible()
 })

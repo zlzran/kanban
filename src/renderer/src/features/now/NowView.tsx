@@ -21,6 +21,7 @@ interface NowViewProps {
   boardOrder: string[]
   onBoardOrderChange: (value: string[]) => Promise<void>
   onEditCard: (card: BoardCard, anchor: DOMRect, intent?: 'manage' | 'content') => void
+  onOpenRecentNote: (noteId: string) => void
   onUpdateCard: (cardId: string, patch: Partial<BoardCard>, sourceCard?: BoardCard) => void
   onCycleStatus: (card: BoardCard) => void | Promise<unknown>
   onAddCard: (boardId: string, parentId: string | null) => unknown
@@ -56,7 +57,7 @@ export function NowView({
   active = true, hideHeader = false, suspended = false, now, state, activeProjects, activeTags, projectIds,
   fixedBoardWidthPixels, fixedBoardColumns, tunedBoardWidthPixels, tunedBoardGapPixels,
   onCardsLoaded, skippedUntil, onSkippedUntilChange, today, onTodayChange, boardOrder, onBoardOrderChange,
-  onEditCard, onUpdateCard, onCycleStatus, onAddCard, onStartFocus
+  onEditCard, onOpenRecentNote, onUpdateCard, onCycleStatus, onAddCard, onStartFocus
 }: NowViewProps): React.JSX.Element {
   const [cards, setCards] = useState<BoardCard[]>([])
   const [boards, setBoards] = useState<BoardShell[]>([])
@@ -234,7 +235,9 @@ export function NowView({
               contextCards={cards} contextBoards={boardContext} contextProjects={activeProjects}
               autoEditCardId={null} autoEditCardField="title" onAutoEditComplete={noOp}
               childDisplaySelections={{}} onSetChildDisplay={noOp} supplementaryActions={(card) => actionsFor(card, board.id)}
-              onAddCard={(boardId, parentId) => { onAddCard(boardId, parentId || null) }} onEditCard={onEditCard}
+              onActivateCard={orderId === 'recent-notes' ? (card) => onOpenRecentNote(card.id) : undefined}
+              onAddCard={(boardId, parentId) => { onAddCard(boardId, parentId || null) }}
+              onEditCard={onEditCard}
               onUpdateCard={onUpdateCard} onCycleStatus={onCycleStatus} onToggleCollapse={noOp} onDragStart={noOp}
               onCardDragEnter={noOp} onDropCard={noOp} onStartFocus={onStartFocus} />
           </article>})}

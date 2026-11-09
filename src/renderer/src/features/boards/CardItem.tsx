@@ -38,6 +38,7 @@ interface CardItemProps {
   virtualNoteGroup?: boolean
   assignmentProjects?: Project[]; assignmentBoards?: Board[]; assignmentMode?: 'project' | 'board'; onAssign?: (targetBoardId: string) => void
   supplementaryActions?: React.ReactNode
+  onActivate?: () => void
   onOpenDetails?: (anchor: DOMRect) => void
   onEdit: (anchor: DOMRect) => void; onEditContent: (anchor: DOMRect) => void; onCycle: () => void | Promise<unknown>; onUpdateText: (patch: Pick<BoardCard, 'title'> | Pick<BoardCard, 'content'>) => void
   onSetTags: (tagIds: string[]) => void
@@ -988,6 +989,7 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
             onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { setTitleDraft(displayTitle); setEditingField(null); if (props.autoEditField) props.onAutoEditComplete() } }} />
           : <button className="card-inline-display title" onClick={(event) => {
             event.stopPropagation()
+            if (props.onActivate) { props.onActivate(); return }
             if (props.virtualNoteGroup && card.sourceNoteId) {
               navigateToReference({ targetType: 'note', targetId: card.sourceNoteId })
               return
@@ -1042,6 +1044,7 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
             role="button" tabIndex={0}
             onClick={(event) => {
               event.stopPropagation()
+              if (props.onActivate) { props.onActivate(); return }
               if (!canUseSelectedCardArea(event.currentTarget, event.detail)) return
               if (contentTruncated && !contentExpanded) {
                 setContentExpanded(true)
@@ -1053,6 +1056,7 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
               if (event.key !== 'Enter' && event.key !== ' ') return
               event.preventDefault()
               event.stopPropagation()
+              if (props.onActivate) { props.onActivate(); return }
               if (!canUseSelectedCardArea(event.currentTarget, 0)) return
               if (contentTruncated && !contentExpanded) {
                 setContentExpanded(true)

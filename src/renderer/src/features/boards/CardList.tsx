@@ -108,6 +108,7 @@ interface CardListProps {
   assignmentBoards?: Board[]
   assignmentMode?: 'project' | 'board'
   supplementaryActions?: (card: BoardCard) => React.ReactNode
+  onActivateCard?: (card: BoardCard) => void
   footer?: React.ReactNode
   hasMoreCards?: boolean
   pageLoadResetKey?: string | number
@@ -652,6 +653,7 @@ export default function CardList(props: CardListProps): React.JSX.Element {
       assignmentProjects={props.assignmentProjects} assignmentBoards={props.assignmentBoards}
       assignmentMode={props.assignmentMode}
       supplementaryActions={props.supplementaryActions?.(card)}
+      onActivate={props.onActivateCard ? () => props.onActivateCard?.(card) : undefined}
       onAssign={props.onAssignCard && !card.repeatInstance ? (targetBoardId) => props.onAssignCard?.(card, targetBoardId) : undefined}
       onStartFocus={() => props.onStartFocus(card.id)} onDragStart={() => props.onDragStart(card.id)} onDragEnd={() => props.onDragStart(null)}
       onDragEnter={() => props.onCardDragEnter(props.virtual ? board.id : card.boardId, card.id)}
