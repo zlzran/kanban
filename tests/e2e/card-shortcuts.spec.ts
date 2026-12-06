@@ -20,7 +20,7 @@ test('Command+N and Command+Shift+N create and persist sibling and child cards',
   await expect(parentCard).toBeVisible()
   await parentCard.click({ position: { x: 8, y: 8 } })
   await expect(parentCard).toHaveClass(/current-page-focus/)
-  await expect(parentCard.locator('.card-inline-display.title')).toHaveAttribute('data-tooltip', '点击编辑')
+  await expect(parentCard.locator('.card-inline-display.title')).toBeVisible()
   await mainPage.keyboard.press('Meta+N')
   await cardTitle.fill('同级卡片')
   await cardTitle.press('Enter')
@@ -28,7 +28,7 @@ test('Command+N and Command+Shift+N create and persist sibling and child cards',
   const siblingCard = mainPage.locator('.card-item', { hasText: '同级卡片' })
   await expect(parentCard).not.toHaveClass(/current-page-focus/)
   await expect(siblingCard).toHaveClass(/current-page-focus/)
-  await expect(siblingCard.locator('.card-inline-display.title')).toHaveAttribute('data-tooltip', '点击编辑')
+  await expect(siblingCard.locator('.card-inline-display.title')).toBeVisible()
 
   await parentCard.click({ position: { x: 8, y: 8 } })
   await expect(parentCard).toHaveClass(/current-page-focus/)

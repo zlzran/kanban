@@ -122,6 +122,17 @@ func (repository *Repository) loadCards(ids []string, query *CardPageQuery) ([]C
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("load cards: %w", err)
 	}
+	// Callers establish the stable cursor order before loading full rows. SQL's
+	// IN query order is not authoritative (and was historically ascending), so
+	// restore the requested order. This also lets parallel recurrence pages use
+	// newest-first ordering without changing ordinary root-card pages.
+	orderByID := make(map[string]int, len(ids))
+	for index, id := range ids {
+		orderByID[id] = index
+	}
+	slices.SortStableFunc(cards, func(left, right Card) int {
+		return orderByID[left.ID] - orderByID[right.ID]
+	})
 
 	tags, err := repository.loadCardTags(ids)
 	if err != nil {

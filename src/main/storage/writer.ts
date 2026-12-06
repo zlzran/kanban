@@ -3,7 +3,7 @@ import { currentDatabase } from './connection'
 import type { CardRow, StoredCard, StoredFocus, StoredState } from './types'
 import { mainLocalize } from '../system/localize'
 import { INBOX_BOARD_ID, INBOX_BOARD_TITLE, PROJECT_INBOX_BOARD_PREFIX, isPersistedAppView, isProjectInboxBoardId } from '../../shared/constants'
-import type { BoardCard, BoardMutationPatch, CardMutationPatch, CardMutationResult, FocusRecord, NoteBlock, NoteBlockDocument, ProjectMutationPatch, SaveNoteBlockDocumentInput, StoredNoteDocument, TagMutationPatch } from '../../shared/types'
+import type { BoardCard, BoardMutationPatch, CardMutationBatch, CardMutationBatchResult, CardMutationPatch, CardMutationResult, FocusRecord, NoteBlock, NoteBlockDocument, ProjectMutationPatch, SaveNoteBlockDocumentInput, StoredNoteDocument, TagMutationPatch, WorkspaceMutationBatch, WorkspaceMutationBatchResult } from '../../shared/types'
 import { flattenNoteBlockDocument, indexNoteBlockDocument, parseNoteBlockDocument, projectNoteBlockDocument } from '../../shared/utils/noteBlocks'
 import { storedCardFromRow } from './reader'
 import { enqueueSyncChange } from './syncOutbox'
@@ -14,6 +14,19 @@ import { ensureNoteVersionSchema } from './schema'
 
 const NOTE_BLOCK_FOLDS_PREFIX = 'note_block_folds:'
 const NOTES_OUTLINE_FOLDS_PREFIX = 'notes_outline_folds:'
+
+function inImmediateTransaction<T>(target: ReturnType<typeof currentDatabase>, operation: () => T): T {
+  if (target.isTransaction) return operation()
+  target.exec('BEGIN IMMEDIATE')
+  try {
+    const result = operation()
+    target.exec('COMMIT')
+    return result
+  } catch (error) {
+    try { target.exec('ROLLBACK') } catch { /* transaction already closed */ }
+    throw error
+  }
+}
 
 export function loadBoundTaskIdsForNote(noteIdValue: unknown): string[] {
   if (typeof noteIdValue !== 'string' || !noteIdValue) return []
@@ -60,19 +73,14 @@ function loadNoteDocumentForVersion(target: ReturnType<typeof currentDatabase>, 
 function saveSyncableAppState(key: string, value: unknown): void {
   const target = currentDatabase()
   const updatedAt = new Date().toISOString()
-  target.exec('BEGIN IMMEDIATE')
-  try {
+  inImmediateTransaction(target, () => {
     target.prepare(`
       INSERT INTO app_state (key, value_json, updated_at) VALUES (?, ?, ?)
       ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at,
         record_version=app_state.record_version + 1
     `).run(key, JSON.stringify(value), updatedAt)
     enqueueSyncChange(target, 'app_state', key, 'upsert', { value, updatedAt })
-    target.exec('COMMIT')
-  } catch (error) {
-    try { target.exec('ROLLBACK') } catch { /* transaction already closed */ }
-    throw error
-  }
+  })
 }
 
 function mergeJsonObjects(current: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
@@ -201,8 +209,7 @@ function patchSyncableAppState(key: string, value: unknown): boolean {
   const patch = value as Record<string, unknown>
   if (!Object.keys(patch).length) return true
   const target = currentDatabase()
-  target.exec('BEGIN IMMEDIATE')
-  try {
+  return inImmediateTransaction(target, () => {
     const row = target.prepare('SELECT value_json FROM app_state WHERE key = ?').get(key) as { value_json: string } | undefined
     let current: Record<string, unknown> = {}
     try {
@@ -210,22 +217,15 @@ function patchSyncableAppState(key: string, value: unknown): boolean {
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) current = parsed as Record<string, unknown>
     } catch { /* Replace malformed settings with the bounded patch. */ }
     const effectivePatch = jsonPatchDifference(current, patch)
-    if (!Object.keys(effectivePatch).length) {
-      target.exec('COMMIT')
-      return true
-    }
+    if (!Object.keys(effectivePatch).length) return true
     const merged = mergeJsonObjects(current, effectivePatch)
     const updatedAt = new Date().toISOString()
     target.prepare(`INSERT INTO app_state (key, value_json, updated_at) VALUES (?, ?, ?)
       ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at,
         record_version=app_state.record_version + 1`).run(key, JSON.stringify(merged), updatedAt)
     enqueueSyncChange(target, 'app_state', key, 'patch', { patch: effectivePatch, updatedAt })
-    target.exec('COMMIT')
     return true
-  } catch (error) {
-    try { target.exec('ROLLBACK') } catch { /* transaction already closed */ }
-    throw error
-  }
+  })
 }
 
 const APP_SETTING_KEYS = new Set([
@@ -280,7 +280,10 @@ export function saveNoteBlockDocument(noteId: unknown, value: unknown): StoredNo
   }
   const input = value as SaveNoteBlockDocumentInput
   if (typeof input.markdownProjection !== 'string' || typeof input.plainTextProjection !== 'string'
-    || input.expectedRevision !== undefined && (!Number.isInteger(input.expectedRevision) || input.expectedRevision < 0)) {
+    || input.expectedRevision !== undefined && (!Number.isInteger(input.expectedRevision) || input.expectedRevision < 0)
+    || input.createdBoundTasks !== undefined && (!Array.isArray(input.createdBoundTasks) || input.createdBoundTasks.length > 100
+      || input.createdBoundTasks.some((card) => !card || card.kind !== 'task' || card.cardType && card.cardType !== 'task'
+        || card.sourceNoteId !== noteId || typeof card.sourceNoteBlockId !== 'string' || !card.sourceNoteBlockId))) {
     throw new TypeError('Invalid note block document projection')
   }
   const document = parseNoteBlockDocument(input.document)
@@ -310,6 +313,10 @@ export function saveNoteBlockDocument(noteId: unknown, value: unknown): StoredNo
     if (input.expectedRevision !== undefined && input.expectedRevision !== currentRevision) {
       throw new Error(mainLocalize('笔记已在其他位置更新，请重新加载后再试', 'This note changed elsewhere. Reload it and try again.'))
     }
+    // The task rows must exist before the document reference index is rebuilt.
+    // createCards participates in this existing immediate transaction, so a
+    // document failure rolls the generated tasks back as well.
+    if (input.createdBoundTasks?.length) createCards(input.createdBoundTasks)
     const nextRevision = currentRevision + 1
     const previousBoundTaskIds = new Set((target.prepare(`SELECT target_id FROM entity_references
       WHERE source_note_id=? AND target_type='card' AND reference_kind='task_binding'`).all(noteId) as Array<{ target_id: string }>)
@@ -510,21 +517,16 @@ export function saveProjectLifecycle(projectId: unknown, archivedAt: unknown, de
     || deletedAt !== null && typeof deletedAt !== 'string') throw new TypeError('Invalid project lifecycle')
   const updatedAt = new Date().toISOString()
   const target = currentDatabase()
-  target.exec('BEGIN IMMEDIATE')
-  try {
-  const result = target.prepare(`
-    UPDATE projects
-    SET archived_at = ?, deleted_at = ?, updated_at = ?, record_version = record_version + 1
-    WHERE id = ?
-  `).run(archivedAt, deletedAt, updatedAt, projectId)
-  if (result.changes !== 1) throw new Error(mainLocalize('找不到需要更新的项目', 'The project to update could not be found'))
-  enqueueSyncChange(target, 'project', projectId, 'patch', { archivedAt, deletedAt, updatedAt })
-  target.exec('COMMIT')
-  } catch (error) {
-    try { target.exec('ROLLBACK') } catch { /* transaction already closed */ }
-    throw error
-  }
-  return true
+  return inImmediateTransaction(target, () => {
+    const result = target.prepare(`
+      UPDATE projects
+      SET archived_at = ?, deleted_at = ?, updated_at = ?, record_version = record_version + 1
+      WHERE id = ?
+    `).run(archivedAt, deletedAt, updatedAt, projectId)
+    if (result.changes !== 1) throw new Error(mainLocalize('找不到需要更新的项目', 'The project to update could not be found'))
+    enqueueSyncChange(target, 'project', projectId, 'patch', { archivedAt, deletedAt, updatedAt })
+    return true
+  })
 }
 
 export function createProject(value: unknown): boolean {
@@ -536,19 +538,14 @@ export function createProject(value: unknown): boolean {
     INSERT INTO projects (id, title, title_auto_generated, color, sort, focus_minutes, pomodoro_count, created_at, updated_at, deleted_at, archived_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
-  target.exec('BEGIN IMMEDIATE')
-  try {
+  return inImmediateTransaction(target, () => {
     const now = new Date().toISOString()
     insert.run(project.id, project.title, Number(Boolean(project.titleAutoGenerated)), project.color || '', project.sort,
       Math.max(0, Number(project.focusMinutes) || 0), Math.max(0, Number(project.pomodoroCount) || 0),
       project.createdAt || now, project.updatedAt || now, project.deletedAt || null, project.archivedAt || null)
     enqueueSyncChange(target, 'project', project.id, 'upsert', { ...project })
-    target.exec('COMMIT')
     return true
-  } catch (error) {
-    target.exec('ROLLBACK')
-    throw error
-  }
+  })
 }
 
 export function patchProject(projectIdValue: unknown, patchValue: unknown): boolean {
@@ -576,18 +573,13 @@ export function patchProject(projectIdValue: unknown, patchValue: unknown): bool
   }
   if (!assignments.length) return true
   const updatedAt = new Date().toISOString()
-  target.exec('BEGIN IMMEDIATE')
-  try {
+  return inImmediateTransaction(target, () => {
     const result = target.prepare(`UPDATE projects SET ${assignments.join(', ')}, updated_at = ?, record_version = record_version + 1 WHERE id = ?`)
       .run(...values, updatedAt, projectId)
     if (result.changes !== 1) throw new Error(mainLocalize('找不到需要更新的项目', 'The project to update could not be found.'))
     enqueueSyncChange(target, 'project', projectId, 'patch', { ...effectivePatch, updatedAt })
-    target.exec('COMMIT')
     return true
-  } catch (error) {
-    try { target.exec('ROLLBACK') } catch { /* transaction already closed */ }
-    throw error
-  }
+  })
 }
 
 export function createTag(value: unknown): boolean {
@@ -600,18 +592,13 @@ export function createTag(value: unknown): boolean {
     INSERT INTO tags (id, title, title_auto_generated, parent_id, sort, created_at, updated_at, deleted_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `)
-  target.exec('BEGIN IMMEDIATE')
-  try {
+  return inImmediateTransaction(target, () => {
     const now = new Date().toISOString()
     insert.run(tag.id, tag.title, Number(Boolean(tag.titleAutoGenerated)), tag.parentId, tag.sort,
       tag.createdAt || now, tag.updatedAt || now, tag.deletedAt || null)
     enqueueSyncChange(target, 'tag', tag.id, 'upsert', { ...tag })
-    target.exec('COMMIT')
     return true
-  } catch (error) {
-    target.exec('ROLLBACK')
-    throw error
-  }
+  })
 }
 
 export function patchTag(tagIdValue: unknown, patchValue: unknown): boolean {
@@ -636,26 +623,20 @@ export function patchTag(tagIdValue: unknown, patchValue: unknown): boolean {
   }
   if (!assignments.length) return true
   const updatedAt = new Date().toISOString()
-  target.exec('BEGIN IMMEDIATE')
-  try {
+  return inImmediateTransaction(target, () => {
     const result = target.prepare(`UPDATE tags SET ${assignments.join(', ')}, updated_at = ?, record_version = record_version + 1 WHERE id = ?`)
       .run(...values, updatedAt, tagId)
     if (result.changes !== 1) throw new Error(mainLocalize('找不到需要更新的标签', 'The tag to update could not be found.'))
     enqueueSyncChange(target, 'tag', tagId, 'patch', { ...effectivePatch, updatedAt })
-    target.exec('COMMIT')
     return true
-  } catch (error) {
-    try { target.exec('ROLLBACK') } catch { /* transaction already closed */ }
-    throw error
-  }
+  })
 }
 
 export function permanentlyDelete(type: unknown, id: unknown): boolean {
   if ((type !== 'project' && type !== 'board' && type !== 'card' && type !== 'habit' && type !== 'tag')
     || typeof id !== 'string' || !id) throw new TypeError('Invalid permanent deletion target')
   const target = currentDatabase()
-  target.exec('BEGIN IMMEDIATE')
-  try {
+  return inImmediateTransaction(target, () => {
     if (type !== 'habit') enqueueSyncChange(target, type, id, 'delete', { permanentlyDeleted: true, deletedAt: new Date().toISOString() })
     if (type === 'project') {
       target.prepare('DELETE FROM cards WHERE board_id IN (SELECT id FROM boards WHERE project_id = ?)').run(id)
@@ -682,12 +663,8 @@ export function permanentlyDelete(type: unknown, id: unknown): boolean {
         DELETE FROM cards WHERE id IN (SELECT id FROM branch)
       `).run(id)
     }
-    target.exec('COMMIT')
     return true
-  } catch (error) {
-    target.exec('ROLLBACK')
-    throw error
-  }
+  })
 }
 
 /** Persist one kanban's shell fields without cloning any of its cards. */
@@ -697,44 +674,32 @@ export function createBoard(value: unknown): boolean {
   if (typeof board.id !== 'string' || !board.id || typeof board.projectId !== 'string'
     || typeof board.title !== 'string' || typeof board.sort !== 'number' || !Number.isFinite(board.sort)
     || !board.filter || typeof board.filter !== 'object') throw new TypeError('Invalid kanban metadata')
+  const boardId = board.id
+  const projectId = board.projectId
+  const title = board.title
+  const sort = board.sort
+  const filter = board.filter
   const updatedAt = new Date().toISOString()
   const target = currentDatabase()
-  target.exec('BEGIN IMMEDIATE')
-  try {
-  target.prepare(`
-    INSERT INTO boards (id, project_id, status, status_changed_at, title, title_auto_generated, color, sort, height,
-      execution_mode, focus_minutes, pomodoro_count, filter_pending, filter_staged, filter_in_progress,
-      filter_done, filter_abandoned, filter_deleted, created_at, updated_at, deleted_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-  `).run(
-    board.id,
-    board.projectId,
-    board.status === 'archived' || board.status === 'deleted' ? board.status : 'active',
-    board.statusChangedAt || null,
-    board.title,
-    Number(Boolean(board.titleAutoGenerated)),
-    typeof board.color === 'string' ? board.color : '',
-    board.sort,
-    typeof board.height === 'number' && Number.isFinite(board.height) ? board.height : null,
-    board.executionMode === 'serial' ? 'serial' : 'parallel',
-    Math.max(0, Number(board.focusMinutes) || 0),
-    Math.max(0, Number(board.pomodoroCount) || 0),
-    Number(board.filter.waiting !== false),
-    Number(board.filter.staged === true),
-    Number(board.filter.in_progress !== false),
-    Number(board.filter.done === true),
-    Number(board.filter.abandoned === true),
-    Number(board.filter.deleted === true),
-    updatedAt,
-    updatedAt
-  )
-  enqueueSyncChange(target, 'board', board.id, 'upsert', { ...board, updatedAt })
-  target.exec('COMMIT')
-  } catch (error) {
-    try { target.exec('ROLLBACK') } catch { /* transaction already closed */ }
-    throw error
-  }
-  return true
+  return inImmediateTransaction(target, () => {
+    target.prepare(`
+      INSERT INTO boards (id, project_id, status, status_changed_at, title, title_auto_generated, color, sort, height,
+        execution_mode, focus_minutes, pomodoro_count, filter_pending, filter_staged, filter_in_progress,
+        filter_done, filter_abandoned, filter_deleted, created_at, updated_at, deleted_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+    `).run(
+      boardId, projectId, board.status === 'archived' || board.status === 'deleted' ? board.status : 'active',
+      board.statusChangedAt || null, title, Number(Boolean(board.titleAutoGenerated)),
+      typeof board.color === 'string' ? board.color : '', sort,
+      typeof board.height === 'number' && Number.isFinite(board.height) ? board.height : null,
+      board.executionMode === 'serial' ? 'serial' : 'parallel', Math.max(0, Number(board.focusMinutes) || 0),
+      Math.max(0, Number(board.pomodoroCount) || 0), Number(filter.waiting !== false),
+      Number(filter.staged === true), Number(filter.in_progress !== false), Number(filter.done === true),
+      Number(filter.abandoned === true), Number(filter.deleted === true), updatedAt, updatedAt
+    )
+    enqueueSyncChange(target, 'board', boardId, 'upsert', { ...board, updatedAt })
+    return true
+  })
 }
 
 /** Update only explicitly changed kanban fields on top of the latest row. */
@@ -780,18 +745,13 @@ export function patchBoard(boardIdValue: unknown, patchValue: unknown): boolean 
   }
   if (!assignments.length) return true
   const updatedAt = new Date().toISOString()
-  target.exec('BEGIN IMMEDIATE')
-  try {
+  return inImmediateTransaction(target, () => {
     const result = target.prepare(`UPDATE boards SET ${assignments.join(', ')}, updated_at = ?, record_version = record_version + 1 WHERE id = ?`)
       .run(...values, updatedAt, boardId)
     if (result.changes !== 1) throw new Error(mainLocalize('找不到需要更新的看板', 'The kanban to update could not be found.'))
     enqueueSyncChange(target, 'board', boardId, 'patch', { ...effectivePatch, updatedAt })
-    target.exec('COMMIT')
     return true
-  } catch (error) {
-    try { target.exec('ROLLBACK') } catch { /* transaction already closed */ }
-    throw error
-  }
+  })
 }
 
 /** Persist metadata-only edits for existing cards without serializing the workspace. */
@@ -831,8 +791,7 @@ export function createCards(value: unknown): boolean {
   const insertNewNoteSyncBlock = target.prepare(`INSERT INTO note_block_sync
     (block_id, note_id, parent_block_id, block_type, sort, block_json, deleted_at, updated_at)
     VALUES (?, ?, NULL, 'paragraph', 0, ?, NULL, ?)`)
-  target.exec('BEGIN IMMEDIATE')
-  try {
+  return inImmediateTransaction(target, () => {
     const now = new Date().toISOString()
     for (const boardId of new Set(cards.map((card) => card.boardId))) {
       if (boardId !== INBOX_BOARD_ID && !isProjectInboxBoardId(boardId)) continue
@@ -897,12 +856,8 @@ export function createCards(value: unknown): boolean {
       if (card.repeatInstance && card.generatedByRuleId) reconcileCardReminders(target, card.id)
       enqueueSyncChange(target, 'card', card.id, 'upsert', { ...card })
     }
-    target.exec('COMMIT')
     return true
-  } catch (error) {
-    target.exec('ROLLBACK')
-    throw error
-  }
+  })
 }
 
 const CARD_PATCH_COLUMNS: Record<Exclude<keyof CardMutationPatch, 'addTagIds' | 'removeTagIds'>, string> = {
@@ -1116,6 +1071,9 @@ export function patchCard(cardIdValue: unknown, patchValue: unknown, expectedVer
   const target = currentDatabase()
   const current = target.prepare('SELECT * FROM cards WHERE id = ?').get(cardId) as Record<string, unknown> | undefined
   if (!current) throw new Error(mainLocalize('找不到需要更新的卡片', 'The card to update could not be found'))
+  if (expectedVersion !== null && Number(current.record_version) !== expectedVersion) {
+    return { status: 'conflict', card: readCardMutationEntity(cardId) }
+  }
   if ('content' in patch && (current.card_type === 'note' || current.kind === 'note')) {
     throw new Error(mainLocalize('笔记内容必须通过块编辑器保存', 'Note content must be saved through the block editor.'))
   }
@@ -1143,20 +1101,17 @@ export function patchCard(cardIdValue: unknown, patchValue: unknown, expectedVer
   let sourceNoteRevision: number | undefined
   let affectedSourceTaskIds: string[] = []
   let affectedRecurrenceTaskIds: string[] = []
-  target.exec('BEGIN IMMEDIATE')
-  try {
+  inImmediateTransaction(target, () => {
     if (assignments.length) {
       const result = target.prepare(`UPDATE cards SET ${assignments.join(', ')}, updated_at = ?, record_version = record_version + 1 WHERE id = ?`)
         .run(...values, updatedAt, cardId)
       if (result.changes !== 1) {
-        target.exec('ROLLBACK')
         throw new Error(mainLocalize('找不到需要更新的卡片', 'The card to update could not be found'))
       }
     } else {
       const result = target.prepare(`UPDATE cards SET updated_at = ?, record_version = record_version + 1 WHERE id = ?`)
         .run(updatedAt, cardId)
       if (result.changes !== 1) {
-        target.exec('ROLLBACK')
         throw new Error(mainLocalize('找不到需要更新的卡片', 'The card to update could not be found'))
       }
     }
@@ -1200,11 +1155,7 @@ export function patchCard(cardIdValue: unknown, patchValue: unknown, expectedVer
       target.prepare(`DELETE FROM entity_references WHERE source_note_id=?
         AND target_type='card' AND reference_kind='task_binding'`).run(cardId)
     }
-    target.exec('COMMIT')
-  } catch (error) {
-    try { target.exec('ROLLBACK') } catch { /* transaction already closed */ }
-    throw error
-  }
+  })
   return {
     status: 'applied', card: readCardMutationEntity(cardId),
     ...(sourceNoteRevision !== undefined ? { sourceNoteRevision } : {}),
@@ -1213,25 +1164,125 @@ export function patchCard(cardIdValue: unknown, patchValue: unknown, expectedVer
   }
 }
 
+/** Apply related card patches and creations as one all-or-nothing SQLite commit. */
+export function applyCardMutationBatch(value: unknown): CardMutationBatchResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid card mutation batch')
+  const batch = value as CardMutationBatch
+  if (!Array.isArray(batch.patches) || !Array.isArray(batch.creates)
+    || batch.patches.length > 500 || batch.creates.length > 500
+    || batch.deletes !== undefined && (!Array.isArray(batch.deletes) || batch.deletes.length > 500
+      || batch.deletes.some((id) => typeof id !== 'string' || !id))
+    || batch.positions !== undefined && (!Array.isArray(batch.positions) || batch.positions.length > 100_000)
+    || batch.patches.some((item) => !item || typeof item.cardId !== 'string' || !item.cardId
+      || !item.patch || typeof item.patch !== 'object' || Array.isArray(item.patch))) {
+    throw new TypeError('Invalid card mutation batch')
+  }
+  const target = currentDatabase()
+  return inImmediateTransaction(target, () => {
+    const results = batch.patches.map((item) => patchCard(item.cardId, item.patch, item.expectedVersion))
+    if (results.some((result) => result.status === 'conflict')) throw new Error('CARD_VERSION_CONFLICT')
+    if (batch.creates.length) createCards(batch.creates)
+    if (batch.positions?.length) saveCardPositions(batch.positions)
+    const deletedIds = [...new Set(batch.deletes || [])].filter((id) => Boolean(target.prepare('SELECT 1 FROM cards WHERE id=?').get(id)))
+    if (deletedIds.length) deleteCards(deletedIds)
+    const resultIds = [...new Set([
+      ...results.map((result) => result.card.id),
+      ...batch.creates.map((card) => card.id),
+      ...(batch.positions || []).map((position) => position.id)
+    ])].filter((id) => !deletedIds.includes(id))
+    return {
+      cards: resultIds.map((id) => readCardMutationEntity(id)),
+      sourceNoteRevisions: results.flatMap((result) => result.sourceNoteRevision !== undefined && result.card.sourceNoteId
+        ? [{ cardId: result.card.id, noteId: result.card.sourceNoteId, revision: result.sourceNoteRevision }]
+        : []),
+      affectedSourceTaskIds: [...new Set(results.flatMap((result) => result.affectedSourceTaskIds || []))],
+      affectedRecurrenceTaskIds: [...new Set(results.flatMap((result) => result.affectedRecurrenceTaskIds || []))],
+      deletedIds
+    }
+  })
+}
+
+/** Commit project/kanban lifecycle changes and their derived card mutations together. */
+export function applyWorkspaceMutationBatch(value: unknown): WorkspaceMutationBatchResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid workspace mutation batch')
+  const batch = value as WorkspaceMutationBatch
+  if (!batch.cards || typeof batch.cards !== 'object' || Array.isArray(batch.cards)
+    || batch.boards !== undefined && (!Array.isArray(batch.boards) || batch.boards.length > 100
+      || batch.boards.some((item) => !item || typeof item.boardId !== 'string' || !item.boardId
+        || !item.patch || typeof item.patch !== 'object' || Array.isArray(item.patch)))
+    || batch.boardCreates !== undefined && (!Array.isArray(batch.boardCreates) || batch.boardCreates.length > 100)
+    || batch.projects !== undefined && (!Array.isArray(batch.projects) || batch.projects.length > 100
+      || batch.projects.some((item) => !item || typeof item.projectId !== 'string' || !item.projectId
+        || !item.patch || typeof item.patch !== 'object' || Array.isArray(item.patch)))
+    || batch.projectCreates !== undefined && (!Array.isArray(batch.projectCreates) || batch.projectCreates.length > 100)
+    || batch.tags !== undefined && (!Array.isArray(batch.tags) || batch.tags.length > 500
+      || batch.tags.some((item) => !item || typeof item.tagId !== 'string' || !item.tagId
+        || !item.patch || typeof item.patch !== 'object' || Array.isArray(item.patch)))
+    || batch.tagCreates !== undefined && (!Array.isArray(batch.tagCreates) || batch.tagCreates.length > 500)
+    || batch.appStates !== undefined && (!Array.isArray(batch.appStates) || batch.appStates.length > 20
+      || batch.appStates.some((item) => !item || !['display_settings', 'inbox_settings', 'important_settings', 'tag_view_settings', 'page_filter_settings', 'theme_settings', 'focus_settings', 'shortcuts', 'navigation'].includes(item.key)
+        || !item.patch || typeof item.patch !== 'object' || Array.isArray(item.patch)))
+    || batch.permanentDeletes !== undefined && (!Array.isArray(batch.permanentDeletes) || batch.permanentDeletes.length > 100
+      || batch.permanentDeletes.some((item) => !item || !['project', 'board', 'card', 'habit', 'tag'].includes(item.type)
+        || typeof item.id !== 'string' || !item.id))
+    || batch.projectLifecycles !== undefined && (!Array.isArray(batch.projectLifecycles) || batch.projectLifecycles.length > 100
+      || batch.projectLifecycles.some((item) => !item || typeof item.projectId !== 'string' || !item.projectId))) {
+    throw new TypeError('Invalid workspace mutation batch')
+  }
+  const target = currentDatabase()
+  return inImmediateTransaction(target, () => {
+    for (const item of batch.projectLifecycles || []) {
+      saveProjectLifecycle(item.projectId, item.archivedAt, item.deletedAt)
+    }
+    for (const project of batch.projectCreates || []) createProject(project)
+    for (const item of batch.projects || []) patchProject(item.projectId, item.patch)
+    for (const board of batch.boardCreates || []) createBoard(board)
+    for (const item of batch.boards || []) patchBoard(item.boardId, item.patch)
+    for (const tag of batch.tagCreates || []) createTag(tag)
+    for (const item of batch.tags || []) patchTag(item.tagId, item.patch)
+    for (const item of batch.appStates || []) {
+      if (item.key === 'navigation') saveNavigationState(item.patch.lastProjectId, item.patch.lastView)
+      else patchSyncableAppState(item.key, item.patch)
+    }
+    const cards = applyCardMutationBatch(batch.cards)
+    for (const item of batch.permanentDeletes || []) permanentlyDelete(item.type, item.id)
+    return {
+      ...cards,
+      boardIds: [...new Set([
+        ...(batch.boardCreates || []).map((board) => board.id),
+        ...(batch.boards || []).map((item) => item.boardId)
+      ])],
+      projectIds: [...new Set([
+        ...(batch.projectCreates || []).map((project) => project.id),
+        ...(batch.projectLifecycles || []).map((item) => item.projectId),
+        ...(batch.projects || []).map((item) => item.projectId)
+      ])],
+      tagIds: [...new Set([...(batch.tagCreates || []).map((tag) => tag.id), ...(batch.tags || []).map((item) => item.tagId)])],
+      appStateKeys: [...new Set((batch.appStates || []).map((item) => item.key))],
+      permanentlyDeleted: [...new Map((batch.permanentDeletes || []).map((item) => [`${item.type}:${item.id}`, item] as const)).values()]
+    }
+  })
+}
+
 /** Delete an exact set of transient cards without walking their descendants. */
 export function deleteCards(value: unknown): boolean {
   if (!Array.isArray(value) || value.length > 500
     || value.some((id) => typeof id !== 'string' || !id)) throw new TypeError('Invalid card deletion batch')
   if (!value.length) return true
   const target = currentDatabase()
+  const read = target.prepare('SELECT id FROM cards WHERE id = ?')
   const remove = target.prepare('DELETE FROM cards WHERE id = ?')
-  target.exec('BEGIN IMMEDIATE')
-  try {
+  return inImmediateTransaction(target, () => {
     for (const id of new Set(value as string[])) {
+      // The requested ids may come from a paged renderer snapshot. Re-read
+      // SQLite inside the transaction so a stale command cannot manufacture
+      // a deletion event for an entity that no longer exists.
+      if (!read.get(id)) continue
       enqueueSyncChange(target, 'card', id, 'delete', { deletedAt: new Date().toISOString() })
       remove.run(id)
     }
-    target.exec('COMMIT')
     return true
-  } catch (error) {
-    target.exec('ROLLBACK')
-    throw error
-  }
+  })
 }
 
 /** Record one manually completed focus session and its aggregate atomically. */
@@ -1356,8 +1407,7 @@ export function saveCardPositions(value: unknown): boolean {
   const readPosition = target.prepare('SELECT board_id, parent_id, sort, card_type, kind, repeat_enabled FROM cards WHERE id = ?')
   const requestedPositions = new Map(normalized.map((position) => [position.id, position] as const))
   const updatedAt = new Date().toISOString()
-  target.exec('BEGIN IMMEDIATE')
-  try {
+  return inImmediateTransaction(target, () => {
     for (const position of normalized) {
       const previous = readPosition.get(position.id) as (StructuralCardRow & { parent_id: string | null; sort: number }) | undefined
       if (!previous) continue
@@ -1409,12 +1459,8 @@ export function saveCardPositions(value: unknown): boolean {
         for (const descendant of descendants) enqueueSyncChange(target, 'card', descendant.id, 'patch', { boardId: position.boardId, updatedAt })
       }
     }
-    target.exec('COMMIT')
     return true
-  } catch (error) {
-    target.exec('ROLLBACK')
-    throw error
-  }
+  })
 }
 
 function mergePageFilterSettings(patch: Record<string, unknown>): boolean {
@@ -1512,7 +1558,7 @@ export function patchPageFilterSettings(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid page filter settings patch')
   const patch = value as Record<string, unknown>
   const allowed = new Set([
-    'collapsedCardIds', 'nowSkippedUntil', 'nowTodayDate', 'nowTodayCardIds', 'nowBoardOrder', 'nowPrimaryCardId', 'nowPrimaryExpiresAt', 'habitView', 'settingsLocation', 'scheduleTab', 'calendarView', 'calendarProjectIds', 'scheduleProjectIds', 'overdueProjectIds', 'statisticsProjectIds',
+    'collapsedCardIds', 'nowSkippedUntil', 'nowTodayDate', 'nowTodayCardIds', 'nowBoardOrder', 'nowBoardHeights', 'nowPrimaryCardId', 'nowPrimaryExpiresAt', 'habitView', 'settingsLocation', 'scheduleTab', 'calendarView', 'calendarProjectIds', 'scheduleProjectIds', 'overdueProjectIds', 'statisticsProjectIds',
     'calendarFilter', 'scheduleFilter', 'overdueFilter', 'calendarFlaggedOnly', 'scheduleFlaggedOnly', 'overdueFlaggedOnly',
     'importantProjectIds', 'tagProjectIds', 'tagFilter', 'childDisplaySettings', 'mergeRepeats', 'search'
   ])
@@ -1536,6 +1582,12 @@ export function patchPageFilterSettings(value: unknown): boolean {
   if (patch.nowBoardOrder !== undefined && (!Array.isArray(patch.nowBoardOrder)
     || patch.nowBoardOrder.length > 20
     || patch.nowBoardOrder.some((id) => typeof id !== 'string' || !id || id.length > 64))) throw new TypeError('Invalid Now kanban order')
+  if (patch.nowBoardHeights !== undefined) {
+    if (!patch.nowBoardHeights || typeof patch.nowBoardHeights !== 'object' || Array.isArray(patch.nowBoardHeights)) throw new TypeError('Invalid Now kanban heights')
+    const entries = Object.entries(patch.nowBoardHeights as Record<string, unknown>)
+    if (entries.length > 20 || entries.some(([boardId, height]) => !boardId || boardId.length > 64
+      || !Number.isFinite(height) || Number(height) < 160 || Number(height) > 10000)) throw new TypeError('Invalid Now kanban heights')
+  }
   if (patch.nowPrimaryCardId !== undefined && patch.nowPrimaryCardId !== null
     && (typeof patch.nowPrimaryCardId !== 'string' || !patch.nowPrimaryCardId || patch.nowPrimaryCardId.length > 128)) throw new TypeError('Invalid Now primary card')
   if (patch.nowPrimaryExpiresAt !== undefined && patch.nowPrimaryExpiresAt !== null

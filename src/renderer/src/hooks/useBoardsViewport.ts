@@ -14,17 +14,18 @@ export interface UseBoardsViewportParams {
   boardColumns: number | 'auto' | undefined
   boardWidth: 'auto' | 'narrow' | 'medium' | 'wide' | 'extra-wide' | undefined
   visibleBoardLayoutKey: string
-  locatedSearchResult: { type: SearchResultType; id: string } | null
-  setLocatedSearchResult: React.Dispatch<React.SetStateAction<{ type: SearchResultType; id: string } | null>>
+  locatedSearchResult: { type: SearchResultType; id: string; returnable?: boolean } | null
+  setLocatedSearchResult: React.Dispatch<React.SetStateAction<{ type: SearchResultType; id: string; returnable?: boolean } | null>>
   setHasMoreBoardsRight: React.Dispatch<React.SetStateAction<boolean>>
   setHasMoreBoardsBelow: React.Dispatch<React.SetStateAction<boolean>>
+  onLocatedCardVisible?: (cardId: string) => void
 }
 
 export function useBoardsViewport(params: UseBoardsViewportParams): void {
   const {
     boardsViewportRef, view, activeProjectId, boardColumns, boardWidth,
     visibleBoardLayoutKey, locatedSearchResult,
-    setLocatedSearchResult, setHasMoreBoardsRight, setHasMoreBoardsBelow
+    setLocatedSearchResult, setHasMoreBoardsRight, setHasMoreBoardsBelow, onLocatedCardVisible
   } = params
 
   // Search result locate: scroll the matching card/board/project into view.
@@ -44,6 +45,7 @@ export function useBoardsViewport(params: UseBoardsViewportParams): void {
       // Location reveal is user-controlled. A query-backed card can take a
       // moment to enter the DOM; timing out must never send the user back.
       if (!element) return
+      if (locatedSearchResult.type === 'card') onLocatedCardVisible?.(locatedSearchResult.id)
       element.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' })
       element.classList.add('search-located-target')
       timer = window.setTimeout(() => {
@@ -52,7 +54,7 @@ export function useBoardsViewport(params: UseBoardsViewportParams): void {
     }
     timer = window.setTimeout(locate, 40)
     return () => window.clearTimeout(timer)
-  }, [activeProjectId, locatedSearchResult, setLocatedSearchResult, view])
+  }, [activeProjectId, locatedSearchResult, onLocatedCardVisible, setLocatedSearchResult, view])
 
   // Reset only for navigation/layout preferences, not mutations that hide a
   // now-empty kanban. Overflow observation must never move the viewport.

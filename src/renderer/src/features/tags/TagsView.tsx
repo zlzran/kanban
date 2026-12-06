@@ -8,6 +8,7 @@ import { OverflowIcon } from '../../components/icons/AppIcons'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
 import { dateTimeInputValue } from '../../../../shared/utils'
 import { usePagedCardExecutionFacts } from '../../hooks/usePagedCardExecutionFacts'
+import { useCommittedCardOverlay } from '../../hooks/useCommittedCardOverlay'
 
 export interface TagsViewProps {
   activeTags: Tag[]
@@ -67,12 +68,12 @@ export function TagsView(props: TagsViewProps): React.JSX.Element {
     onSetChildDisplay, onUpdateCard, onCycleStatus, onToggleCollapse, onStartFocus
   } = props
   const [queryCards, setQueryCards] = useState<BoardCard[]>([])
+  useCommittedCardOverlay(setQueryCards)
   const [queryBoards, setQueryBoards] = useState<BoardShell[]>([])
   const [totalCount, setTotalCount] = useState<number | null>(0)
   const [cursor, setCursor] = useState<GlobalCardPageCursor | null>(null)
   const [loading, setLoading] = useState(false)
   const [queryVersion, setQueryVersion] = useState(0)
-  const [entityVersion, setEntityVersion] = useState(0)
   const selectedTagIds = useMemo(() => {
     const ids = new Set<string>()
     if (!selectedTagId) return ids
@@ -136,10 +137,6 @@ export function TagsView(props: TagsViewProps): React.JSX.Element {
   }, [])
   useEffect(() => {
     const refresh = (event: Event): void => {
-      if (event.type === 'yishankanban:card-tags-changed') {
-        setQueryVersion((version) => version + 1)
-        return
-      }
       const changes = (event as CustomEvent<import('../../../../shared/types').RemoteEntityChange[]>).detail || []
       const queryFields = new Set(['*', 'tagIds', 'status', 'executionStatus', 'lifecycleStatus', 'boardId', 'parentId'])
       if (changes.some((change) => change.entityType === 'tag' || change.entityType === 'board' || change.entityType === 'project'
@@ -148,38 +145,11 @@ export function TagsView(props: TagsViewProps): React.JSX.Element {
         setQueryVersion((version) => version + 1)
       }
     }
-    window.addEventListener('yishankanban:card-tags-changed', refresh)
     window.addEventListener('yishankanban:entities-changed', refresh)
     return () => {
-      window.removeEventListener('yishankanban:card-tags-changed', refresh)
       window.removeEventListener('yishankanban:entities-changed', refresh)
     }
   }, [])
-  useEffect(() => {
-    const applyMutation = (event: Event): void => {
-      const card = (event as CustomEvent<BoardCard>).detail
-      if (!card?.id) return
-      setQueryCards((current) => {
-        const index = current.findIndex((candidate) => candidate.id === card.id)
-        if (index < 0 || (current[index].recordVersion || 0) > (card.recordVersion || 0)) return current
-        const next = [...current]
-        next[index] = card
-        return next
-      })
-      setEntityVersion((version) => version + 1)
-      // Status, hierarchy, lifecycle and tags can all change membership and
-      // the authoritative count. The mutation event is published only after
-      // the narrow write commits, so replacing page 1 is safe and bounded.
-      loadPage(null, true)
-    }
-    const refreshEntity = (): void => setEntityVersion((version) => version + 1)
-    window.addEventListener('yishankanban:card-mutated', applyMutation)
-    window.addEventListener('yishankanban:entities-changed', refreshEntity)
-    return () => {
-      window.removeEventListener('yishankanban:card-mutated', applyMutation)
-      window.removeEventListener('yishankanban:entities-changed', refreshEntity)
-    }
-  }, [loadPage])
   useEffect(() => {
     if (!query.tagIds.length) {
       generationRef.current += 1
@@ -194,7 +164,7 @@ export function TagsView(props: TagsViewProps): React.JSX.Element {
     // write commits, the mutation/tag events above refresh this exact query.
     loadPage(null, true)
   }, [loadPage, query, queryVersion])
-  const taggedCards = useMemo(() => queryCards, [entityVersion, queryCards])
+  const taggedCards = useMemo(() => queryCards, [queryCards])
   const { blockers: pageExecutionFacts, checks: executionChecks } = usePagedCardExecutionFacts(taggedCards, state, now)
   const queryContextBoards = useMemo<Board[]>(() => queryBoards.map((board) => ({
     ...board,

@@ -18,6 +18,8 @@ export interface AppDialogChoiceOptions {
   title: string
   message?: string
   choices: Array<{ label: string; value: string; primary?: boolean }>
+  /** Keep the dialog modal until one of the declared choices is selected. */
+  mustChoose?: boolean
 }
 
 export interface FocusEndDialogOptions extends AppDialogOptions {
@@ -32,6 +34,7 @@ interface AppDialogRequest extends AppDialogOptions {
   id: number
   kind: 'alert' | 'confirm' | 'choice' | 'focus-end'
   choices?: AppDialogChoiceOptions['choices']
+  mustChoose?: boolean
   anchor: { left: number; right: number; top: number; bottom: number } | null
   projects?: FocusEndDialogOptions['projects']
   initialTarget?: FocusEndDialogOptions['initialTarget']
@@ -49,7 +52,7 @@ function currentAnchor(): AppDialogRequest['anchor'] {
   return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }
 }
 
-function enqueue(kind: AppDialogRequest['kind'], options: AppDialogOptions & { choices?: AppDialogChoiceOptions['choices']; projects?: FocusEndDialogOptions['projects'] }): Promise<AppDialogResult> {
+function enqueue(kind: AppDialogRequest['kind'], options: AppDialogOptions & { choices?: AppDialogChoiceOptions['choices']; mustChoose?: boolean; projects?: FocusEndDialogOptions['projects'] }): Promise<AppDialogResult> {
   return new Promise((resolve) => {
     requestQueue.push({ ...options, id: nextRequestId++, kind, anchor: currentAnchor(), resolve })
     if (requestQueue.length === 1) requestListener?.(requestQueue[0])
@@ -93,7 +96,7 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
   const [cardLoading, setCardLoading] = useState(false)
   const [loadedCardBoardId, setLoadedCardBoardId] = useState('')
   const [taskSelectOpen, setTaskSelectOpen] = useState(false)
-  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const popoverRef = useRef<HTMLDivElement | HTMLDialogElement | null>(null)
   const selectedBoardRef = useRef('')
   selectedBoardRef.current = selectedBoardId
 
@@ -193,6 +196,17 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
     if (!request) return
     const popover = popoverRef.current
     if (!popover) return
+    const requiredChoice = request.kind === 'choice' && request.mustChoose
+    if (requiredChoice && popover instanceof HTMLDialogElement) {
+      popover.showModal()
+      return () => {
+        if (popover.open) popover.close()
+        if (request.returnFocus) {
+          window.setTimeout(() => request.returnFocus?.()?.focus({ preventScroll: true }), 0)
+        }
+      }
+    }
+    if (!(popover instanceof HTMLDivElement)) return
     popover.showPopover()
     const updatePosition = (): void => {
       const rect = popover.getBoundingClientRect()
@@ -226,11 +240,24 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
 
   useEffect(() => {
     if (!request) return
+    const requiredChoice = request.kind === 'choice' && request.mustChoose
     const closeOnOutsideClick = (event: PointerEvent): void => {
-      if (!popoverRef.current?.contains(event.target as Node)) settleCurrent(request.kind === 'confirm' || request.kind === 'focus-end' ? false : null)
+      if (popoverRef.current?.contains(event.target as Node)) return
+      if (requiredChoice) {
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
+      settleCurrent(request.kind === 'confirm' || request.kind === 'focus-end' ? false : null)
     }
     const closeOnEscape = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') settleCurrent(request.kind === 'confirm' || request.kind === 'focus-end' ? false : null)
+      if (event.key !== 'Escape') return
+      if (requiredChoice) {
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
+      settleCurrent(request.kind === 'confirm' || request.kind === 'focus-end' ? false : null)
     }
     document.addEventListener('pointerdown', closeOnOutsideClick, true)
     document.addEventListener('keydown', closeOnEscape, true)
@@ -244,9 +271,7 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
   const taskTargets = [...new Map(assignmentTargets
     .filter((target) => target.type === 'card' && target.boardId === selectedBoardId)
     .map((target) => [target.id, target])).values()]
-  return <div ref={popoverRef} popover="manual" className={`app-dialog-popover${request.danger ? ' danger' : ''}`}
-    style={position} role={request.kind === 'alert' ? 'alertdialog' : 'dialog'} aria-modal="false" aria-label={request.title}
-    onPointerDown={(event) => event.stopPropagation()}>
+  const dialogContent = <>
     <strong>{request.title}</strong>
     {request.message && <p>{request.message}</p>}
     {request.kind === 'confirm' && request.verificationText && <label className="app-dialog-verification">
@@ -321,5 +346,14 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
         {request.confirmLabel || (request.kind === 'alert' ? localize('知道了', 'OK') : localize('确认', 'Confirm'))}
       </button>}
     </div>
-  </div>
+  </>
+  if (request.kind === 'choice' && request.mustChoose) {
+    return <dialog ref={(element) => { popoverRef.current = element }} className="app-dialog-popover required-choice"
+      role="dialog" aria-modal="true" aria-label={request.title}
+      onCancel={(event) => event.preventDefault()}
+      onPointerDown={(event) => event.stopPropagation()}>{dialogContent}</dialog>
+  }
+  return <div ref={(element) => { popoverRef.current = element }} popover="manual" className={`app-dialog-popover${request.danger ? ' danger' : ''}`}
+    style={position} role={request.kind === 'alert' ? 'alertdialog' : 'dialog'} aria-modal="false" aria-label={request.title}
+    onPointerDown={(event) => event.stopPropagation()}>{dialogContent}</div>
 }

@@ -4,7 +4,7 @@
 // the original `historyModeRef.current = 'ignore'` pattern). After an undo or
 // redo, the hook also mutates the board-display-selections companion state
 // via the `setBoardDisplaySelections` callback so the UI matches the snapshot.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { formatLocalized, localize } from '../contexts/LanguageContext'
 import type { BoardState } from '../../../shared/types'
 import type { BoardParentDisplay } from '../features/boards/BoardComponents'
@@ -18,6 +18,12 @@ import {
   takeUndoSnapshot
 } from '../domain/history'
 import { classifyCardArrayChange } from '../domain/cardArrayChange'
+import { workspaceRepository } from '../platform/electronWorkspaceRepository'
+import {
+  applyHistoryMutationResult,
+  buildHistoryMutationBatch,
+  historyMutationBatchHasChanges
+} from '../domain/historyPersistence'
 
 export interface UseUndoRedoParams {
   state: BoardState | null
@@ -52,6 +58,9 @@ export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
   const undoStackRef = useRef<ReversibleOperation[]>([])
   const redoStackRef = useRef<ReversibleOperation[]>([])
   const previousHistoryStateRef = useRef<BoardState | null>(null)
+  const currentStateRef = useRef<BoardState | null>(state)
+  currentStateRef.current = state
+  const historyPersistencePendingRef = useRef(false)
   // 'undo' → undo applied, skip snapshot; 'redo' → redo applied, skip snapshot;
   // 'ignore' → caller-initiated "don't auto-push this change"; null → default.
   const historyModeRef = useRef<'undo' | 'redo' | 'ignore' | null>(null)
@@ -101,29 +110,70 @@ export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
   }, [])
 
   const undo = useCallback((): void => {
-    const operation = undoStackRef.current.pop()
+    if (historyPersistencePendingRef.current) return
+    const operation = undoStackRef.current.at(-1)
     if (!operation) {
       showImportantNotice(localize('没有可撤回的操作', 'Nothing to undo'))
       return
     }
-    redoStackRef.current.push(operation)
-    historyModeRef.current = 'undo'
-    setState((current) => (current ? applyUndoSnapshot(current, operation.inverse) : current))
-    setBoardDisplaySelections(operation.inverse.boardDisplaySettings)
-    showHistoryNotice(formatLocalized('已撤销：{operation}', 'Undid: {operation}', { operation: operation.description }))
+    historyPersistencePendingRef.current = true
+    const current = currentStateRef.current
+    if (!current) {
+      historyPersistencePendingRef.current = false
+      return
+    }
+    const target = applyUndoSnapshot(current, operation.inverse)
+    const batch = buildHistoryMutationBatch(takeUndoSnapshot(current), takeUndoSnapshot(target))
+    void workspaceRepository.applyWorkspaceMutationBatch(batch).then((result) => {
+      // The durable commit is complete. Release the guard before publishing the
+      // new UI so an immediate redo cannot be dropped after the undone value is
+      // already visible.
+      historyPersistencePendingRef.current = false
+      if (undoStackRef.current.at(-1) !== operation) return
+      undoStackRef.current.pop()
+      redoStackRef.current.push(operation)
+      historyModeRef.current = 'undo'
+      setState(applyHistoryMutationResult(target, result))
+      setBoardDisplaySelections(operation.inverse.boardDisplaySettings)
+      showHistoryNotice(formatLocalized('已撤销：{operation}', 'Undid: {operation}', { operation: operation.description }))
+    }).catch((error) => {
+      console.error('撤回操作保存失败', error)
+      showImportantNotice(localize('撤回未能保存，请刷新后重试。', 'The undo could not be saved. Refresh and try again.'))
+    }).finally(() => {
+      historyPersistencePendingRef.current = false
+    })
   }, [setBoardDisplaySelections, setState, showHistoryNotice, showImportantNotice])
 
   const redo = useCallback((): void => {
-    const operation = redoStackRef.current.pop()
+    if (historyPersistencePendingRef.current) return
+    const operation = redoStackRef.current.at(-1)
     if (!operation) {
       showImportantNotice(localize('没有可取消撤销的操作', 'Nothing to redo'))
       return
     }
-    undoStackRef.current.push(operation)
-    historyModeRef.current = 'redo'
-    setState((current) => (current ? applyUndoSnapshot(current, operation.forward) : current))
-    setBoardDisplaySelections(operation.forward.boardDisplaySettings)
-    showHistoryNotice(formatLocalized('已取消撤销：{operation}', 'Redid: {operation}', { operation: operation.description }))
+    historyPersistencePendingRef.current = true
+    const current = currentStateRef.current
+    if (!current) {
+      historyPersistencePendingRef.current = false
+      return
+    }
+    const target = applyUndoSnapshot(current, operation.forward)
+    const batch = buildHistoryMutationBatch(takeUndoSnapshot(current), takeUndoSnapshot(target))
+    void workspaceRepository.applyWorkspaceMutationBatch(batch).then((result) => {
+      historyPersistencePendingRef.current = false
+      if (redoStackRef.current.at(-1) !== operation) return
+      redoStackRef.current.pop()
+      undoStackRef.current.push(operation)
+      historyModeRef.current = 'redo'
+      setState(applyHistoryMutationResult(target, result))
+      setBoardDisplaySelections(operation.forward.boardDisplaySettings)
+      showHistoryNotice(formatLocalized('已取消撤销：{operation}', 'Redid: {operation}', { operation: operation.description }))
+    }).catch((error) => {
+      console.error('重做操作保存失败', error)
+      showImportantNotice(localize('重做未能保存，请刷新后重试。', 'The redo could not be saved. Refresh and try again.'))
+    }).finally(() => {
+      historyPersistencePendingRef.current = false
+    })
   }, [setBoardDisplaySelections, setState, showHistoryNotice, showImportantNotice])
 
   // Notice-timer cleanup on unmount.
@@ -134,7 +184,10 @@ export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
 
   // Core: compare BoardState snapshots whenever `state` changes and either skip
   // (undo/redo/ignore-flagged) or push a new ReversibleOperation onto the stack.
-  useEffect(() => {
+  // Register the transition before the committed UI can accept another
+  // keyboard event. A passive effect leaves a small window where the new value
+  // is visible but Command+Z still targets the preceding operation.
+  useLayoutEffect(() => {
     const previous = previousHistoryStateRef.current
     previousHistoryStateRef.current = state
     if (!previous || !state) return
@@ -148,6 +201,10 @@ export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
     const inverse = takeUndoSnapshot(previous)
     const forward = takeUndoSnapshot(state)
     if (sameUndoSnapshot(inverse, forward)) return
+    // Ignore renderer-only changes (for example note Markdown projections and
+    // authoritative record-version refreshes) that produce no reversible
+    // SQLite mutation. This also keeps navigation out of operation history.
+    if (!historyMutationBatchHasChanges(buildHistoryMutationBatch(inverse, forward))) return
     // Completed-operation banners are disabled, so eagerly deriving a
     // human-readable description would only rescan the whole workspace.
     // Keep it lazy until those banners are enabled again.

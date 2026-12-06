@@ -553,6 +553,11 @@ function loadWorkspaceShellState(): StoredState {
         ? stored.nowTodayDate : null,
       nowTodayCardIds: normalizeIds(stored?.nowTodayCardIds).slice(0, 100),
       nowBoardOrder: normalizeIds(stored?.nowBoardOrder).slice(0, 20),
+      nowBoardHeights: stored?.nowBoardHeights && typeof stored.nowBoardHeights === 'object' && !Array.isArray(stored.nowBoardHeights)
+        ? Object.fromEntries(Object.entries(stored.nowBoardHeights).flatMap(([boardId, height]) =>
+          boardId && boardId.length <= 64 && Number.isFinite(height) && Number(height) >= 160 && Number(height) <= 10000
+            ? [[boardId, Math.round(Number(height))]] : []).slice(0, 20))
+        : {},
       nowPrimaryCardId: typeof stored?.nowPrimaryCardId === 'string' && stored.nowPrimaryCardId ? stored.nowPrimaryCardId : null,
       nowPrimaryExpiresAt: typeof stored?.nowPrimaryExpiresAt === 'string' && Number.isFinite(new Date(stored.nowPrimaryExpiresAt).getTime())
         ? stored.nowPrimaryExpiresAt
@@ -2374,7 +2379,7 @@ export function loadNowCards(queryValue: unknown, limitValue: unknown): NowCardP
   // executability checks only for that pool. This keeps the first Now paint
   // proportional to the amount displayed rather than workspace size.
   const candidatePoolLimit = 24
-  const rows = target.prepare(`
+  const candidateRows = target.prepare(`
     WITH candidate_base AS MATERIALIZED (
       SELECT c.id, c.due_at, c.flagged, c.status, c.updated_at, recent_focus.recently_focused_at,
         CASE WHEN c.id = ? THEN 1 ELSE 0 END AS current_focus,
@@ -2409,43 +2414,47 @@ export function loadNowCards(queryValue: unknown, limitValue: unknown): NowCardP
           CASE WHEN queue = 'backlog' THEN updated_at END,
           updated_at DESC, id) AS queue_rank
       FROM categorized WHERE queue IS NOT NULL
-    ), candidate_pool AS MATERIALIZED (
-      SELECT * FROM ranked_candidates WHERE queue_rank <= ?
-    ), eligible AS MATERIALIZED (
-      SELECT pool.*
-      FROM candidate_pool pool
-      JOIN cards c ON c.id = pool.id
-      JOIN boards b ON b.id = c.board_id
-      LEFT JOIN projects p ON p.id = b.project_id
-      WHERE 1 = 1 ${visibleCardAncestryPredicate}
-        AND NOT ${globalTaskWaitingExpression}
-    ), ranked AS (
-      SELECT *, ROW_NUMBER() OVER (PARTITION BY queue, CASE
-        WHEN queue = 'quadrant_1' AND julianday(due_at) < julianday(?) THEN 'long_overdue'
-        WHEN queue = 'quadrant_1' THEN 'due_soon'
-        ELSE queue END ORDER BY
-        CASE WHEN queue = 'focused_unfinished' THEN recently_focused_at END DESC,
-        CASE WHEN queue IN ('quadrant_1', 'quadrant_3') THEN due_at END,
-        CASE WHEN queue = 'backlog' THEN updated_at END,
-        updated_at DESC, id) AS final_rank
-      FROM eligible
     )
-    SELECT id, queue, recently_focused_at FROM ranked
-    WHERE final_rank <= CASE WHEN queue = 'quadrant_1' THEN ? ELSE ? END
+    SELECT id, queue, due_at, recently_focused_at, queue_rank FROM ranked_candidates
+    WHERE queue_rank <= ?
     ORDER BY CASE queue
       WHEN 'focused_unfinished' THEN 1 WHEN 'quadrant_1' THEN 2 WHEN 'quadrant_2' THEN 3
-      WHEN 'quadrant_3' THEN 4 WHEN 'backlog' THEN 5 ELSE 6 END, final_rank
-    LIMIT ?
+      WHEN 'quadrant_3' THEN 4 WHEN 'backlog' THEN 5 ELSE 6 END, queue_rank
   `).all(
     focusCardId, candidate.now, candidate.now, ...projectIds, ...skippedCardIds,
-    candidate.now, candidatePoolLimit,
-    candidate.now, candidate.now,
-    candidate.now, Math.max(1, Math.floor(perQueueLimit / 2)), perQueueLimit, limit
+    candidate.now, candidatePoolLimit
   ) as Array<{
     id: string
     queue: NowCandidate['queue']
+    due_at: string | null
     recently_focused_at: string | null
+    queue_rank: number
   }>
+  // Keep recursive hierarchy/dependency checks out of the window-ranking
+  // statement. SQLite may otherwise flatten the correlated CTE and evaluate
+  // it while ranking the whole active-card set, occasionally blocking the
+  // Electron main thread for seconds. This second phase is strictly bounded
+  // by the small candidate pool above.
+  const eligibleCandidate = target.prepare(`
+    SELECT 1 FROM cards c JOIN boards b ON b.id = c.board_id LEFT JOIN projects p ON p.id = b.project_id
+    WHERE c.id = ? ${visibleCardAncestryPredicate}
+      AND NOT ${globalTaskWaitingExpression}
+      AND (b.project_id = '' OR (p.archived_at IS NULL AND p.deleted_at IS NULL)) ${projectPredicate}
+  `)
+  const queueCounts = new Map<string, number>()
+  const rows: typeof candidateRows = []
+  for (const row of candidateRows) {
+    if (!eligibleCandidate.get(row.id, candidate.now, candidate.now, ...projectIds)) continue
+    const partition = row.queue === 'quadrant_1'
+      ? `${row.queue}:${row.due_at && new Date(row.due_at).getTime() < new Date(candidate.now).getTime() ? 'long_overdue' : 'due_soon'}`
+      : row.queue
+    const partitionLimit = row.queue === 'quadrant_1' ? Math.max(1, Math.floor(perQueueLimit / 2)) : perQueueLimit
+    const count = queueCounts.get(partition) || 0
+    if (count >= partitionLimit) continue
+    queueCounts.set(partition, count + 1)
+    rows.push(row)
+    if (rows.length >= limit) break
+  }
   const total = rows.length
 
   const recentNoteRows = target.prepare(`
@@ -2633,7 +2642,7 @@ export function loadWorkspaceSummary(): ActiveWorkspaceCounts {
       (SELECT COUNT(*) FROM cards c JOIN boards b ON b.id = c.board_id LEFT JOIN projects p ON p.id = b.project_id
         WHERE c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL AND c.status <> 'deleted'
           AND b.status = 'active' AND (b.project_id = '' OR (p.archived_at IS NULL AND p.deleted_at IS NULL))) AS card_count
-  `).get(INBOX_BOARD_ID, `${PROJECT_INBOX_BOARD_PREFIX}%`) as {
+  `).get(INBOX_BOARD_ID, `${PROJECT_INBOX_BOARD_PREFIX}*`) as {
     project_count?: number
     board_count?: number
     card_count?: number

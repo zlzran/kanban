@@ -12,6 +12,7 @@ export const DEFAULT_PAGE_FILTER_SETTINGS: PageFilterSettings = {
   nowTodayDate: null,
   nowTodayCardIds: [],
   nowBoardOrder: [],
+  nowBoardHeights: {},
   nowPrimaryCardId: null,
   nowPrimaryExpiresAt: null,
   habitView: 'week',
@@ -77,16 +78,6 @@ export const DEFAULT_THEME_PALETTE: ThemePalette = {
   boardBrightness: 79,
   cardBrightness: 94,
   cornerRadius: 0
-}
-
-export const APPLE_GLASS_THEME_ID = 'apple-glass'
-
-export const APPLE_GLASS_THEME_PALETTE: ThemePalette = {
-  color: '#5b8f88',
-  projectBrightness: 96,
-  boardBrightness: 91,
-  cardBrightness: 97,
-  cornerRadius: 14
 }
 
 export const DEFAULT_SHORTCUTS: ShortcutSettings = {

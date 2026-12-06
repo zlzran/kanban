@@ -369,7 +369,7 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
                 <button className="tag-view-menu-icon" onClick={() => { setOpen(false); setTagViewMenuOpen(false); setTagViewEditor(config) }} title={localize("编辑标签视图", "Edit tag view")} aria-label={localize("编辑标签视图", "Edit tag view")}>
                   <FormOutlined />
                 </button>
-                <button className="tag-view-menu-icon" onClick={() => deleteTagView(config.id)} title={localize("取消标签视图", "Cancel tag view")} aria-label={localize("取消标签视图", "Cancel tag view")}>
+                <button className="tag-view-menu-icon" onClick={() => deleteTagView(config.id)} title={localize("删除标签视图", "Delete tag view")} aria-label={localize("删除标签视图", "Delete tag view")}>
                   <CardActionIcon name="cancel" />
                 </button>
               </div>)}
@@ -393,7 +393,7 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
               <button className="board-menu-action danger" onClick={() => {
                 setOpen(false)
                 onDelete(project.id)
-              }}>{localize("取消项目", "Cancel project")}</button>
+              }}>{localize("删除项目", "Delete project")}</button>
             </>}
         </div>, document.body)}
       </div>

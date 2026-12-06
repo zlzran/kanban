@@ -63,6 +63,11 @@ interface BoardColumnProps {
   assignmentBoards?: Board[]
   assignmentMode?: 'project' | 'board'
   onAssignCard?: (card: BoardCard, targetBoardId: string) => void
+  className?: string
+  boardDraggable?: boolean
+  showBoardDragTooltip?: boolean
+  titleHoverDescription?: string
+  supplementaryActions?: (card: BoardCard) => React.ReactNode
 }
 
 export default function BoardColumn(props: BoardColumnProps): React.JSX.Element {
@@ -258,13 +263,16 @@ export default function BoardColumn(props: BoardColumnProps): React.JSX.Element 
     for (const [parentId, children] of result) {
       const parent = cardsById.get(parentId)
       const orderByOccurrence = Boolean(parent?.repeatEnabled || children.some((card) => card.repeatInstance))
+      const newestRepeatFirst = Boolean(parent?.repeatEnabled && parent.childMode !== 'serial')
       children.sort((left, right) => {
         if (orderByOccurrence) {
           const leftDue = left.dueAt ? new Date(left.dueAt).getTime() : Number.POSITIVE_INFINITY
           const rightDue = right.dueAt ? new Date(right.dueAt).getTime() : Number.POSITIVE_INFINITY
-          if (leftDue !== rightDue) return leftDue - rightDue
+          if (leftDue !== rightDue) return newestRepeatFirst ? rightDue - leftDue : leftDue - rightDue
         }
-        return left.sort - right.sort || left.createdAt.localeCompare(right.createdAt)
+        return newestRepeatFirst
+          ? right.sort - left.sort || right.createdAt.localeCompare(left.createdAt)
+          : left.sort - right.sort || left.createdAt.localeCompare(right.createdAt)
       })
     }
     return result
@@ -305,7 +313,8 @@ export default function BoardColumn(props: BoardColumnProps): React.JSX.Element 
     : localize('开始看板推进', 'Start kanban focus')
   const boardFocusActive = props.focus?.targetType === 'board' && props.focus.cardId === board.id
   const isDragCollapsed = Boolean(props.dragBoardId) && props.dragBoardId !== board.id
-  return <article ref={articleRef} data-search-key={`board:${board.id}`} data-page-focus-type="board" data-page-focus-id={board.id} className={`board-column themed-board-surface height-limited${props.virtual ? ' virtual-board' : ''}${contentExceedsMaximum ? ' content-overflowing' : ''}${props.dragBoardId === board.id ? ' dragging' : ''}${props.dragBoardTargetId === board.id ? ' drag-target' : ''}${props.dragCardId && props.dragCardTargetBoardId === board.id && props.dragCardTargetId === null ? ' card-drop-target' : ''}${isDragCollapsed ? ' drag-collapsed' : ''}`}
+  const boardDraggable = props.boardDraggable !== false && !isProjectInbox
+  return <article ref={articleRef} data-search-key={`board:${board.id}`} data-page-focus-type="board" data-page-focus-id={board.id} className={`board-column themed-board-surface height-limited${props.virtual ? ' virtual-board' : ''}${contentExceedsMaximum ? ' content-overflowing' : ''}${props.dragBoardId === board.id ? ' dragging' : ''}${props.dragBoardTargetId === board.id ? ' drag-target' : ''}${props.dragCardId && props.dragCardTargetBoardId === board.id && props.dragCardTargetId === null ? ' card-drop-target' : ''}${isDragCollapsed ? ' drag-collapsed' : ''}${props.className ? ` ${props.className}` : ''}`}
     style={isDragCollapsed ? undefined : { height: fittedHeight === null ? 'auto' : `${fittedHeight}px`, maxHeight: previewHeight === null ? 'none' : `${previewHeight}px` }}
     onDragEnter={(event) => {
       if (props.dragBoardId) {
@@ -341,10 +350,11 @@ export default function BoardColumn(props: BoardColumnProps): React.JSX.Element 
       if (props.dragCardId) props.onDragStart(null)
       if (!draggedBoardId) props.onBoardDragEnd()
     }}>
-    <header className="board-header" draggable={!renaming && !isProjectInbox} aria-grabbed={props.dragBoardId === board.id}
-      data-drag-tooltip={renaming || isProjectInbox ? undefined : localize('按住并拖拽调整看板位置', 'Hold and drag to reorder boards')}
+    <header className="board-header" draggable={!renaming && boardDraggable} aria-grabbed={props.dragBoardId === board.id}
+      data-drag-tooltip={renaming || !boardDraggable || props.showBoardDragTooltip === false ? undefined : localize('按住并拖拽调整看板位置', 'Hold and drag to reorder boards')}
+      data-selection-tooltip={props.titleHoverDescription || undefined}
       onDragStart={(event) => {
-        if (isProjectInbox) { event.preventDefault(); return }
+        if (!boardDraggable) { event.preventDefault(); return }
         const article = articleRef.current
         if (!article) return
         event.dataTransfer.effectAllowed = 'move'
@@ -366,7 +376,7 @@ export default function BoardColumn(props: BoardColumnProps): React.JSX.Element 
             if (event.key === 'Enter') event.currentTarget.blur()
             if (event.key === 'Escape') { cancelRenameRef.current = true; event.currentTarget.blur() }
           }} />
-        : <button className="board-title" draggable={!isProjectInbox} onClick={() => { if (!props.virtual && !isProjectInbox && !suppressRenameRef.current) startRename() }}>{localizeGeneratedName(board.title, board.titleAutoGenerated)}</button>}
+        : <button className="board-title" draggable={boardDraggable} onClick={() => { if (!props.virtual && !isProjectInbox && !suppressRenameRef.current) startRename() }}>{localizeGeneratedName(board.title, board.titleAutoGenerated)}</button>}
       <span className="board-count">{props.statistics?.cardCount ?? props.totalCardCount ?? visibleCount}</span>
       {!props.virtual && (isProjectInbox
         ? <span className={`board-mode-indicator ${board.executionMode}`}

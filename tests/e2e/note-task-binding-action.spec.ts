@@ -67,12 +67,12 @@ test('note task actions stay available without card-note conversion entries', as
 
   await mainPage.reload()
   await mainPage.getByRole('button', { name: '笔记视图' }).click()
-  await mainPage.getByRole('button', { name: '待办按钮笔记', exact: true }).click()
+  await mainPage.locator(`[data-notes-note-id="${noteId}"]`).click()
 
   const action = mainPage.locator('.note-task-binding-action')
   const editor = mainPage.locator('.note-block-prosemirror')
   await expect(action).toBeVisible()
-  await expect(action).toHaveAccessibleName('在任务视图中查看')
+  await expect(action).toHaveAccessibleName('待办菜单')
   await expect(action.locator('svg')).toBeVisible()
   await expect(action).toHaveText('')
   const [actionBox, editorBox] = await Promise.all([action.boundingBox(), editor.boundingBox()])
@@ -87,7 +87,9 @@ test('note task actions stay available without card-note conversion entries', as
   await expect(taskMenu.getByText('已绑定测试任务')).toHaveCount(0)
   await expect(taskMenu.getByRole('button', { name: '打开任务' })).toBeVisible()
   await taskMenu.getByRole('button', { name: '打开任务' }).click()
-  await expect(mainPage.locator(`[data-page-focus-id="${taskId}"]`)).toBeVisible()
+  const locatedTask = mainPage.locator(`[data-page-focus-id="${taskId}"]`)
+  await expect(locatedTask).toBeVisible()
+  await expect(locatedTask).toHaveClass(/current-page-focus/)
   await mainPage.getByRole('button', { name: '返回原位置' }).click()
   await expect(mainPage.getByRole('textbox', { name: '笔记标题' })).toHaveValue('待办按钮笔记')
 
@@ -240,7 +242,7 @@ test('confirming one empty bound todo preserves the rest of the note', async ({ 
   const targetText = editor.locator('li[data-type="taskItem"]').filter({ hasText: '删除目标待办' }).locator('p').first()
   await targetText.selectText()
   await mainPage.keyboard.press('Backspace')
-  await expect(mainPage.getByRole('dialog', { name: '确认取消卡片' })).toHaveCount(0)
+  await expect(mainPage.getByRole('dialog', { name: '确认删除卡片' })).toHaveCount(0)
   await mainPage.getByRole('textbox', { name: '笔记标题' }).click()
 
   const confirmation = mainPage.getByRole('dialog', { name: '删除空白待办？' })

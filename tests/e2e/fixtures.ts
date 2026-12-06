@@ -20,7 +20,17 @@ export const test = base.extend<ElectronFixtures>({
       cwd: process.cwd(),
       env: { ...process.env, YISHANKANBAN_TEST_FREE: '1', YISHANKANBAN_E2E: '1' }
     })
-    try { await use(app) } finally { await app.close() }
+    try {
+      await use(app)
+    } finally {
+      // The product's normal close path deliberately waits for renderer write
+      // drains and may show a recovery dialog. E2E teardown is not part of
+      // that behavior contract: every test owns a disposable process and
+      // workspace, so terminate it directly after assertions. Close-handshake
+      // behavior has dedicated tests that exercise it before teardown.
+      const process = app.process()
+      if (process.exitCode == null && process.signalCode == null) process.kill('SIGKILL')
+    }
   },
   mainPage: async ({ electronApp, userDataPath }, use) => {
     const page = await electronApp.firstWindow()

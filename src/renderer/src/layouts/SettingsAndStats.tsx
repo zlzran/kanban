@@ -33,6 +33,8 @@ export function StatisticsView({ statistics, projects, selectedProjectIds, onPro
 export interface SettingsViewProps {
   state: BoardState
   workspaceSummary: ActiveWorkspaceCounts | null
+  workspaceSummaryHidden: boolean
+  workspaceSummaryError: boolean
   switching: boolean
   purchaseStatus: PurchaseStatus
   dataManagementLocateTarget: DataManagementLocateTarget | null
@@ -56,8 +58,8 @@ export interface SettingsViewProps {
 
 export function SettingsView(p: SettingsViewProps): React.JSX.Element {
   const { state } = p
-  return <SettingsPage projectCount={p.workspaceSummary?.projectCount || 0} boardCount={p.workspaceSummary?.boardCount || 0}
-    cardCount={p.workspaceSummary?.cardCount || 0}
+  return <SettingsPage workspaceSummary={p.workspaceSummary} workspaceSummaryHidden={p.workspaceSummaryHidden}
+    workspaceSummaryError={p.workspaceSummaryError}
     hiddenProjectIds={p.hiddenProjectIds}
     switching={p.switching} purchaseStatus={p.purchaseStatus} onCreate={p.onCreate as (name: string, parentDirectory?: string) => Promise<DatabaseInfo | null>} onChoose={p.onChoose as () => Promise<DatabaseInfo | null>}
     onUseDefault={p.onUseDefault as (id?: string) => Promise<DatabaseInfo | null>} language={state.displaySettings.language}

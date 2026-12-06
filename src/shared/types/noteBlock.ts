@@ -102,6 +102,8 @@ export interface SaveNoteBlockDocumentInput {
   markdownProjection: string
   plainTextProjection: string
   expectedRevision?: number
+  /** New generated tasks committed atomically with the document that binds them. */
+  createdBoundTasks?: import('./card').BoardCard[]
 }
 
 export interface NoteBlockIndexEntry {

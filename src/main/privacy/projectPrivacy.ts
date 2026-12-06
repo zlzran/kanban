@@ -2,13 +2,14 @@ import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:cry
 import { promisify } from 'node:util'
 import { currentDatabase } from '../storage/connection'
 import { enqueueSyncChange } from '../storage/syncOutbox'
-import type { ProjectPrivacySetupResult, ProjectPrivacyState } from '../../shared/types'
+import { isProjectPrivacySecurityQuestionId } from '../../shared/constants'
+import type { ProjectPrivacySecurityAnswer, ProjectPrivacySecurityQuestionId, ProjectPrivacyState } from '../../shared/types'
 
 const scrypt = promisify(scryptCallback)
 const KEY = 'project_privacy'
 const MIN_PASSWORD_LENGTH = 8
 
-interface StoredPrivacySettings {
+interface LegacyStoredPrivacySettings {
   version: 1
   privateProjectIds: string[]
   passwordSalt: string
@@ -16,6 +17,22 @@ interface StoredPrivacySettings {
   recoverySalt: string
   recoveryHash: string
 }
+
+interface StoredSecurityQuestion {
+  questionId: ProjectPrivacySecurityQuestionId
+  answerSalt: string
+  answerHash: string
+}
+
+interface CurrentStoredPrivacySettings {
+  version: 2
+  privateProjectIds: string[]
+  passwordSalt: string
+  passwordHash: string
+  securityQuestions: [StoredSecurityQuestion, StoredSecurityQuestion]
+}
+
+type StoredPrivacySettings = LegacyStoredPrivacySettings | CurrentStoredPrivacySettings
 
 let unlocked = false
 let activeDatabase: object | null = null
@@ -34,16 +51,22 @@ function loadStored(): StoredPrivacySettings | null {
   if (!row) return null
   try {
     const value = JSON.parse(row.value_json) as Partial<StoredPrivacySettings>
-    if (value.version !== 1 || typeof value.passwordSalt !== 'string' || typeof value.passwordHash !== 'string'
-      || typeof value.recoverySalt !== 'string' || typeof value.recoveryHash !== 'string') return null
-    return {
-      version: 1,
+    if (typeof value.passwordSalt !== 'string' || typeof value.passwordHash !== 'string') return null
+    const base = {
       privateProjectIds: Array.isArray(value.privateProjectIds) ? [...new Set(value.privateProjectIds.filter((id): id is string => typeof id === 'string' && Boolean(id)))] : [],
       passwordSalt: value.passwordSalt,
-      passwordHash: value.passwordHash,
-      recoverySalt: value.recoverySalt,
-      recoveryHash: value.recoveryHash
+      passwordHash: value.passwordHash
     }
+    if (value.version === 1 && typeof value.recoverySalt === 'string' && typeof value.recoveryHash === 'string') {
+      return { version: 1, ...base, recoverySalt: value.recoverySalt, recoveryHash: value.recoveryHash }
+    }
+    const questions = (value as Partial<CurrentStoredPrivacySettings>).securityQuestions
+    if (value.version !== 2 || !Array.isArray(questions) || questions.length !== 2) return null
+    const normalized = questions.filter((question): question is StoredSecurityQuestion => Boolean(question)
+      && isProjectPrivacySecurityQuestionId(question.questionId)
+      && typeof question.answerSalt === 'string' && typeof question.answerHash === 'string')
+    if (normalized.length !== 2 || normalized[0].questionId === normalized[1].questionId) return null
+    return { version: 2, ...base, securityQuestions: [normalized[0], normalized[1]] }
   } catch { return null }
 }
 
@@ -78,12 +101,35 @@ async function matches(secret: string, salt: string, expected: string): Promise<
   return actual.length === expectedBytes.length && timingSafeEqual(actual, expectedBytes)
 }
 
-function recoveryCode(): string {
-  return randomBytes(24).toString('hex').toUpperCase().match(/.{1,6}/g)?.join('-') || ''
+function normalizeAnswer(answer: string): string {
+  return answer.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+function validAnswers(value: unknown): value is [ProjectPrivacySecurityAnswer, ProjectPrivacySecurityAnswer] {
+  return Array.isArray(value) && value.length === 2
+    && value.every((item) => item && typeof item === 'object'
+      && isProjectPrivacySecurityQuestionId((item as ProjectPrivacySecurityAnswer).questionId)
+      && typeof (item as ProjectPrivacySecurityAnswer).answer === 'string'
+      && normalizeAnswer((item as ProjectPrivacySecurityAnswer).answer).length >= 2)
+    && value[0].questionId !== value[1].questionId
+}
+
+async function hashSecurityAnswers(answers: [ProjectPrivacySecurityAnswer, ProjectPrivacySecurityAnswer]): Promise<[StoredSecurityQuestion, StoredSecurityQuestion]> {
+  const values = await Promise.all(answers.map(async ({ questionId, answer }) => {
+    const hashed = await makeHash(normalizeAnswer(answer))
+    return { questionId, answerSalt: hashed.salt, answerHash: hashed.hash }
+  }))
+  return [values[0], values[1]]
 }
 
 function publicState(stored = loadStored()): ProjectPrivacyState {
-  return { configured: Boolean(stored), unlocked: Boolean(stored && unlocked), privateProjectIds: stored?.privateProjectIds || [] }
+  return {
+    configured: Boolean(stored),
+    unlocked: Boolean(stored && unlocked),
+    privateProjectIds: stored?.privateProjectIds || [],
+    securityQuestionIds: stored?.version === 2 ? stored.securityQuestions.map((question) => question.questionId) : [],
+    needsSecurityQuestions: stored?.version === 1
+  }
 }
 
 export function getProjectPrivacyState(): ProjectPrivacyState { return publicState() }
@@ -110,18 +156,18 @@ export function scopeProjectQuery<T>(value: T): T {
   return { ...query, projectId: undefined, projectIds } as T
 }
 
-export async function setupProjectPrivacy(password: unknown): Promise<ProjectPrivacySetupResult> {
+export async function setupProjectPrivacy(password: unknown, answers: unknown): Promise<ProjectPrivacyState> {
   if (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH) throw new Error('PASSWORD_TOO_SHORT')
+  if (!validAnswers(answers)) throw new Error('INVALID_SECURITY_QUESTIONS')
   if (loadStored()) throw new Error('ALREADY_CONFIGURED')
-  const code = recoveryCode()
-  const [passwordValue, recoveryValue] = await Promise.all([makeHash(password), makeHash(code)])
-  const stored: StoredPrivacySettings = {
-    version: 1, privateProjectIds: [], passwordSalt: passwordValue.salt, passwordHash: passwordValue.hash,
-    recoverySalt: recoveryValue.salt, recoveryHash: recoveryValue.hash
+  const [passwordValue, securityQuestions] = await Promise.all([makeHash(password), hashSecurityAnswers(answers)])
+  const stored: CurrentStoredPrivacySettings = {
+    version: 2, privateProjectIds: [], passwordSalt: passwordValue.salt, passwordHash: passwordValue.hash,
+    securityQuestions
   }
   saveStored(stored)
   unlocked = true
-  return { ...publicState(stored), recoveryCode: code }
+  return publicState(stored)
 }
 
 export async function unlockProjectPrivacy(password: unknown): Promise<ProjectPrivacyState> {
@@ -137,27 +183,38 @@ export function lockProjectPrivacy(): ProjectPrivacyState {
   return publicState()
 }
 
-export async function recoverProjectPrivacy(code: unknown, newPassword: unknown): Promise<ProjectPrivacySetupResult> {
+export async function recoverProjectPrivacy(answers: unknown, newPassword: unknown): Promise<ProjectPrivacyState> {
   const stored = loadStored()
-  if (!stored || typeof code !== 'string' || !await matches(code.trim().toUpperCase(), stored.recoverySalt, stored.recoveryHash)) throw new Error('INVALID_RECOVERY_CODE')
+  if (!stored || stored.version !== 2 || !validAnswers(answers)) throw new Error('INVALID_SECURITY_ANSWERS')
+  const submitted = new Map(answers.map((answer) => [answer.questionId, normalizeAnswer(answer.answer)]))
+  const verified = await Promise.all(stored.securityQuestions.map((question) => {
+    const answer = submitted.get(question.questionId)
+    return answer ? matches(answer, question.answerSalt, question.answerHash) : Promise.resolve(false)
+  }))
+  if (!verified.every(Boolean)) throw new Error('INVALID_SECURITY_ANSWERS')
   if (typeof newPassword !== 'string' || newPassword.length < MIN_PASSWORD_LENGTH) throw new Error('PASSWORD_TOO_SHORT')
-  const nextCode = recoveryCode()
-  const [passwordValue, recoveryValue] = await Promise.all([makeHash(newPassword), makeHash(nextCode)])
-  const next = { ...stored, passwordSalt: passwordValue.salt, passwordHash: passwordValue.hash, recoverySalt: recoveryValue.salt, recoveryHash: recoveryValue.hash }
+  const passwordValue = await makeHash(newPassword)
+  const next: CurrentStoredPrivacySettings = { ...stored, passwordSalt: passwordValue.salt, passwordHash: passwordValue.hash }
   saveStored(next)
   unlocked = true
-  return { ...publicState(next), recoveryCode: nextCode }
+  return publicState(next)
 }
 
-export async function rotateProjectPrivacyRecoveryCode(password: unknown): Promise<ProjectPrivacySetupResult> {
+export async function setProjectPrivacySecurityQuestions(password: unknown, answers: unknown): Promise<ProjectPrivacyState> {
   const stored = loadStored()
   if (!stored || !unlocked) throw new Error('PRIVACY_LOCKED')
   if (typeof password !== 'string' || !await matches(password, stored.passwordSalt, stored.passwordHash)) throw new Error('INVALID_PASSWORD')
-  const code = recoveryCode()
-  const recoveryValue = await makeHash(code)
-  const next = { ...stored, recoverySalt: recoveryValue.salt, recoveryHash: recoveryValue.hash }
+  if (!validAnswers(answers)) throw new Error('INVALID_SECURITY_QUESTIONS')
+  const securityQuestions = await hashSecurityAnswers(answers)
+  const next: CurrentStoredPrivacySettings = {
+    version: 2,
+    privateProjectIds: stored.privateProjectIds,
+    passwordSalt: stored.passwordSalt,
+    passwordHash: stored.passwordHash,
+    securityQuestions
+  }
   saveStored(next)
-  return { ...publicState(next), recoveryCode: code }
+  return publicState(next)
 }
 
 export async function changeProjectPrivacyPassword(currentPassword: unknown, newPassword: unknown): Promise<ProjectPrivacyState> {

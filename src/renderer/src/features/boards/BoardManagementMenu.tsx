@@ -91,12 +91,12 @@ export function BoardManagementMenu({ board, projects, open, hideExecutionMode =
       title={localize('看板管理', 'Kanban management')} aria-label={localize('看板管理', 'Kanban management')}><MoreIcon /></button>
     {open && createPortal(<div ref={popoverRef} className="filter-popover app-floating-menu app-floating-menu-portal" style={position}>
       {pendingAction ? <div className="board-action-confirm">
-        <strong>{pendingAction === 'delete' ? localize('确认取消看板', 'Confirm canceling kanban') : localize('确认归档看板', 'Confirm kanban archiving')}</strong>
+        <strong>{pendingAction === 'delete' ? localize('确认删除看板', 'Confirm deleting kanban') : localize('确认归档看板', 'Confirm kanban archiving')}</strong>
         <p>{pendingAction === 'delete'
           ? deleteImpactError
             ? localize('无法读取完整的卡片数量，请关闭后重试。', 'Could not read the complete card count. Close this confirmation and try again.')
             : deleteImpact
-              ? formatLocalized('“{name}”将移到已取消，看板及其中的卡片数据会保留，可随时恢复。\n\n{impact}', '“{name}” will be moved to Canceled. Its cards will be kept and can be restored.\n\n{impact}', { name: title, impact: cardCountDescription(deleteImpact) })
+              ? formatLocalized('“{name}”将移到已删除，看板及其中的卡片数据会保留，可随时恢复。\n\n{impact}', '“{name}” will be moved to Deleted. Its cards will be kept and can be restored.\n\n{impact}', { name: title, impact: cardCountDescription(deleteImpact) })
               : localize('正在核对看板中的全部卡片…', 'Checking every card in this kanban…')
           : formatLocalized('确认将“{name}”标记为已归档？看板及其中的卡片数据会保留。', 'Archive “{name}”? Its card data will be kept.', { name: title })}</p>
         {pendingAction === 'delete' && requiresDeleteVerification && <label className="board-delete-verification">
@@ -108,7 +108,7 @@ export function BoardManagementMenu({ board, projects, open, hideExecutionMode =
           <button className={pendingAction === 'delete' ? 'danger' : 'confirm'}
             disabled={Boolean(pendingAction === 'delete' && (!deleteImpact || deleteImpactError
               || requiresDeleteVerification && deleteVerification.trim() !== title))}
-            onClick={() => onSetStatus(pendingAction === 'delete' ? 'deleted' : 'archived')}>{localize('确认', 'Confirm')}</button>
+            onClick={() => onSetStatus(pendingAction === 'delete' ? 'deleted' : 'archived')}>{pendingAction === 'delete' ? localize('确认删除', 'Confirm deletion') : localize('确认', 'Confirm')}</button>
         </div>
       </div> : <>
         <strong>{localize('看板管理', 'Kanban management')}</strong>
@@ -124,7 +124,7 @@ export function BoardManagementMenu({ board, projects, open, hideExecutionMode =
         {onAddDirectory && <button className="board-menu-action" onClick={() => { onToggle(); onAddDirectory() }}>{localize('新建目录', 'New directory')}</button>}
         <button className="board-menu-action" onClick={() => { onToggle(); onBatchAdd() }}>{localize('批量添加', 'Batch add')}</button>
         <button className="board-menu-action" onClick={onRename}>{localize('重命名看板', 'Rename kanban')}</button>
-        <button className="board-menu-action danger" onClick={() => { setDeleteVerification(''); setPendingAction('delete') }}>{localize('取消看板', 'Cancel kanban')}</button>
+        <button className="board-menu-action danger" onClick={() => { setDeleteVerification(''); setPendingAction('delete') }}>{localize('删除看板', 'Delete kanban')}</button>
         <button className="board-menu-action" onClick={() => setPendingAction('archive')}>{localize('归档看板', 'Archive kanban')}</button>
         <button className={`board-menu-action${moveOpen ? ' selected' : ''}`} onClick={() => setMoveOpen((value) => !value)} aria-expanded={moveOpen}>{localize('移动到项目', 'Move to project')}</button>
         {moveOpen && <div className="board-move-panel">

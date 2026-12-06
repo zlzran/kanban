@@ -9,6 +9,7 @@ import { OverflowIcon } from '../../components/icons/AppIcons'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
 import { dateTimeInputValue } from '../../../../shared/utils'
 import { usePagedCardExecutionFacts } from '../../hooks/usePagedCardExecutionFacts'
+import { useCommittedCardOverlay } from '../../hooks/useCommittedCardOverlay'
 
 export interface ImportantViewProps {
   hideHeader?: boolean
@@ -59,11 +60,11 @@ export function ImportantView(props: ImportantViewProps): React.JSX.Element {
   const onDragStart = props.onDragStart ?? props.onStartCardDrag ?? ((): void => { })
   const onCardDragEnter = props.onCardDragEnter ?? props.onPreviewCardPosition ?? ((): void => { })
   const [queryCards, setQueryCards] = useState<BoardCard[]>([])
+  useCommittedCardOverlay(setQueryCards)
   const [queryBoards, setQueryBoards] = useState<BoardShell[]>([])
   const [totalCount, setTotalCount] = useState(0)
   const [cursor, setCursor] = useState<GlobalCardPageCursor | null>(null)
   const [loading, setLoading] = useState(false)
-  const [entityVersion, setEntityVersion] = useState(0)
   const queryNow = dateTimeInputValue(new Date(Math.floor(now / 60_000) * 60_000))
   const query = useMemo<ImportantCardQuery>(() => ({
     projectIds: [...importantProjectIds].sort(),
@@ -108,31 +109,6 @@ export function ImportantView(props: ImportantViewProps): React.JSX.Element {
     loadPage(null, true)
   }, [loadPage, query])
   useEffect(() => {
-    const applyMutation = (event: Event): void => {
-      const card = (event as CustomEvent<BoardCard>).detail
-      if (!card?.id) return
-      setQueryCards((current) => {
-        const index = current.findIndex((candidate) => candidate.id === card.id)
-        if (index < 0 || (current[index].recordVersion || 0) > (card.recordVersion || 0)) return current
-        const next = [...current]
-        next[index] = card
-        return next
-      })
-      setEntityVersion((version) => version + 1)
-      // The committed mutation may change membership, the authoritative
-      // total, or the stable cursor (flag/status/hierarchy included). Replace
-      // the bounded query instead of trying to repair those independently.
-      loadPage(null, true)
-    }
-    const refreshEntity = (): void => setEntityVersion((version) => version + 1)
-    window.addEventListener('yishankanban:card-mutated', applyMutation)
-    window.addEventListener('yishankanban:entities-changed', refreshEntity)
-    return () => {
-      window.removeEventListener('yishankanban:card-mutated', applyMutation)
-      window.removeEventListener('yishankanban:entities-changed', refreshEntity)
-    }
-  }, [loadPage])
-  useEffect(() => {
     const refreshQuery = (event: Event): void => {
       const changes = (event as CustomEvent<import('../../../../shared/types').RemoteEntityChange[]>).detail || []
       const queryFields = new Set(['*', 'flagged', 'status', 'executionStatus', 'lifecycleStatus', 'boardId', 'parentId'])
@@ -144,7 +120,7 @@ export function ImportantView(props: ImportantViewProps): React.JSX.Element {
     return () => window.removeEventListener('yishankanban:entities-changed', refreshQuery)
   }, [loadPage])
   const displayedFlaggedCards = useMemo(() => queryCards
-    .filter((card) => card.flagged && card.status !== 'deleted'), [entityVersion, queryCards])
+    .filter((card) => card.flagged && card.status !== 'deleted'), [queryCards])
   const { blockers: pageExecutionFacts, checks: executionChecks } = usePagedCardExecutionFacts(displayedFlaggedCards, state, now)
   const queryContextBoards = useMemo<Board[]>(() => queryBoards.map((board) => ({
     ...board,

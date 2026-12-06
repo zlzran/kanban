@@ -142,12 +142,16 @@ export function useAppBootstrap(params: UseAppBootstrapParams): void {
   // Remote changes arrive as compact entity references. Refresh only affected
   // resident entities; database-backed global pages receive the same event and
   // can restart their own bounded query without reloading the workspace.
-  useEffect(() => window.api.onEntitiesChanged((changes) => {
+  useEffect(() => window.api.onEntitiesChanged((changes, localMutation = false) => {
     if (!changes.length) return
     window.dispatchEvent(new CustomEvent<RemoteEntityChange[]>('yishankanban:entities-changed', { detail: changes }))
     if (changes.some((change) => change.entityType === 'card_relation')) {
       window.dispatchEvent(new Event('yishankanban:reference-relations-changed'))
     }
+    // Local IPC callers apply the returned authoritative entities themselves.
+    // Reloading them here races that result, labels the write as hydration, and
+    // prevents the operation-history layer from ever observing the mutation.
+    if (localMutation) return
     const deletedCardIds = new Set(changes.filter((change) => change.entityType === 'card' && change.operation === 'delete')
       .map((change) => change.entityId))
     if (deletedCardIds.size) setState((current) => current ? {
@@ -163,6 +167,7 @@ export function useAppBootstrap(params: UseAppBootstrapParams): void {
       .map((change) => change.entityId))]
     if (refreshCards.length) void workspaceRepository.loadCardEntities(refreshCards).then((loaded) => {
       if (!loaded.length) return
+      window.dispatchEvent(new CustomEvent<BoardCard[]>('yishankanban:card-entities-refreshed', { detail: loaded }))
       const loadedById = new Map(loaded.map((card) => [card.id, card]))
       setState((current) => {
         if (!current) return current

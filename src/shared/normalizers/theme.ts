@@ -1,5 +1,5 @@
 import type { ShortcutSettings, ThemePalette, ThemeSettings } from '../types'
-import { APPLE_GLASS_THEME_ID, DEFAULT_SHORTCUTS, DEFAULT_THEME_PALETTE } from '../constants'
+import { DEFAULT_SHORTCUTS, DEFAULT_THEME_PALETTE } from '../constants'
 
 export function normalizeThemePalette(value: unknown): ThemePalette {
   const candidate = value && typeof value === 'object' ? (value as Partial<ThemePalette>) : {}
@@ -29,7 +29,7 @@ export function normalizeThemeSettings(value: unknown): ThemeSettings {
         if (
           typeof theme.id !== 'string' ||
           !theme.id ||
-          theme.id === APPLE_GLASS_THEME_ID ||
+          theme.id === 'apple-glass' ||
           typeof theme.title !== 'string' ||
           !theme.title.trim()
         ) {
@@ -47,7 +47,6 @@ export function normalizeThemeSettings(value: unknown): ThemeSettings {
   const requested = typeof candidate.activeThemeId === 'string' ? candidate.activeThemeId : 'default'
   const activeThemeId =
     requested === 'default' ||
-    requested === APPLE_GLASS_THEME_ID ||
     requested === 'custom' ||
     themes.some((theme) => theme.id === requested)
       ? requested

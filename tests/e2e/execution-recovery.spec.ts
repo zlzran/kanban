@@ -14,6 +14,7 @@ test('failed execution checks retain cards and recover through retry', async ({ 
     const state = await window.api.loadBoards() as BoardState
     const card = state.boards.flatMap((board) => board.cards).find((card) => card.title === '读取失败也保留此任务')!
     await window.api.patchCard(card.id, { status: 'in_progress', flagged: true, dueAt: new Date(Date.now() + 3_600_000).toISOString() })
+    await window.api.patchBoard(card.boardId, { executionMode: 'serial' })
   })
   await electronApp.evaluate(({ ipcMain }) => {
     const control = globalThis as typeof globalThis & { executionFailure: boolean; executionCalls: number }
@@ -26,7 +27,7 @@ test('failed execution checks retain cards and recover through retry', async ({ 
       return {}
     })
   })
-  await mainPage.getByRole('button', { name: '现在', exact: true }).click()
+  await mainPage.getByRole('button', { name: '今天', exact: true }).click()
   const card = mainPage.locator('.now-card').filter({ hasText: '读取失败也保留此任务' })
   await expect(card).toBeVisible()
   await expect(card.getByRole('button', { name: '执行条件加载失败，点击重试' })).toBeVisible()
@@ -35,7 +36,7 @@ test('failed execution checks retain cards and recover through retry', async ({ 
   await mainPage.setViewportSize({ width: 860, height: 700 })
   await mainPage.evaluate(async () => {
     await window.api.patchDisplaySettings({ language: 'en' })
-    await window.api.patchAppSetting('theme_settings', { activeThemeId: 'apple-glass' })
+    await window.api.patchAppSetting('theme_settings', { activeThemeId: 'default' })
   })
   await mainPage.reload()
   await expect(card.getByRole('button', { name: 'Execution check failed. Retry' })).toBeVisible()
@@ -52,6 +53,13 @@ test('failed execution checks retain cards and recover through retry', async ({ 
   ] })))
   await expect.poll(() => electronApp.evaluate(() => (globalThis as typeof globalThis & { executionCalls: number }).executionCalls)).toBeGreaterThan(before)
   await expect(card.getByRole('button', { name: 'Start task focus' })).toBeEnabled()
+  // This test replaces a main-process IPC handler and deliberately exercises
+  // renderer retry timers. Destroy its disposable window after the assertions
+  // so the ordinary save-before-close handshake is not asked to settle an
+  // intentionally fault-injected runtime.
+  await electronApp.evaluate(({ BrowserWindow }) => {
+    for (const window of BrowserWindow.getAllWindows()) window.destroy()
+  })
 })
 
 test('a close timeout prompts instead of silently closing the window', async ({ mainPage, electronApp }) => {

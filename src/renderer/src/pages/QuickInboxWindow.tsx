@@ -2,7 +2,7 @@ import { activateLanguage, localize } from '../contexts/LanguageContext'
 import { useEffect, useState } from 'react'
 import { LanguageProvider, type AppLanguage } from '../contexts/LanguageContext'
 import { workspaceRepository } from '../platform/electronWorkspaceRepository'
-import { APPLE_GLASS_THEME_ID, APPLE_GLASS_THEME_PALETTE, DEFAULT_THEME_PALETTE } from '../../../shared/constants'
+import { DEFAULT_THEME_PALETTE } from '../../../shared/constants'
 import { createControlPalette } from '../domain/controlPalette'
 
 function isBoardState(value: unknown): value is BoardState {
@@ -18,7 +18,6 @@ export function QuickInboxWindow(): React.JSX.Element {
   const [fontSize, setFontSize] = useState<'small' | 'medium' | 'large' | 'extra-large'>('medium')
   const [language, setLanguage] = useState<AppLanguage>('zh-CN')
   const [theme, setTheme] = useState<ThemePalette>(DEFAULT_THEME_PALETTE)
-  const [appleGlass, setAppleGlass] = useState(false)
 
   useEffect(() => {
     void workspaceRepository.load().then((stored) => {
@@ -28,10 +27,7 @@ export function QuickInboxWindow(): React.JSX.Element {
       setLanguage(stored.displaySettings?.language === 'en' ? 'en' : 'zh-CN')
       const themeId = stored.themeSettings?.activeThemeId
       const savedTheme = stored.themeSettings?.themes.find((candidate) => candidate.id === themeId)
-      setAppleGlass(themeId === APPLE_GLASS_THEME_ID)
-      setTheme(themeId === APPLE_GLASS_THEME_ID
-        ? APPLE_GLASS_THEME_PALETTE
-        : themeId === 'custom' ? stored.themeSettings.customDraft
+      setTheme(themeId === 'custom' ? stored.themeSettings.customDraft
           : savedTheme || DEFAULT_THEME_PALETTE)
     }).catch(() => undefined)
   }, [])
@@ -64,11 +60,11 @@ export function QuickInboxWindow(): React.JSX.Element {
     '--control-focus-ring': `color-mix(in srgb, ${controls.accent} 17%, transparent)`,
     '--surface-radius': `${theme.cornerRadius}px`,
     '--quick-theme-color': theme.color,
-    '--quick-window-bg': appleGlass ? 'rgba(232, 239, 239, .82)' : `color-mix(in srgb, ${theme.color} ${100 - theme.projectBrightness}%, white)`,
-    '--quick-panel-bg': appleGlass ? 'rgba(255, 255, 255, .58)' : `color-mix(in srgb, ${theme.color} ${100 - theme.boardBrightness}%, white)`,
-    '--quick-field-bg': appleGlass ? 'rgba(255, 255, 255, .52)' : `color-mix(in srgb, ${theme.color} ${100 - theme.cardBrightness}%, white)`
+    '--quick-window-bg': `color-mix(in srgb, ${theme.color} ${100 - theme.projectBrightness}%, white)`,
+    '--quick-panel-bg': `color-mix(in srgb, ${theme.color} ${100 - theme.boardBrightness}%, white)`,
+    '--quick-field-bg': `color-mix(in srgb, ${theme.color} ${100 - theme.cardBrightness}%, white)`
   } as React.CSSProperties
-  return <LanguageProvider language={language}><div className={`modal-backdrop quick-inbox-backdrop font-${fontSize}${appleGlass ? ' quick-inbox-apple-glass' : ''}`} style={themeStyle}>
+  return <LanguageProvider language={language}><div className={`modal-backdrop quick-inbox-backdrop font-${fontSize}`} style={themeStyle}>
     <section className="quick-inbox-modal" onKeyDown={(event) => {
       if (event.key === 'Escape') void window.api.closeQuickInbox()
       if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && title.trim()) void submit()

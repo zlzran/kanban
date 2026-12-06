@@ -21,13 +21,16 @@ export function resizeInlineTextarea(element: HTMLTextAreaElement): void {
 
 export function orderedChildCards(board: Board, parent: BoardCard): BoardCard[] {
   const hasRepeatInstances = parent.repeatEnabled || board.cards.some((card) => card.parentId === parent.id && card.repeatInstance)
+  const newestRepeatFirst = parent.repeatEnabled && parent.childMode !== 'serial'
   return board.cards.filter((card) => card.parentId === parent.id).sort((left, right) => {
     if (hasRepeatInstances) {
       const leftDue = left.dueAt ? new Date(left.dueAt).getTime() : Number.POSITIVE_INFINITY
       const rightDue = right.dueAt ? new Date(right.dueAt).getTime() : Number.POSITIVE_INFINITY
-      if (leftDue !== rightDue) return leftDue - rightDue
+      if (leftDue !== rightDue) return newestRepeatFirst ? rightDue - leftDue : leftDue - rightDue
     }
-    return left.sort - right.sort || left.createdAt.localeCompare(right.createdAt)
+    return newestRepeatFirst
+      ? right.sort - left.sort || right.createdAt.localeCompare(left.createdAt)
+      : left.sort - right.sort || left.createdAt.localeCompare(right.createdAt)
   })
 }
 

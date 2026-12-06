@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures'
 import { cardFixture } from '../contracts/cardFixture'
 
-test('note popup defers Now queries and reopens the latest saved document', async ({ mainPage, electronApp }) => {
+test('note popup defers Today queries and reopens the latest saved document', async ({ mainPage, electronApp }) => {
   await mainPage.getByRole('button', { name: '添加项目' }).click()
   await mainPage.getByRole('textbox', { name: '重命名项目' }).press('Enter')
   const boardId = await mainPage.evaluate(async () => {
@@ -12,10 +12,11 @@ test('note popup defers Now queries and reopens the latest saved document', asyn
     id: 'modal-refresh-note', boardId, title: '弹窗编辑回归', kind: 'note', cardType: 'note', contentMode: 'note',
     updatedAt: new Date().toISOString()
   }))
-  await mainPage.locator('.nav-button[aria-label="现在"]').click()
+  await mainPage.locator('.nav-button[aria-label="今天"]').click()
   await mainPage.locator('.now-recent-note').filter({ hasText: '弹窗编辑回归' }).click()
-  const editor = mainPage.locator('.note-card-edit-modal .tiptap')
-  await expect(editor).toBeVisible()
+  const editor = mainPage.locator('.note-card-edit-modal .note-block-prosemirror')
+  await expect(editor).toBeVisible({ timeout: 20_000 })
+  await expect(editor).toBeFocused()
   // Count the real handler calls without replacing the database implementation.
   await electronApp.evaluate(({ ipcMain }) => {
     const ipc = ipcMain as typeof ipcMain & { _invokeHandlers: Map<string, (...args: any[]) => any> }
@@ -43,6 +44,13 @@ test('note popup defers Now queries and reopens the latest saved document', asyn
   await expect.poll(() => electronApp.evaluate(() => (globalThis as any).noteModalNowQueries)).toBeGreaterThan(0)
   await mainPage.locator('.now-recent-note').filter({ hasText: '弹窗编辑回归' }).click()
   await expect(editor).toContainText('弹窗输入保留第一段')
+  await expect(editor).toBeFocused()
+  await expect.poll(() => editor.evaluate((element) => {
+    const selection = element.ownerDocument.getSelection()
+    return selection?.isCollapsed === true
+      && selection.anchorNode?.textContent === '弹窗输入保留第一段'
+      && selection.anchorOffset === '弹窗输入保留第一段'.length
+  })).toBe(true)
   await editor.fill('第二次编辑也必须保存')
   await expect.poll(() => mainPage.evaluate(async () =>
     JSON.stringify((await window.api.loadNoteDocument('modal-refresh-note')).document)

@@ -2,8 +2,8 @@ import { formatLocalized, localize, localizeGeneratedName } from '../../contexts
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { acceleratorFromEvent, canonicalShortcut, formatIndexedShortcut, formatShortcut, indexedShortcutMatches, normalizeIndexedShortcut } from '../../utils/shortcuts'
-import type { DataManagementItem, DataManagementLocateTarget, DataManagementRecord, PermanentDeletionImpact, ReminderSystemStatus, RemoteSyncWorkspace, SyncConflictItem, SyncConnectionInfo, SyncProviderType, SyncStatusSummary, WorkspaceSyncSetting } from '../../../../shared/types'
-import { APPLE_GLASS_THEME_ID, APPLE_GLASS_THEME_PALETTE, DEFAULT_SHORTCUTS, DEFAULT_THEME_PALETTE } from '../../../../shared/constants'
+import type { ActiveWorkspaceCounts, DataManagementItem, DataManagementLocateTarget, DataManagementRecord, PermanentDeletionImpact, ReminderSystemStatus, RemoteSyncWorkspace, SyncConflictItem, SyncConnectionInfo, SyncProviderType, SyncStatusSummary, WorkspaceSyncSetting } from '../../../../shared/types'
+import { DEFAULT_SHORTCUTS, DEFAULT_THEME_PALETTE } from '../../../../shared/constants'
 import { normalizeThemePalette } from '../../../../shared/normalizers'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
 import { syncService } from '../../platform/electronSyncService'
@@ -79,7 +79,7 @@ const dataTypeLabel = (type: DataManagementItem['type']): string => ({
   项目: localize('项目', 'Project'), 看板: localize('看板', 'Board'), 卡片: localize('卡片', 'Card'), 习惯: localize('习惯', 'Habit'), Tag: 'Tag'
 })[type]
 const dataStatusLabel = (status: DataManagementItem['projectStatus']): string => ({
-  '': '', 正常: localize('正常', 'Active'), 已归档: localize('已归档', 'Archived'), 已删除: localize('已取消', 'Canceled')
+  '': '', 正常: localize('正常', 'Active'), 已归档: localize('已归档', 'Archived'), 已删除: localize('已删除', 'Deleted')
 })[status]
 
 function hexToRgb(color: string): { r: number; g: number; b: number } {
@@ -334,10 +334,10 @@ function workspaceErrorMessage(error: unknown): string {
     || fallback
 }
 
-export function SettingsPage({ projectCount, boardCount, cardCount, hiddenProjectIds, switching, purchaseStatus, locateTarget, requestedLocation, onLocationChange, onCreate, onChoose, onUseDefault, onDeleteWorkspace, onOpenBoardLayoutTuner, language, boardColumns, boardWidth, customBoardLayoutEnabled, boardHeight, fontSize, themeSettings, dockTimerEnabled, statusBarTimerEnabled, focusDurationMinutes, defaultStartTime, defaultDueTime, repeatDefaultStartTime, repeatHourlyStartMinute, repeatHourlyDurationMinutes, repeatLongDurationHours, repeatEarlyCompletionLimit, inboxShortcut, appShortcuts, onLanguageChange, onBoardColumnsChange, onBoardWidthChange, onCustomBoardLayoutEnabledChange, onBoardHeightChange, onFontSizeChange, onThemeSettingsChange, onCreateTheme, onEditTheme, onDeleteTheme, onDockTimerChange, onStatusBarTimerChange, onFocusDurationChange, onDefaultStartTimeChange, onDefaultDueTimeChange, onRepeatDefaultStartTimeChange, onRepeatHourlyStartMinuteChange, onRepeatHourlyDurationMinutesChange, onRepeatLongDurationHoursChange, onRepeatEarlyCompletionLimitChange, onInboxShortcutChange, onAppShortcutChange, onPermanentlyDelete, onShowNotice }: {
-  projectCount: number
-  boardCount: number
-  cardCount: number
+export function SettingsPage({ workspaceSummary, workspaceSummaryHidden, workspaceSummaryError, hiddenProjectIds, switching, purchaseStatus, locateTarget, requestedLocation, onLocationChange, onCreate, onChoose, onUseDefault, onDeleteWorkspace, onOpenBoardLayoutTuner, language, boardColumns, boardWidth, customBoardLayoutEnabled, boardHeight, fontSize, themeSettings, dockTimerEnabled, statusBarTimerEnabled, focusDurationMinutes, defaultStartTime, defaultDueTime, repeatDefaultStartTime, repeatHourlyStartMinute, repeatHourlyDurationMinutes, repeatLongDurationHours, repeatEarlyCompletionLimit, inboxShortcut, appShortcuts, onLanguageChange, onBoardColumnsChange, onBoardWidthChange, onCustomBoardLayoutEnabledChange, onBoardHeightChange, onFontSizeChange, onThemeSettingsChange, onCreateTheme, onEditTheme, onDeleteTheme, onDockTimerChange, onStatusBarTimerChange, onFocusDurationChange, onDefaultStartTimeChange, onDefaultDueTimeChange, onRepeatDefaultStartTimeChange, onRepeatHourlyStartMinuteChange, onRepeatHourlyDurationMinutesChange, onRepeatLongDurationHoursChange, onRepeatEarlyCompletionLimitChange, onInboxShortcutChange, onAppShortcutChange, onPermanentlyDelete, onShowNotice }: {
+  workspaceSummary: ActiveWorkspaceCounts | null
+  workspaceSummaryHidden: boolean
+  workspaceSummaryError: boolean
   hiddenProjectIds: Set<string>
   switching: boolean
   purchaseStatus: PurchaseStatus
@@ -631,7 +631,13 @@ export function SettingsPage({ projectCount, boardCount, cardCount, hiddenProjec
     } finally { setSyncConnectionBusy(false) }
   }
   useEffect(() => {
-    const refresh = (): void => setSyncRefresh((value) => value + 1)
+    const refresh = (event: Event): void => {
+      const changes = (event as CustomEvent<import('../../../../shared/types').RemoteEntityChange[]>).detail || []
+      if (changes.some((change) => change.entityType === 'project' || change.entityType === 'board'
+        || change.entityType === 'card' || change.entityType === 'habit' || change.entityType === 'tag')) {
+        setSyncRefresh((value) => value + 1)
+      }
+    }
     window.addEventListener('yishankanban:entities-changed', refresh)
     return () => window.removeEventListener('yishankanban:entities-changed', refresh)
   }, [])
@@ -1044,7 +1050,13 @@ export function SettingsPage({ projectCount, boardCount, cardCount, hiddenProjec
                 {currentWorkspaceSyncEnabled ? localize('关闭云同步', 'Turn off cloud sync') : localize('开启云同步', 'Turn on cloud sync')}</label>
               {workspaceSyncControl.reason && <span id="workspace-sync-guidance" className="workspace-sync-guidance">{workspaceSyncGuidance(workspaceSyncControl.reason)}</span>}
             </>}
-            <span className="settings-value">{projectCount} {localize("个项目 ·", "projects ·")}{boardCount} {localize("个看板 ·", "boards ·")}{cardCount} {localize("张卡片", " cards")}</span>
+            {workspaceSummaryHidden
+              ? <span className="settings-value">{localize('隐私空间已锁定，解锁后显示统计', 'Private projects are locked; unlock them to show workspace totals')}</span>
+              : workspaceSummaryError
+                ? <span className="settings-value">{localize('暂时无法读取统计，请重新进入设置后重试', 'Workspace totals could not be loaded. Reopen Settings to try again.')}</span>
+                : workspaceSummary
+                  ? <span className="settings-value">{workspaceSummary.projectCount} {localize("个项目 ·", "projects ·")}{workspaceSummary.boardCount} {localize("个看板 ·", "boards ·")}{workspaceSummary.cardCount} {localize("张卡片", " cards")}</span>
+                  : <span className="settings-value" aria-busy="true">{localize('正在统计…', 'Calculating totals…')}</span>}
           </div>
           <div className="database-actions">
             <div className="database-buttons">
@@ -1165,13 +1177,13 @@ export function SettingsPage({ projectCount, boardCount, cardCount, hiddenProjec
       <section className="data-management-section bottom-docked-surface">
         <nav className="data-management-tabs" aria-label={localize("数据管理分类", "Data management category")}>
           <button className={dataManagementTab === 'archived' ? 'active' : ''} onClick={() => setDataManagementTab('archived')}>{localize("已归档", "Archived")}</button>
-          <button className={dataManagementTab === 'deleted' ? 'active' : ''} onClick={() => setDataManagementTab('deleted')}>{localize("已取消", "Canceled")}</button>
+          <button className={dataManagementTab === 'deleted' ? 'active' : ''} onClick={() => setDataManagementTab('deleted')}>{localize("已删除", "Deleted")}</button>
         </nav>
         <div className="data-management-list">
           {managedData.length > 0 && <div className={`data-management-header ${dataManagementTab === 'archived' ? 'with-project' : 'with-relations'}`}>
-            <span>{localize("类型", "Type")}</span><span>{localize("名称", "Name")}</span><span>{localize("所属项目", "Project")}</span>{dataManagementTab === 'deleted' && <span>{localize("所属看板", "Board")}</span>}<span>{dataManagementTab === 'archived' ? localize('归档时间', 'Archived at') : localize('取消时间', 'Canceled at')}</span><span>{localize("操作", "Actions")}</span>
+            <span>{localize("类型", "Type")}</span><span>{localize("名称", "Name")}</span><span>{localize("所属项目", "Project")}</span>{dataManagementTab === 'deleted' && <span>{localize("所属看板", "Board")}</span>}<span>{dataManagementTab === 'archived' ? localize('归档时间', 'Archived at') : localize('删除时间', 'Deleted at')}</span><span>{localize("操作", "Actions")}</span>
           </div>}
-          {managedData.length === 0 && <div className="data-management-empty">{dataManagementTab === 'archived' ? localize('暂无已归档数据', 'No archived data') : localize('暂无已取消数据', 'No canceled data')}</div>}
+          {managedData.length === 0 && <div className="data-management-empty">{dataManagementTab === 'archived' ? localize('暂无已归档数据', 'No archived data') : localize('暂无已删除数据', 'No deleted data')}</div>}
           {visibleManagedData.map((item) => {
             const entityType = item.type === '项目' ? 'project' : item.type === '看板' ? 'board' : item.type === '卡片' ? 'card' : 'tag'
             const located = Boolean(locateTarget && entityType === locateTarget.type && item.id === locateTarget.id && highlightedLocateRequestId === locateTarget.requestId)
@@ -1254,12 +1266,10 @@ export function SettingsPage({ projectCount, boardCount, cardCount, hiddenProjec
             <div className="theme-selector-control">
               <span className="theme-color-preview" style={{ background: themeSettings.activeThemeId === 'default'
                 ? DEFAULT_THEME_PALETTE.color
-                : themeSettings.activeThemeId === APPLE_GLASS_THEME_ID ? APPLE_GLASS_THEME_PALETTE.color
                 : themeSettings.activeThemeId === 'custom' ? themeSettings.customDraft.color
                   : themeSettings.themes.find((theme) => theme.id === themeSettings.activeThemeId)?.color || DEFAULT_THEME_PALETTE.color }} />
               <select className="settings-select" value={themeSettings.activeThemeId} onChange={(event) => selectTheme(event.target.value)}>
                 <option value="default">{localize("默认主题", "Default theme")}</option>
-                <option value={APPLE_GLASS_THEME_ID}>{localize("Apple 毛玻璃", "Apple Glass")}</option>
                 {themeSettings.themes.map((theme) => <option key={theme.id} value={theme.id}>{theme.title}</option>)}
                 <option value="custom">{localize("新建自定义主题…", "New custom theme…")}</option>
               </select>
@@ -1269,18 +1279,14 @@ export function SettingsPage({ projectCount, boardCount, cardCount, hiddenProjec
             <span><i style={{ background: DEFAULT_THEME_PALETTE.color }} />{localize('RGB 179, 179, 179', 'RGB 179, 179, 179')}</span>
             <span>{localize("项目", "Project")}{DEFAULT_THEME_PALETTE.projectBrightness}</span><span>{localize("看板", "Board")}{DEFAULT_THEME_PALETTE.boardBrightness}</span><span>{localize("卡片", "Cards")}{DEFAULT_THEME_PALETTE.cardBrightness}</span><span>{localize("圆角", "Corner radius")}{DEFAULT_THEME_PALETTE.cornerRadius}{localize('px', 'px')}</span>
           </div>}
-          {themeSettings.activeThemeId === APPLE_GLASS_THEME_ID && <div className="theme-summary glass-theme-summary">
-            <span><i style={{ background: APPLE_GLASS_THEME_PALETTE.color }} />{localize('半透明毛玻璃', 'Translucent glass')}</span>
-            <span>{localize("项目", "Project")}{APPLE_GLASS_THEME_PALETTE.projectBrightness}</span><span>{localize("看板", "Board")}{APPLE_GLASS_THEME_PALETTE.boardBrightness}</span><span>{localize("卡片", "Cards")}{APPLE_GLASS_THEME_PALETTE.cardBrightness}</span><span>{localize("圆角", "Corner radius")}{APPLE_GLASS_THEME_PALETTE.cornerRadius}{localize('px', 'px')}</span>
-          </div>}
-          {themeSettings.activeThemeId !== 'default' && themeSettings.activeThemeId !== APPLE_GLASS_THEME_ID && themeSettings.activeThemeId !== 'custom' && (() => {
+          {themeSettings.activeThemeId !== 'default' && themeSettings.activeThemeId !== 'custom' && (() => {
             const theme = themeSettings.themes.find((item) => item.id === themeSettings.activeThemeId)
             if (!theme) return null
             const rgb = hexToRgb(theme.color)
             return <div className="theme-summary"><span><i style={{ background: theme.color }} />{formatLocalized('RGB {red}, {green}, {blue}', 'RGB {red}, {green}, {blue}', { red: rgb.r, green: rgb.g, blue: rgb.b })}</span>
               <span>{localize("项目", "Project")}{theme.projectBrightness}</span><span>{localize("看板", "Board")}{theme.boardBrightness}</span><span>{localize("卡片", "Cards")}{theme.cardBrightness}</span><span>{localize("圆角", "Corner radius")}{theme.cornerRadius}{localize('px', 'px')}</span>
               <div className="theme-actions"><button type="button" onClick={() => onEditTheme(theme.id)}>{localize("编辑", "Edit")}</button>
-                <button type="button" className="danger" onClick={() => onDeleteTheme(theme.id)}>{localize("取消", "Cancel")}</button></div></div>
+                <button type="button" className="danger" onClick={() => onDeleteTheme(theme.id)}>{localize("删除", "Delete")}</button></div></div>
           })()}
         </section>
         <div className="settings-row"><div><strong>{localize("每行看板列数", "Boards per row")}</strong><span>{localize("项目主页同时展示的看板数量", "Number of boards shown together on the project page")}</span></div>

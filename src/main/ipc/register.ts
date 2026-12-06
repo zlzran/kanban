@@ -50,7 +50,11 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
   })
   const notifyEntityChanges = (changes: import('../../shared/types').RemoteEntityChange[]): void => {
     if (!changes.length || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
-    mainWindow.webContents.send('workspace:entities-changed', changes)
+    // The second argument distinguishes the originating renderer's own commit
+    // from background sync/kernel invalidations. Query surfaces still receive
+    // the event, while resident state relies on the authoritative invoke result
+    // and therefore records exactly one local history transition.
+    mainWindow.webContents.send('workspace:entities-changed', changes, true)
   }
   const rebindSyncInBackground = (): void => {
     void capabilities.refreshSyncTransport().catch((error) => console.error('Could not rebind workspace sync', error))
@@ -69,11 +73,11 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     arch: process.arch
   }))
   ipcMain.handle('privacy:get-state', () => projectPrivacy.getProjectPrivacyState())
-  ipcMain.handle('privacy:setup', async (_event, password: unknown) => { const result = await projectPrivacy.setupProjectPrivacy(password); capabilities.refreshReminders(); return result })
+  ipcMain.handle('privacy:setup', async (_event, password: unknown, answers: unknown) => { const result = await projectPrivacy.setupProjectPrivacy(password, answers); capabilities.refreshReminders(); return result })
   ipcMain.handle('privacy:unlock', async (_event, password: unknown) => { const result = await projectPrivacy.unlockProjectPrivacy(password); capabilities.refreshReminders(); return result })
   ipcMain.handle('privacy:lock', () => { const result = projectPrivacy.lockProjectPrivacy(); capabilities.refreshReminders(); return result })
-  ipcMain.handle('privacy:recover', async (_event, code: unknown, password: unknown) => { const result = await projectPrivacy.recoverProjectPrivacy(code, password); capabilities.refreshReminders(); return result })
-  ipcMain.handle('privacy:rotate-recovery', (_event, password: unknown) => projectPrivacy.rotateProjectPrivacyRecoveryCode(password))
+  ipcMain.handle('privacy:recover', async (_event, answers: unknown, password: unknown) => { const result = await projectPrivacy.recoverProjectPrivacy(answers, password); capabilities.refreshReminders(); return result })
+  ipcMain.handle('privacy:set-security-questions', (_event, password: unknown, answers: unknown) => projectPrivacy.setProjectPrivacySecurityQuestions(password, answers))
   ipcMain.handle('privacy:change-password', (_event, currentPassword: unknown, newPassword: unknown) => projectPrivacy.changeProjectPrivacyPassword(currentPassword, newPassword))
   ipcMain.handle('privacy:set-project', (_event, projectId: unknown, isPrivate: unknown) => {
     const result = projectPrivacy.setProjectPrivate(projectId, isPrivate)
@@ -245,6 +249,9 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
   ipcMain.handle('reminders:save-card', (_event, cardId: unknown, specs: unknown) => {
     const result = storage.saveCardReminderSettings(cardId, specs)
     capabilities.refreshReminders()
+    if (result && typeof cardId === 'string') notifyEntityChanges([{
+      entityType: 'reminder_settings', entityId: cardId, operation: 'patch', fields: ['*']
+    }])
     return result
   })
   ipcMain.handle('habits:load-page', async (_event, start: unknown, end: unknown, projectIds: unknown, statisticsRange: unknown, statisticsEnd: unknown) => {
@@ -257,25 +264,35 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
   })
   ipcMain.handle('habits:create', async (_event, input: unknown) => {
     if (capabilities.kernelWriter) try { return await capabilities.kernelWriter.createHabit(input as import('../../shared/types').HabitInput) } catch (error) { console.error('[kernel] create habit fallback', error) }
-    return storage.createHabit(input)
+    const habit = storage.createHabit(input)
+    notifyEntityChanges([{ entityType: 'habit', entityId: habit.id, operation: 'upsert', projectId: habit.projectId, fields: ['*'] }])
+    return habit
   })
   ipcMain.handle('habits:update', async (_event, id: unknown, input: unknown) => {
     if (capabilities.kernelWriter && typeof id === 'string') try { return await capabilities.kernelWriter.updateHabit(id, input as import('../../shared/types').HabitInput) } catch (error) { console.error('[kernel] update habit fallback', error) }
-    return storage.updateHabit(id, input)
+    const habit = storage.updateHabit(id, input)
+    notifyEntityChanges([{ entityType: 'habit', entityId: habit.id, operation: 'patch', projectId: habit.projectId, fields: ['*'] }])
+    return habit
   })
   ipcMain.handle('habits:archive', async (_event, id: unknown) => {
     if (capabilities.kernelWriter && typeof id === 'string') try { return await capabilities.kernelWriter.setHabitLifecycle(id, true) } catch (error) { console.error('[kernel] archive habit fallback', error) }
-    return storage.archiveHabit(id)
+    const result = storage.archiveHabit(id)
+    if (result && typeof id === 'string') notifyEntityChanges([{ entityType: 'habit', entityId: id, operation: 'patch', fields: ['archivedAt'] }])
+    return result
   })
   ipcMain.handle('habits:delete', async (_event, id: unknown) => {
     if (capabilities.kernelWriter && typeof id === 'string') try { return await capabilities.kernelWriter.setHabitLifecycle(id, false) } catch (error) { console.error('[kernel] delete habit fallback', error) }
-    return storage.deleteHabit(id)
+    const result = storage.deleteHabit(id)
+    if (result && typeof id === 'string') notifyEntityChanges([{ entityType: 'habit', entityId: id, operation: 'delete', fields: ['deletedAt'] }])
+    return result
   })
   ipcMain.handle('habits:set-checkin', async (_event, habitId: unknown, date: unknown, value: unknown, note: unknown) => {
     if (capabilities.kernelWriter && typeof habitId === 'string' && typeof date === 'string' && typeof value === 'number' && typeof note === 'string') {
       try { return await capabilities.kernelWriter.setHabitCheckin(habitId, date, value, note) } catch (error) { console.error('[kernel] habit check-in fallback', error) }
     }
-    return storage.setHabitCheckin(habitId, date, value, note)
+    const checkin = storage.setHabitCheckin(habitId, date, value, note)
+    notifyEntityChanges([{ entityType: 'habit_checkin', entityId: `${checkin.habitId}:${checkin.date}`, operation: 'upsert', fields: ['value', 'completed', 'note', 'completedAt'] }])
+    return checkin
   })
   ipcMain.handle('global-cards:load-overdue', async (_event, query: unknown, cursor: unknown, limit: unknown) => {
     const scopedQuery = projectPrivacy.scopeProjectQuery(query)
@@ -360,7 +377,12 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
   })
   const patchSharedAppState = async (key: string, patch: unknown, fallback: () => boolean): Promise<boolean> => {
     if(capabilities.kernelWriter&&patch&&typeof patch==='object'&&!Array.isArray(patch))try{return await capabilities.kernelWriter.patchAppState(key,patch as Record<string,unknown>)}catch(error){console.error('[kernel] app state fallback',error)}
-    return fallback()
+    const result = fallback()
+    if (result) notifyEntityChanges([{
+      entityType: 'app_state', entityId: key, operation: 'patch',
+      fields: patch && typeof patch === 'object' && !Array.isArray(patch) ? Object.keys(patch) : ['*']
+    }])
+    return result
   }
   ipcMain.handle('settings:patch-display', (_event, patch: unknown) => patchSharedAppState('display_settings',patch,()=>storage.patchDisplaySettings(patch)))
   ipcMain.handle('settings:patch-inbox', (_event, patch: unknown) => patchSharedAppState('inbox_settings',patch,()=>storage.patchInboxSettings(patch)))
@@ -433,7 +455,7 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
 
   ipcMain.handle('boards:patch-page-filter-settings', async (_event, patch: unknown) => {
     const nowSettingsPatch = patch && typeof patch === 'object' && !Array.isArray(patch)
-      && Object.keys(patch as Record<string, unknown>).some((key) => key === 'nowSkippedUntil' || key === 'nowTodayDate' || key === 'nowTodayCardIds' || key === 'nowPrimaryCardId' || key === 'nowPrimaryExpiresAt')
+      && Object.keys(patch as Record<string, unknown>).some((key) => key === 'nowSkippedUntil' || key === 'nowTodayDate' || key === 'nowTodayCardIds' || key === 'nowBoardHeights' || key === 'nowPrimaryCardId' || key === 'nowPrimaryExpiresAt')
     if (nowSettingsPatch) return storage.patchPageFilterSettings(patch)
     if (capabilities.kernelWriter && patch && typeof patch === 'object' && !Array.isArray(patch)) try { return await capabilities.kernelWriter.patchAppState('page_filter_settings', patch as Record<string, unknown>) } catch(error) { console.error('[kernel] page filter settings fallback',error) }
     return storage.patchPageFilterSettings(patch)
@@ -572,6 +594,102 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     return result
   })
 
+  ipcMain.handle('cards:apply-mutation-batch', (_event, batch: unknown) => {
+    const typedBatch = batch && typeof batch === 'object' && !Array.isArray(batch)
+      ? batch as import('../../shared/types').CardMutationBatch
+      : { patches: [], creates: [] }
+    const result = storage.applyCardMutationBatch(batch)
+    const createdIds = new Set(typedBatch.creates.map((card) => card.id))
+    const positionedIds = new Set((typedBatch.positions || []).map((position) => position.id))
+    notifyEntityChanges([
+      ...result.cards.map((card) => ({
+        entityType: 'card' as const,
+        entityId: card.id,
+        operation: createdIds.has(card.id) ? 'upsert' as const : 'patch' as const,
+        boardId: card.boardId,
+        fields: createdIds.has(card.id)
+          ? ['*']
+          : [...new Set([
+              ...Object.keys(typedBatch.patches.find((item) => item.cardId === card.id)?.patch || {}),
+              ...(positionedIds.has(card.id) ? ['boardId', 'parentId', 'sort'] : [])
+            ])]
+      })),
+      ...result.deletedIds.map((entityId) => ({ entityType: 'card' as const, entityId, operation: 'delete' as const })),
+      ...result.affectedSourceTaskIds.map((entityId) => ({
+        entityType: 'card' as const, entityId, operation: 'patch' as const, fields: ['sourceNoteMissing']
+      })),
+      ...result.affectedRecurrenceTaskIds.map((entityId) => ({
+        entityType: 'card' as const, entityId, operation: 'patch' as const,
+        fields: ['repeatInstance', 'generatedByRuleId', 'triggerAt', 'repeatCycleInterval', 'repeatCycleUnit']
+      }))
+    ])
+    capabilities.refreshReminders()
+    return result
+  })
+
+  ipcMain.handle('workspace:apply-mutation-batch', (_event, batch: unknown) => {
+    const typedBatch = batch && typeof batch === 'object' && !Array.isArray(batch)
+      ? batch as import('../../shared/types').WorkspaceMutationBatch
+      : { cards: { patches: [], creates: [] } }
+    const result = storage.applyWorkspaceMutationBatch(batch)
+    const createdIds = new Set(typedBatch.cards.creates.map((card) => card.id))
+    const positionedIds = new Set((typedBatch.cards.positions || []).map((position) => position.id))
+    notifyEntityChanges([
+      ...(typedBatch.projectLifecycles || []).map((item) => ({
+        entityType: 'project' as const, entityId: item.projectId, operation: 'patch' as const,
+        fields: ['archivedAt', 'deletedAt']
+      })),
+      ...(typedBatch.projects || []).map((item) => ({
+        entityType: 'project' as const, entityId: item.projectId, operation: 'patch' as const,
+        fields: Object.keys(item.patch)
+      })),
+      ...(typedBatch.projectCreates || []).map((project) => ({
+        entityType: 'project' as const, entityId: project.id, operation: 'upsert' as const, fields: ['*']
+      })),
+      ...(typedBatch.boards || []).map((item) => ({
+        entityType: 'board' as const, entityId: item.boardId, operation: 'patch' as const,
+        fields: Object.keys(item.patch)
+      })),
+      ...(typedBatch.boardCreates || []).map((board) => ({
+        entityType: 'board' as const, entityId: board.id, operation: 'upsert' as const,
+        projectId: board.projectId, fields: ['*']
+      })),
+      ...(typedBatch.tags || []).map((item) => ({
+        entityType: 'tag' as const, entityId: item.tagId, operation: 'patch' as const,
+        fields: Object.keys(item.patch)
+      })),
+      ...(typedBatch.tagCreates || []).map((tag) => ({
+        entityType: 'tag' as const, entityId: tag.id, operation: 'upsert' as const, fields: ['*']
+      })),
+      ...(typedBatch.appStates || []).map((item) => ({
+        entityType: 'app_state' as const, entityId: item.key, operation: 'patch' as const,
+        fields: Object.keys(item.patch)
+      })),
+      ...result.permanentlyDeleted.map((item) => ({
+        entityType: item.type, entityId: item.id, operation: 'delete' as const, fields: ['*']
+      })),
+      ...result.cards.map((card) => ({
+        entityType: 'card' as const, entityId: card.id,
+        operation: createdIds.has(card.id) ? 'upsert' as const : 'patch' as const,
+        boardId: card.boardId,
+        fields: createdIds.has(card.id) ? ['*'] : [...new Set([
+          ...Object.keys(typedBatch.cards.patches.find((item) => item.cardId === card.id)?.patch || {}),
+          ...(positionedIds.has(card.id) ? ['boardId', 'parentId', 'sort'] : [])
+        ])]
+      })),
+      ...result.deletedIds.map((entityId) => ({ entityType: 'card' as const, entityId, operation: 'delete' as const })),
+      ...result.affectedSourceTaskIds.map((entityId) => ({
+        entityType: 'card' as const, entityId, operation: 'patch' as const, fields: ['sourceNoteMissing']
+      })),
+      ...result.affectedRecurrenceTaskIds.map((entityId) => ({
+        entityType: 'card' as const, entityId, operation: 'patch' as const,
+        fields: ['repeatInstance', 'generatedByRuleId', 'triggerAt', 'repeatCycleInterval', 'repeatCycleUnit']
+      }))
+    ])
+    capabilities.refreshReminders()
+    return result
+  })
+
   ipcMain.handle('cards:patch', async (_event, cardId: unknown, patch: unknown, expectedVersion: unknown) => {
     const typedId = typeof cardId === 'string' ? cardId : ''
     const typedPatch = patch && typeof patch === 'object' && !Array.isArray(patch)
@@ -605,14 +723,15 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     }
     if (['availableAt', 'dueAt', 'status', 'executionStatus', 'lifecycleStatus'].some((key) => key in typedPatch)) capabilities.refreshReminders()
     const fields = patch && typeof patch === 'object' && !Array.isArray(patch) ? Object.keys(patch) : ['*']
-    if (!usedKernel) notifyEntityChanges([{ entityType: 'card', entityId: result.card.id, operation: 'patch', boardId: result.card.boardId, fields }])
-    if (result.affectedSourceTaskIds?.length) notifyEntityChanges(result.affectedSourceTaskIds.map((entityId) => ({
+    const committedChanges: import('../../shared/types').RemoteEntityChange[] = []
+    if (!usedKernel) committedChanges.push({ entityType: 'card', entityId: result.card.id, operation: 'patch', boardId: result.card.boardId, fields })
+    committedChanges.push(...(result.affectedSourceTaskIds || []).map((entityId) => ({
       entityType: 'card' as const, entityId, operation: 'patch' as const, fields: ['sourceNoteMissing']
-    })))
-    if (result.affectedRecurrenceTaskIds?.length) notifyEntityChanges(result.affectedRecurrenceTaskIds.map((entityId) => ({
+    })), ...(result.affectedRecurrenceTaskIds || []).map((entityId) => ({
       entityType: 'card' as const, entityId, operation: 'patch' as const, boardId: result.card.boardId,
       fields: ['repeatInstance', 'generatedByRuleId', 'triggerAt', 'repeatCycleInterval', 'repeatCycleUnit']
     })))
+    notifyEntityChanges(committedChanges)
     return result
   })
   ipcMain.handle('recurrence:load-due-contexts', (_event, at: unknown) => storage.loadDueRecurrenceContexts(at))
@@ -626,11 +745,12 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     return result
   })
   ipcMain.handle('boards:delete-cards', (_event, cardIds: unknown) => {
+    const existingIds = Array.isArray(cardIds)
+      ? storage.loadCardEntities(cardIds).map((card) => card.id)
+      : []
     const result = storage.deleteCards(cardIds)
     capabilities.refreshReminders()
-    notifyEntityChanges(Array.isArray(cardIds) ? cardIds.flatMap((id) => typeof id === 'string'
-      ? [{ entityType: 'card' as const, entityId: id, operation: 'delete' as const }]
-      : []) : [])
+    notifyEntityChanges(existingIds.map((entityId) => ({ entityType: 'card' as const, entityId, operation: 'delete' as const })))
     return result
   })
   ipcMain.handle('focus:record-credit', async (_event, record: unknown) => {

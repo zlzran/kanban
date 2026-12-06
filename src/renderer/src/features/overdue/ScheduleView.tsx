@@ -15,6 +15,7 @@ import { mergeRepeatedCards } from '../boards/cardDisplayUtils'
 import { AutoLoadMore } from '../../components/AutoLoadMore'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
 import { usePagedCardExecutionFacts } from '../../hooks/usePagedCardExecutionFacts'
+import { useCommittedCardOverlay } from '../../hooks/useCommittedCardOverlay'
 
 // The agenda can contain thousands of scheduled cards; rendering one card component
 // per row at once freezes the view. Cap the initial render and page in more on
@@ -101,9 +102,16 @@ function layoutCalendarTimeEntries(entries: CalendarEntry[], hourHeight: number)
     // repeated entries sort earlier. Prefer ordinary persisted cards, then
     // generated instances, and show virtual previews last.
     const displayPriority = (item: typeof group[number]): number => {
-      if (item.entry.card && !item.entry.card.repeatInstance) return 0
-      if (item.entry.card) return 1
-      return 2
+      // A card created from the calendar owns an explicit start-to-due range.
+      // Keep it visible ahead of point-in-time start/due markers sharing the
+      // same half-hour bucket. Otherwise a single visible range card can move
+      // into "+N" after refresh because several unrelated deadline markers
+      // are counted in the same internal pagination group.
+      if (item.entry.kind === 'range' && item.entry.card && !item.entry.card.repeatInstance) return 0
+      if (item.entry.card && !item.entry.card.repeatInstance) return 1
+      if (item.entry.kind === 'range' && item.entry.card) return 2
+      if (item.entry.card) return 3
+      return 4
     }
     const ordered = [...group].sort((left, right) => displayPriority(left) - displayPriority(right)
       || left.top - right.top || left.entry.id.localeCompare(right.entry.id))
@@ -397,40 +405,22 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     return () => window.removeEventListener('yishankanban:schedule-tab-request', handleRequestedTab)
   }, [onActiveTabChange, onScheduleTabChange])
   const [calendarQueryCards, setCalendarQueryCards] = useState<BoardCard[]>([])
-  // A newly created calendar card must be visible before the SQLite range
-  // query has caught up. Keep it separate from the query result because a
-  // query-generation reset intentionally clears calendarQueryCards.
+  useCommittedCardOverlay(setCalendarQueryCards)
+  useCommittedCardOverlay(setCalendarQueryCards)
+  // A newly committed calendar card must remain visible until the next bounded
+  // SQLite range query includes it. This is a post-commit overlay, not an
+  // optimistic entity: the creation callback receives the authoritative row.
   const [optimisticCalendarCards, setOptimisticCalendarCards] = useState<BoardCard[]>([])
+  useCommittedCardOverlay(setOptimisticCalendarCards)
   const [calendarQueryBoards, setCalendarQueryBoards] = useState<BoardShell[]>([])
   const [calendarQueryLoading, setCalendarQueryLoading] = useState(false)
   const [overdueQueryCards, setOverdueQueryCards] = useState<BoardCard[]>([])
+  useCommittedCardOverlay(setOverdueQueryCards)
+  useCommittedCardOverlay(setOverdueQueryCards)
   const [overdueQueryBoards, setOverdueQueryBoards] = useState<BoardShell[]>([])
   const [overdueTotal, setOverdueTotal] = useState(0)
   const [overdueCursor, setOverdueCursor] = useState<GlobalCardPageCursor | null>(null)
   const [overdueLoading, setOverdueLoading] = useState(false)
-  useEffect(() => {
-    const applyMutation = (event: Event): void => {
-      const incoming = (event as CustomEvent<BoardCard>).detail
-      if (!incoming?.id) return
-      const replace = (current: BoardCard[]): BoardCard[] => {
-        const index = current.findIndex((card) => card.id === incoming.id)
-        if (index < 0 || (current[index].recordVersion || 0) > (incoming.recordVersion || 0)) return current
-        const next = [...current]
-        next[index] = incoming
-        return next
-      }
-      setCalendarQueryCards(replace)
-      setOptimisticCalendarCards(replace)
-      setOverdueQueryCards(replace)
-      setScheduleQueryCards(replace)
-      // A local committed write can move a row into or out of Schedule or
-      // Overdue and can invalidate both the full total and cursor. Reuse the
-      // same bounded-query generation reset used for remote changes.
-      setRemoteQueryVersion((version) => version + 1)
-    }
-    window.addEventListener('yishankanban:card-mutated', applyMutation)
-    return () => window.removeEventListener('yishankanban:card-mutated', applyMutation)
-  }, [])
   const scheduleCandidateCards = useMemo(() => {
     if (scheduleTab === 'schedule') return []
     if (scheduleTab === 'calendar') {
@@ -438,8 +428,8 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
       // is intentionally not consulted here because it can contain a paged or
       // older copy without the schedule fields returned by this query.
       const byId = new Map(calendarQueryCards.map((card) => [card.id, card]))
-      // A just-created card is the sole exception until SQLite confirms the
-      // exact persisted start/due pair.
+      // A just-committed card bridges an older in-flight range page until a
+      // newer bounded query acknowledges the exact persisted row.
       optimisticCalendarCards.forEach((card) => byId.set(card.id, card))
       return [...byId.values()]
     }
@@ -752,7 +742,7 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
       if (calendarQueryGenerationRef.current === generation) calendarQueryGenerationRef.current += 1
       if (pageTimer !== null) window.clearTimeout(pageTimer)
     }
-  }, [calendarQuery, calendarQueryVersion, calendarStructuralVersion, scheduleTab])
+  }, [calendarQuery, calendarQueryVersion, calendarStructuralVersion, remoteQueryVersion, scheduleTab])
   const [calendarCards, setCalendarCards] = useState<BoardCard[]>([])
   useEffect(() => {
     if (scheduleTab !== 'calendar') {
@@ -779,8 +769,12 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
           const time = new Date(value).getTime()
           return time >= rangeStart && time <= rangeEnd
         })
-        if (intersectsRange && (!calendarBoardIds || calendarBoardIds.has(card.boardId))
-          && matchesViewFilter(card, calendarFilter, calendarFlaggedOnly)) matches.push(card)
+        // The bounded SQLite query is authoritative for project, status and
+        // importance filters. Do not apply those filters again here: execution
+        // facts and board shells hydrate asynchronously, so a second renderer
+        // pass could remove the only matching card until those caches caught
+        // up (or indefinitely when its kanban was not resident).
+        if (intersectsRange) matches.push(card)
       }
       if (index >= scheduleCandidateCards.length) {
         if (!cancelled) setCalendarCards((current) => preserveUnchangedCardArray(current, matches))
@@ -796,9 +790,10 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
       cancelled = true
       if (chunkTimer !== null) window.clearTimeout(chunkTimer)
     }
-  }, [calendarBoardIds, calendarFilter, calendarFlaggedOnly, calendarRange, mergeRepeats.calendar, pageExecutionFacts, scheduleCandidateCards, scheduleTab])
+  }, [calendarRange, mergeRepeats.calendar, scheduleCandidateCards, scheduleTab])
   const [agendaLimit, setAgendaLimit] = useState(AGENDA_PAGE_SIZE)
   const [scheduleQueryCards, setScheduleQueryCards] = useState<BoardCard[]>([])
+  useCommittedCardOverlay(setScheduleQueryCards)
   useEffect(() => {
     const belongsToVisibleCalendar = (card: BoardCard): boolean => {
       if (card.status === 'deleted' || card.lifecycleStatus !== 'normal' || card.kind === 'note' || card.isDirectory) return false
@@ -816,12 +811,11 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
         return time >= rangeStart && time <= rangeEnd
       })
     }
-    const refreshCalendarEntities = (cardIds: string[], waitForCreate = false): void => {
+    const refreshCalendarEntities = (cardIds: string[]): void => {
       const ids = [...new Set(cardIds.filter(Boolean))]
       if (!ids.length) return
       const refresh = async (): Promise<void> => {
         const entities = await workspaceRepository.loadCardEntities(ids)
-        const entitiesById = new Map(entities.map((card) => [card.id, card]))
         setCalendarQueryCards((current) => {
           const nextById = new Map(current.map((card) => [card.id, card]))
           ids.forEach((id) => nextById.delete(id))
@@ -830,16 +824,13 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
           })
           return preserveUnchangedCardArray(current, [...nextById.values()])
         })
-        setOptimisticCalendarCards((current) => current.filter((card) => {
-          if (!ids.includes(card.id)) return true
-          const persisted = entitiesById.get(card.id)
-          return !persisted || persisted.availableAt !== card.availableAt || persisted.dueAt !== card.dueAt
-        }))
+        // Do not release a newly-created optimistic row merely because the
+        // exact entity can be read back. A range query that began before the
+        // create may still finish afterward and replace calendarQueryCards
+        // with a stale page that does not contain the new id. Only the full
+        // bounded calendar query above may acknowledge and release it.
       }
-      // The calendar-create event is optimistic and precedes persistence;
-      // ordinary mutation and remote-change events are published after commit.
-      const ready = waitForCreate ? workspaceRepository.flushPendingWrites() : Promise.resolve()
-      void ready.then(refresh).catch((error) => console.error('刷新日历卡片失败', error))
+      void refresh().catch((error) => console.error('刷新日历卡片失败', error))
     }
     const applyCreatedCalendarCard = (event: Event): void => {
       const card = (event as CustomEvent<BoardCard>).detail
@@ -849,23 +840,6 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
         byId.set(card.id, card)
         return [...byId.values()]
       })
-      refreshCalendarEntities([card.id], true)
-    }
-    const applyMutation = (event: Event): void => {
-      const card = (event as CustomEvent<BoardCard>).detail
-      if (!card?.id) return
-      const replaceCard = (current: BoardCard[]): BoardCard[] => {
-        const index = current.findIndex((candidate) => candidate.id === card.id)
-        if (index < 0 || current[index] === card) return current
-        const next = [...current]
-        next[index] = card
-        return next
-      }
-      setScheduleQueryCards(replaceCard)
-      setOverdueQueryCards(replaceCard)
-      // Calendar never consumes the shared/event card object. Re-read only
-      // this entity from SQLite; its former and current day are then the only
-      // calendar groups whose entry arrays can change.
       refreshCalendarEntities([card.id])
     }
     const applyRemoteMutation = (event: Event): void => {
@@ -873,11 +847,9 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
       refreshCalendarEntities(changes.filter((change) => change.entityType === 'card').map((change) => change.entityId))
     }
     window.addEventListener('yishankanban:calendar-card-created', applyCreatedCalendarCard)
-    window.addEventListener('yishankanban:card-mutated', applyMutation)
     window.addEventListener('yishankanban:entities-changed', applyRemoteMutation)
     return () => {
       window.removeEventListener('yishankanban:calendar-card-created', applyCreatedCalendarCard)
-      window.removeEventListener('yishankanban:card-mutated', applyMutation)
       window.removeEventListener('yishankanban:entities-changed', applyRemoteMutation)
     }
   }, [calendarBoardIds, calendarFilter, calendarFlaggedOnly, calendarRange, pageExecutionFacts])

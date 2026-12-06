@@ -1,11 +1,15 @@
-import { lazy, memo, Suspense, useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import type { BoardCard, StoredNoteDocument } from '../../../../shared/types'
 import { localize } from '../../contexts/LanguageContext'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
 
 let noteBlockEditorModule: Promise<typeof import('./NoteBlockEditor')> | null = null
+let loadedNoteBlockEditorModule: typeof import('./NoteBlockEditor') | null = null
 const loadNoteBlockEditor = (): Promise<typeof import('./NoteBlockEditor')> => {
-  noteBlockEditorModule ||= import('./NoteBlockEditor')
+  noteBlockEditorModule ||= import('./NoteBlockEditor').then((module) => {
+    loadedNoteBlockEditorModule = module
+    return module
+  })
   return noteBlockEditorModule
 }
 
@@ -14,26 +18,25 @@ export function preloadNoteBlockEditor(): Promise<void> {
   return loadNoteBlockEditor().then(() => undefined)
 }
 
-const NoteBlockEditor = lazy(async () => {
-  const module = await loadNoteBlockEditor()
-  return { default: module.NoteBlockEditor }
-})
-
 export const NoteEditorHost = memo(function NoteEditorHost(props: {
   noteId: string
+  autoFocusAtEnd?: boolean
   boundTaskRootParentId?: string | null
-  onCreateBoundTask?: (title: string, content: string, blockId: string, parentTaskId: string | null) => BoardCard | null
-  onMoveBoundTask?: (taskId: string, parentTaskId: string | null) => void
+  onCreateBoundTask?: (title: string, content: string, blockId: string, parentTaskId: string | null) => Promise<BoardCard | null>
+  onMoveBoundTask?: (taskId: string, parentTaskId: string | null) => Promise<boolean>
   onOpenVersionHistory?: () => void
 }): React.JSX.Element {
   const [document, setDocument] = useState<StoredNoteDocument | null>(null)
+  const [Editor, setEditor] = useState(() => loadedNoteBlockEditorModule?.NoteBlockEditor || null)
   const [loadingFailed, setLoadingFailed] = useState(false)
 
   useEffect(() => {
     let active = true
     // Load the editor chunk and document in parallel. The old modal path
     // started importing the editor only after SQLite returned the document.
-    void preloadNoteBlockEditor().catch(() => { if (active) setLoadingFailed(true) })
+    void loadNoteBlockEditor().then((module) => {
+      if (active) setEditor(() => module.NoteBlockEditor)
+    }).catch(() => { if (active) setLoadingFailed(true) })
     let generation = 0
     const load = (): void => {
       const request = ++generation
@@ -71,15 +74,15 @@ export const NoteEditorHost = memo(function NoteEditorHost(props: {
     }
   }, [props.noteId])
 
-  if (!document && !loadingFailed) return <div className="note-editor-loading" role="status">
-    {localize('正在加载笔记…', 'Loading note…')}
+  if ((!document || !Editor) && !loadingFailed) return <div className="note-editor-loading" role="status">
+    {document
+      ? localize('正在加载块编辑器…', 'Loading block editor…')
+      : localize('正在加载笔记…', 'Loading note…')}
   </div>
 
-  if (document) return <div className="note-editor-host"><Suspense fallback={<div className="note-editor-loading" role="status">
-    {localize('正在加载块编辑器…', 'Loading block editor…')}
-  </div>}><NoteBlockEditor key={`${props.noteId}:blocks`} noteId={props.noteId}
-    boundTaskRootParentId={props.boundTaskRootParentId} onCreateBoundTask={props.onCreateBoundTask}
-    onMoveBoundTask={props.onMoveBoundTask} onOpenVersionHistory={props.onOpenVersionHistory} source={document} /></Suspense></div>
+  if (document && Editor) return <div className="note-editor-host"><Editor key={`${props.noteId}:blocks`} noteId={props.noteId}
+    autoFocusAtEnd={props.autoFocusAtEnd} boundTaskRootParentId={props.boundTaskRootParentId} onCreateBoundTask={props.onCreateBoundTask}
+    onMoveBoundTask={props.onMoveBoundTask} onOpenVersionHistory={props.onOpenVersionHistory} source={document} /></div>
 
   return <div className="note-editor-host"><span className="note-block-load-error">
     {localize('无法加载块笔记，请重试', 'Could not load the block note. Please try again.')}

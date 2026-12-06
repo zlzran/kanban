@@ -54,7 +54,7 @@ export function ProjectManagerModal({ projects, onClose, onAdd, onRename, onReor
               }} />
             {project.deletedAt
               ? <button className="project-restore-button" onClick={() => onRestore(project.id)}>{localize("恢复", "Restore")}</button>
-              : <button className="project-delete-button" onClick={() => onDelete(project)}>{localize("取消", "Cancel")}</button>}
+              : <button className="project-delete-button" onClick={() => onDelete(project)}>{localize("删除", "Delete")}</button>}
           </div>)}
           {orderedProjects.length === 0 && <div className="project-list-empty">{localize("暂无项目", "No projects")}</div>}
         </div>

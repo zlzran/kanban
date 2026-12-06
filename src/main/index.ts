@@ -211,7 +211,7 @@ app.whenReady().then(async () => {
           projectId: event.projectId,
           boardId: event.kanbanId,
           fields: event.changedFields
-        }])
+        }], true)
       }
     })
     console.info('[kernel] development project, kanban, Tag, and ordinary task writes enabled')

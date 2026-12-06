@@ -51,10 +51,17 @@ func (repository *Repository) ListChildCards(parentID string, cursor *CardCursor
 	if limit > 100 {
 		limit = 100
 	}
-	var kanbanID string
-	if err := repository.db.QueryRow(`SELECT board_id FROM cards WHERE id=?`, parentID).Scan(&kanbanID); err != nil {
+	var kanbanID, childMode string
+	var repeatEnabled bool
+	if err := repository.db.QueryRow(`SELECT board_id,repeat_enabled,child_mode FROM cards WHERE id=?`, parentID).
+		Scan(&kanbanID, &repeatEnabled, &childMode); err != nil {
 		return CardPage{}, ErrInvalidCardPage
 	}
+	// Parallel recurrence instances are independent work. Put the newest
+	// occurrence first so a long-running daily rule does not bury today's task
+	// behind months of unfinished history. Serial recurrence keeps oldest-first
+	// ordering because the earliest unfinished instance is its executable one.
+	descending := repeatEnabled && childMode != "serial"
 	qualification, parameters, err := cardQualification(query, "c", "b")
 	if err != nil {
 		return CardPage{}, err
@@ -65,10 +72,18 @@ func (repository *Repository) ListChildCards(parentID string, cursor *CardCursor
 	args = append(args, parameters...)
 	pageQuery := `SELECT c.id,c.sort` + base
 	if cursor != nil {
-		pageQuery += ` AND (c.sort>? OR (c.sort=? AND c.id>?))`
+		if descending {
+			pageQuery += ` AND (c.sort<? OR (c.sort=? AND c.id<?))`
+		} else {
+			pageQuery += ` AND (c.sort>? OR (c.sort=? AND c.id>?))`
+		}
 		args = append(args, cursor.Sort, cursor.Sort, cursor.ID)
 	}
-	rows, err := repository.db.Query(pageQuery+` ORDER BY c.sort,c.id LIMIT ?`, append(args, limit+1)...)
+	order := ` ORDER BY c.sort,c.id LIMIT ?`
+	if descending {
+		order = ` ORDER BY c.sort DESC,c.id DESC LIMIT ?`
+	}
+	rows, err := repository.db.Query(pageQuery+order, append(args, limit+1)...)
 	if err != nil {
 		return CardPage{}, fmt.Errorf("list child cards: %w", err)
 	}

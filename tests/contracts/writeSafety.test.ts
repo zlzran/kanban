@@ -69,10 +69,12 @@ test('late results from superseded writes cannot clear newer field failures', as
 
 test('workspace switches discard cached versions and ignore late old-workspace refreshes', async () => {
   const versions: Array<number | undefined> = []
+  let rendererMutationEvents = 0
   let databaseVersion = 10
   let rejectNext = false
   let resolveOldRead!: (cards: ReturnType<typeof cardFixture>[]) => void
   const events = new EventTarget()
+  events.addEventListener('yishankanban:card-mutated', () => { rendererMutationEvents += 1 })
   const previousWindow = globalThis.window
   globalThis.window = Object.assign(events, { api: {
     patchCard: async (_id: string, _patch: unknown, version?: number) => {
@@ -102,6 +104,7 @@ test('workspace switches discard cached versions and ignore late old-workspace r
     await assert.rejects(workspaceRepository.flushPendingWrites())
     await workspaceRepository.patchCard('card-1', { title: 'saved retry', content: 'combined retry' }, 2)
     await workspaceRepository.flushPendingWrites()
+    assert.equal(rendererMutationEvents, 0, 'the renderer adapter must not publish a second mutation bus')
   } finally {
     resetWorkspaceWriteCache()
     globalThis.window = previousWindow

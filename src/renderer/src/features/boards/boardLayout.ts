@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react'
+import { useLayoutEffect, useState, type CSSProperties, type RefObject } from 'react'
 import type { BoardState } from '../../../../shared/types'
 
 export interface BoardLayoutOptions {
@@ -33,4 +33,19 @@ export function boardLayoutStyle({
     '--board-row-width': boardRowWidth,
     '--board-gap': `${boardGap}px`
   } as CSSProperties
+}
+
+/** Tracks the same available height used by every ordinary kanban column. */
+export function useBoardViewportHeight(viewportRef: RefObject<HTMLDivElement | null>): number {
+  const [height, setHeight] = useState(0)
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current
+    if (!viewport) return
+    const update = (): void => setHeight(viewport.clientHeight)
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(viewport)
+    return () => observer.disconnect()
+  }, [viewportRef])
+  return height
 }

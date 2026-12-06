@@ -1,4 +1,5 @@
 import { test, expect } from './fixtures'
+import { cardFixture } from '../contracts/cardFixture'
 
 test('macOS runtime exposes the product name instead of Electron', async ({ electronApp }) => {
   const identity = await electronApp.evaluate(({ app }) => ({ name: app.getName(), processTitle: process.title }))
@@ -62,6 +63,76 @@ test('calendar-created card remains after a renderer reload', async ({ mainPage 
   await mainPage.getByRole('button', { name: '日历', exact: true }).click()
   await mainPage.getByRole('navigation', { name: '日历范围' }).getByRole('button', { name: '今天' }).click()
   await expect(mainPage.getByText('日历持久化回归测试')).toBeVisible()
+})
+
+test('calendar creation stays visible when active filters would otherwise hide the new card', async ({ mainPage }) => {
+  await mainPage.evaluate(async () => {
+    const state = await window.api.loadBoards()
+    await window.api.patchPageFilterSettings({
+      calendarFilter: { ...state.pageFilterSettings.calendarFilter, waiting: false, in_progress: false },
+      calendarFlaggedOnly: true
+    })
+  })
+  await mainPage.reload()
+  await mainPage.getByRole('button', { name: '计划' }).click()
+  await mainPage.getByRole('button', { name: '日历', exact: true }).click()
+  await mainPage.getByRole('navigation', { name: '日历范围' }).getByRole('button', { name: '今天' }).click()
+  await mainPage.locator('.calendar-grid-add-slots button').first().click()
+  const dialog = mainPage.getByRole('dialog', { name: '添加日历卡片' })
+  await dialog.getByPlaceholder('输入卡片标题').fill('日历筛选创建回归测试')
+  await dialog.getByRole('button', { name: '确认添加' }).click()
+  await expect(mainPage.getByText('日历筛选创建回归测试')).toBeVisible()
+
+  await expect.poll(async () => mainPage.evaluate(async () => {
+    const state = await window.api.loadBoards()
+    const card = state.boards.flatMap((board) => board.cards).find((item) => item.title === '日历筛选创建回归测试')
+    return {
+      flagged: card?.flagged,
+      waiting: state.pageFilterSettings.calendarFilter.waiting,
+      inProgress: state.pageFilterSettings.calendarFilter.in_progress
+    }
+  })).toEqual({ flagged: true, waiting: true, inProgress: true })
+
+  // Keep the assertion beyond the old-query handoff window. Previously the
+  // optimistic row was released after the narrow read, then an older range
+  // query could overwrite the list and make the card disappear.
+  await mainPage.waitForTimeout(2_000)
+  await expect(mainPage.getByText('日历筛选创建回归测试')).toBeVisible()
+  await mainPage.reload()
+  await mainPage.getByRole('button', { name: '计划' }).click()
+  await mainPage.getByRole('button', { name: '日历', exact: true }).click()
+  await mainPage.getByRole('navigation', { name: '日历范围' }).getByRole('button', { name: '今天' }).click()
+  await expect(mainPage.getByText('日历筛选创建回归测试')).toBeVisible()
+})
+
+test('calendar range card remains visible after reload beside dense point events', async ({ mainPage }) => {
+  const start = new Date()
+  start.setHours(0, 0, 0, 0)
+  const timestamp = new Date().toISOString()
+  await mainPage.evaluate((cards) => window.api.createCards(cards), Array.from({ length: 5 }, (_, index) => cardFixture({
+    id: `calendar-point-${index + 1}`,
+    boardId: '__yishankanban_inbox__',
+    title: `日历截止点 ${index + 1}`,
+    availableAt: null,
+    dueAt: new Date(start.getTime() + (31 + index) * 60_000).toISOString(),
+    createdAt: timestamp,
+    updatedAt: timestamp
+  })))
+  await mainPage.reload()
+  await mainPage.getByRole('button', { name: '计划' }).click()
+  await mainPage.getByRole('button', { name: '日历', exact: true }).click()
+  await mainPage.getByRole('navigation', { name: '日历范围' }).getByRole('button', { name: '今天' }).click()
+  await mainPage.locator('.calendar-grid-add-slots button').first().click()
+  const dialog = mainPage.getByRole('dialog', { name: '添加日历卡片' })
+  await dialog.getByPlaceholder('输入卡片标题').fill('日历区间刷新回归测试')
+  await dialog.getByRole('button', { name: '确认添加' }).click()
+  await expect(mainPage.getByText('日历区间刷新回归测试')).toBeVisible()
+
+  await mainPage.reload()
+  await mainPage.getByRole('button', { name: '计划' }).click()
+  await mainPage.getByRole('button', { name: '日历', exact: true }).click()
+  await mainPage.getByRole('navigation', { name: '日历范围' }).getByRole('button', { name: '今天' }).click()
+  await expect(mainPage.getByText('日历区间刷新回归测试')).toBeVisible()
 })
 
 test('project-filtered calendar creation waits for and persists to the project inbox', async ({ mainPage }) => {

@@ -46,6 +46,7 @@ const CardTimeFields = forwardRef<CardTimeFieldsHandle, CardTimeFieldsProps>(fun
   const [validationError, setValidationError] = useState('')
   const [reminders, setReminders] = useState<CardReminderSpec[]>([])
   const [remindersLoading, setRemindersLoading] = useState(true)
+  const [remindersSaving, setRemindersSaving] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -124,12 +125,12 @@ const CardTimeFields = forwardRef<CardTimeFieldsHandle, CardTimeFieldsProps>(fun
   }
 
   function toggleReminder(spec: CardReminderSpec): void {
-    if (!validateAndCommit()) return
+    if (remindersSaving || !validateAndCommit()) return
     const key = `${spec.anchor}:${spec.offsetMinutes}`
     const next = reminders.some((item) => `${item.anchor}:${item.offsetMinutes}` === key)
       ? reminders.filter((item) => `${item.anchor}:${item.offsetMinutes}` !== key)
       : [...reminders, spec]
-    setReminders(next)
+    setRemindersSaving(true)
     void workspaceRepository.flushPendingWrites()
       .then(() => workspaceRepository.saveCardReminderSettings(card.id, next))
       .then((saved) => {
@@ -139,7 +140,8 @@ const CardTimeFields = forwardRef<CardTimeFieldsHandle, CardTimeFieldsProps>(fun
           .then((status) => status.authorization === 'not_determined' ? window.api.requestReminderPermission() : undefined)
           .catch((error) => console.error('检查系统提醒权限失败', error))
       })
-      .catch((error) => { console.error('保存卡片提醒失败', error); setReminders(reminders) })
+      .catch((error) => { console.error('保存卡片提醒失败', error) })
+      .finally(() => setRemindersSaving(false))
   }
 
   const startReminderAvailable = startEnabled || Boolean(card.repeatEnabled && card.repeatStart)
@@ -195,7 +197,7 @@ const CardTimeFields = forwardRef<CardTimeFieldsHandle, CardTimeFieldsProps>(fun
           const spec: CardReminderSpec = { anchor, offsetMinutes }
           const selected = reminders.some((item) => item.anchor === anchor && item.offsetMinutes === offsetMinutes)
           return <button type="button" key={`${anchor}:${offsetMinutes}`} className={selected ? 'selected' : ''}
-            disabled={remindersLoading || disabled} aria-pressed={selected} onClick={() => toggleReminder(spec)}>
+            disabled={remindersLoading || remindersSaving || disabled} aria-pressed={selected} onClick={() => toggleReminder(spec)}>
             {reminderLabel(anchor, offsetMinutes)}
           </button>
         })}

@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures'
 import { DatabaseSync } from 'node:sqlite'
 
-test('enabling recurrence from a query-backed Now card saves the rule before its instances', async ({ mainPage }) => {
+test('enabling recurrence from a query-backed Today card saves the rule before its instances', async ({ mainPage, electronApp }) => {
   await mainPage.getByRole('button', { name: '添加项目' }).click()
   const projectTitle = mainPage.getByRole('textbox', { name: '重命名项目' })
   await projectTitle.fill('现在重复测试')
@@ -23,7 +23,7 @@ test('enabling recurrence from a query-backed Now card saves the rule before its
     return card.id
   })
 
-  await mainPage.getByRole('button', { name: '现在', exact: true }).click()
+  await mainPage.getByRole('button', { name: '今天', exact: true }).click()
   const nowCard = mainPage.locator('.now-card', { hasText: '从现在开启重复' })
   await expect(nowCard).toBeVisible()
 
@@ -58,4 +58,11 @@ test('enabling recurrence from a query-backed Now card saves the rule before its
     return context?.board.cards.filter((card) => card.generatedByRuleId === id).length || 0
   }, cardId)
   expect(generatedCount).toBeGreaterThan(0)
+  // This regression intentionally mutates the live SQLite file from a second
+  // connection to simulate an unseen concurrent writer. Dispose the isolated
+  // window directly after verification instead of invoking the normal draft
+  // flush handshake against that artificial version skew.
+  await electronApp.evaluate(({ BrowserWindow }) => {
+    for (const window of BrowserWindow.getAllWindows()) window.destroy()
+  })
 })

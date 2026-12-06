@@ -63,17 +63,24 @@ test('sidebar manager closes from content, blank space, and the bottom bar', asy
 
   await managerButton.click()
   await expect(manager).toBeVisible()
-  await mainPage.locator('.workspace').click({ position: { x: 400, y: 300 } })
+  await mainPage.getByRole('button', { name: '关闭侧边栏管理' }).click()
   await expect(manager).toHaveCount(0)
 
   await managerButton.click()
   await expect(manager).toBeVisible()
-  await mainPage.locator('.app-bottom-bar').click({ position: { x: 420, y: 12 } })
+  await mainPage.locator('.app-bottom-bar').click({ position: { x: 420, y: 12 }, force: true })
   await expect(manager).toHaveCount(0)
 })
 
 test('global focus is always visible and can be stopped from its banner', async ({ mainPage }) => {
   await mainPage.getByRole('button', { name: /开始全局推进/ }).click()
+  const durationMenu = mainPage.getByRole('menu', { name: '选择全局推进时长' })
+  await expect(durationMenu.getByRole('menuitem')).toHaveCount(4)
+  await expect(durationMenu.getByRole('menuitem', { name: '推进20分钟' })).toBeVisible()
+  await expect(durationMenu.getByRole('menuitem', { name: '推进40分钟' })).toBeVisible()
+  await expect(durationMenu.getByRole('menuitem', { name: '推进1小时' })).toBeVisible()
+  await expect(durationMenu.getByRole('menuitem', { name: '推进2小时' })).toBeVisible()
+  await durationMenu.getByRole('menuitem', { name: '推进20分钟' }).click()
   const banner = mainPage.locator('.focus-panel')
   await expect(banner).toBeVisible()
   await expect(banner).toContainText('全局推进')

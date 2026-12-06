@@ -363,12 +363,35 @@ function boundTaskBindingsInDocument(document: ProseMirrorNode): Map<string, str
   return bindings
 }
 
-export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, onCreateBoundTask, onMoveBoundTask, onOpenVersionHistory }: {
+function focusEditorAtDocumentEnd(editor: Editor): void {
+  const document = editor.state.doc
+  let lastTextblockEnd: number | null = null
+  let lastContentBlockEnd: number | null = null
+  document.descendants((node, position, parent) => {
+    if (!node.isTextblock) return
+    const blockEnd = position + 1 + node.content.size
+    lastTextblockEnd = blockEnd
+    // Empty nested blocks (for example a blank list item) are real caret
+    // targets. Ignore only an empty top-level continuation paragraph.
+    if (node.content.size > 0 || node.type.name !== 'paragraph' || parent !== document) {
+      lastContentBlockEnd = blockEnd
+    }
+  })
+  const caretPosition = lastContentBlockEnd ?? lastTextblockEnd
+  const selection = caretPosition === null
+    ? TextSelection.atStart(document)
+    : TextSelection.near(document.resolve(caretPosition), -1)
+  editor.view.dispatch(editor.state.tr.setSelection(selection))
+  editor.view.focus()
+}
+
+export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundTaskRootParentId = null, onCreateBoundTask, onMoveBoundTask, onOpenVersionHistory }: {
   noteId: string
   source: StoredNoteDocument
+  autoFocusAtEnd?: boolean
   boundTaskRootParentId?: string | null
-  onCreateBoundTask?: (title: string, content: string, blockId: string, parentTaskId: string | null) => BoardCard | null
-  onMoveBoundTask?: (taskId: string, parentTaskId: string | null) => void
+  onCreateBoundTask?: (title: string, content: string, blockId: string, parentTaskId: string | null) => Promise<BoardCard | null>
+  onMoveBoundTask?: (taskId: string, parentTaskId: string | null) => Promise<boolean>
   onOpenVersionHistory?: () => void
 }): React.JSX.Element {
   const revisionRef = useRef(source.revision)
@@ -381,13 +404,25 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
   const compositionEndFrameRef = useRef<number | null>(null)
   const pendingReferenceNotificationRef = useRef(false)
   const editorInstanceRef = useRef<Editor | null>(null)
+  const initialFocusAppliedRef = useRef(false)
   const pendingBoundTaskCardsRef = useRef(new Map<string, BoardCard>())
+  const pendingCreatedBoundTasksRef = useRef(new Map<string, BoardCard>())
   const boundTaskCardsRef = useRef(new Map<string, BoardCard>())
   const boundTaskSyncTimersRef = useRef(new Map<string, number>())
   const boundTaskSyncFrameRef = useRef<number | null>(null)
   const syncingBoundTaskBlockIdsRef = useRef(new Set<string>())
   const creatingBoundTaskIdsRef = useRef(new Set<string>())
   const pendingBoundTaskCommitIdsRef = useRef(new Set<string>())
+  const pendingBoundTaskStatusMutationsRef = useRef(new Map<string, {
+    checked: boolean
+    reopenStatus: 'staged' | 'in_progress' | 'abandoned'
+  }>())
+  const pendingBoundTaskContentMutationsRef = useRef(new Map<string, {
+    blockId: string
+    title: string
+    content: string
+  }>())
+  const flushingBoundTaskMutationIdsRef = useRef(new Set<string>())
   const synchronizeBoundTasksRef = useRef<(editor: NonNullable<ReturnType<typeof useEditor>>) => void>(() => undefined)
   const finalizeTaskItemsRef = useRef<(editor: NonNullable<ReturnType<typeof useEditor>>, blockId: string | null) => void>(() => undefined)
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error'>('saved')
@@ -553,8 +588,60 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
     document: editorJsonToBlockDocument(noteId, editor.getJSON()),
     markdownProjection: editor.getMarkdown(),
     plainTextProjection: editor.getText({ blockSeparator: '\n' }),
-    ...(includeRevision ? { expectedRevision: revisionRef.current } : {})
+    ...(includeRevision ? { expectedRevision: revisionRef.current } : {}),
+    ...(pendingCreatedBoundTasksRef.current.size
+      ? { createdBoundTasks: [...pendingCreatedBoundTasksRef.current.values()] }
+      : {})
   }), [noteId])
+
+  const acknowledgeCreatedBoundTasks = useCallback((input: SaveNoteBlockDocumentInput): void => {
+    for (const card of input.createdBoundTasks || []) {
+      if (pendingCreatedBoundTasksRef.current.get(card.id) === card) pendingCreatedBoundTasksRef.current.delete(card.id)
+    }
+  }, [])
+
+  const flushPendingBoundTaskMutations = useCallback((): void => {
+    const taskIds = new Set([
+      ...pendingBoundTaskStatusMutationsRef.current.keys(),
+      ...pendingBoundTaskContentMutationsRef.current.keys()
+    ])
+    for (const taskId of taskIds) {
+      if (flushingBoundTaskMutationIdsRef.current.has(taskId)) continue
+      const statusMutation = pendingBoundTaskStatusMutationsRef.current.get(taskId)
+      const contentMutation = pendingBoundTaskContentMutationsRef.current.get(taskId)
+      const source = boundTaskCardsRef.current.get(taskId)
+      if (!source) continue
+      flushingBoundTaskMutationIdsRef.current.add(taskId)
+      if (contentMutation) syncingBoundTaskBlockIdsRef.current.add(contentMutation.blockId)
+      void workspaceRepository.patchCard(taskId, {
+        ...(statusMutation ? {
+          status: statusMutation.checked ? 'done' as const : statusMutation.reopenStatus,
+          executionStatus: statusMutation.checked ? 'done' as const : statusMutation.reopenStatus === 'abandoned' ? 'paused' as const : statusMutation.reopenStatus,
+          statusChangedAt: new Date().toISOString()
+        } : {}),
+        ...(contentMutation ? {
+          title: contentMutation.title,
+          titleAutoGenerated: false,
+          content: contentMutation.content
+        } : {})
+      }, source.recordVersion).then((result) => {
+        boundTaskCardsRef.current.set(taskId, result.card)
+        if (statusMutation && pendingBoundTaskStatusMutationsRef.current.get(taskId) === statusMutation) {
+          pendingBoundTaskStatusMutationsRef.current.delete(taskId)
+        }
+        if (contentMutation && pendingBoundTaskContentMutationsRef.current.get(taskId) === contentMutation) {
+          pendingBoundTaskContentMutationsRef.current.delete(taskId)
+        }
+      }).catch((error) => {
+        console.error('Mirror note todo to task failed', error)
+        // Keep the mutation queued for the next successful document save.
+        setSaveState('error')
+      }).finally(() => {
+        flushingBoundTaskMutationIdsRef.current.delete(taskId)
+        if (contentMutation) syncingBoundTaskBlockIdsRef.current.delete(contentMutation.blockId)
+      })
+    }
+  }, [])
 
   const captureBoundTaskChecks = useCallback((currentEditor: NonNullable<ReturnType<typeof useEditor>>, synchronize: boolean): void => {
     const next = new Map<string, boolean>()
@@ -581,18 +668,10 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
       return true
     })
     boundTaskCheckedRef.current = next
-    for (const [taskId, mutation] of mutations) {
-      // Let the authoritative note document commit first. The subsequent task
-      // patch then observes the new revision and becomes an idempotent mirror
-      // instead of racing the note autosave with a second document revision.
-      window.setTimeout(() => {
-        void workspaceRepository.patchCard(taskId, {
-          status: mutation.checked ? 'done' : mutation.reopenStatus,
-          executionStatus: mutation.checked ? 'done' : mutation.reopenStatus === 'abandoned' ? 'paused' : mutation.reopenStatus,
-          statusChangedAt: new Date().toISOString()
-        }).catch(() => undefined)
-      }, SAVE_DELAY_MS + 150)
-    }
+    // These mutations are intentionally not submitted here. The note document
+    // is the source side of the binding and must commit first; the latest
+    // successful document save flushes this queue.
+    for (const [taskId, mutation] of mutations) pendingBoundTaskStatusMutationsRef.current.set(taskId, mutation)
   }, [noteId])
 
   const processDocumentUpdate = useCallback((updatedEditor: NonNullable<ReturnType<typeof useEditor>>): void => {
@@ -627,7 +706,9 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
       // effect has installed the ref. Re-run at the actual typing debounce so
       // non-empty todos never depend on Enter or blur to create their task.
       synchronizeBoundTasksRef.current(updatedEditor)
-      void workspaceRepository.saveNoteBlockDocument(noteId, buildSaveInput(updatedEditor)).then((saved) => {
+      const saveInput = buildSaveInput(updatedEditor)
+      void workspaceRepository.saveNoteBlockDocument(noteId, saveInput).then((saved) => {
+        acknowledgeCreatedBoundTasks(saveInput)
         revisionRef.current = saved.revision
         // An earlier save can finish while the IME is still composing the
         // next character. Updating React state at that point rerenders the
@@ -638,6 +719,7 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
           && !compositionActiveRef.current && !updatedEditor.view.composing) {
           dirtyRef.current = false
           setSaveState('saved')
+          flushPendingBoundTaskMutations()
         }
         if (compositionActiveRef.current || updatedEditor.view.composing) pendingReferenceNotificationRef.current = true
         else notifyReferenceRelationsChanged()
@@ -646,7 +728,7 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
           && !compositionActiveRef.current && !updatedEditor.view.composing) setSaveState('error')
       })
     }, SAVE_DELAY_MS)
-  }, [buildSaveInput, captureBoundTaskChecks, noteId, refreshDocumentOutline, refreshSelectionMenu, refreshSlashMenu])
+  }, [acknowledgeCreatedBoundTasks, buildSaveInput, captureBoundTaskChecks, flushPendingBoundTaskMutations, noteId, refreshDocumentOutline, refreshSelectionMenu, refreshSlashMenu])
 
   const commitTodoRemoval = useCallback(async (
     currentEditor: NonNullable<ReturnType<typeof useEditor>>,
@@ -708,7 +790,9 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
     dirtyRef.current = true
     setSaveState('saving')
     try {
-      const saved = await workspaceRepository.saveNoteBlockDocument(noteId, buildSaveInput(currentEditor))
+      const saveInput = buildSaveInput(currentEditor)
+      const saved = await workspaceRepository.saveNoteBlockDocument(noteId, saveInput)
+      acknowledgeCreatedBoundTasks(saveInput)
       revisionRef.current = saved.revision
       if (editVersion === editVersionRef.current) {
         dirtyRef.current = false
@@ -788,7 +872,7 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
     }
     window.requestAnimationFrame(restoreCaret)
     return true
-  }, [buildSaveInput, noteId])
+  }, [acknowledgeCreatedBoundTasks, buildSaveInput, noteId])
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -1084,6 +1168,16 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
   }, [commitTodoRemoval, noteId])
   editorInstanceRef.current = editor
 
+  useEffect(() => {
+    if (!autoFocusAtEnd || !editor || initialFocusAppliedRef.current) return
+    initialFocusAppliedRef.current = true
+    // Wait until EditorContent has committed its DOM before moving the caret.
+    const frame = window.requestAnimationFrame(() => {
+      if (!editor.isDestroyed) focusEditorAtDocumentEnd(editor)
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [autoFocusAtEnd, editor])
+
   useEffect(() => () => {
     if (compositionEndFrameRef.current !== null) window.cancelAnimationFrame(compositionEndFrameRef.current)
     compositionEndFrameRef.current = null
@@ -1094,6 +1188,7 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
     boundTaskSyncFrameRef.current = null
     editorInstanceRef.current = null
     pendingBoundTaskCardsRef.current.clear()
+    pendingCreatedBoundTasksRef.current.clear()
     for (const timer of boundTaskSyncTimersRef.current.values()) window.clearTimeout(timer)
     boundTaskSyncTimersRef.current.clear()
     syncingBoundTaskBlockIdsRef.current.clear()
@@ -1194,7 +1289,7 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
         // first non-empty update. The timer reads the latest document text.
         if (!onCreateBoundTask || creatingBoundTaskIdsRef.current.has(blockId)) return true
         creatingBoundTaskIdsRef.current.add(blockId)
-        const timer = window.setTimeout(() => {
+        const timer = window.setTimeout(async () => {
           boundTaskSyncTimersRef.current.delete(blockId)
           let latestText = text
           let latestParentTaskId = parentTaskId
@@ -1205,8 +1300,9 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
             return false
           })
           const fields = taskFieldsFromTodoText(latestText)
-          const created = latestText ? onCreateBoundTask(fields.title, fields.content, blockId, latestParentTaskId) : null
+          const created = latestText ? await onCreateBoundTask(fields.title, fields.content, blockId, latestParentTaskId) : null
           if (created) {
+            pendingCreatedBoundTasksRef.current.set(created.id, created)
             boundTaskCardsRef.current.set(created.id, created)
             updateBoundTaskNode(blockId, {
               boundTaskId: created.id,
@@ -1232,27 +1328,20 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
       handledTaskIds.add(taskId)
       const desiredParentId = parentTaskId || boundTaskRootParentId
       if (onMoveBoundTask && card.parentId !== desiredParentId) {
-        // Update the local authority immediately so subsequent editor updates
-        // do not enqueue the same hierarchy move while SQLite is catching up.
-        boundTaskCardsRef.current.set(taskId, { ...card, parentId: desiredParentId })
-        onMoveBoundTask(taskId, parentTaskId)
+        void onMoveBoundTask(taskId, parentTaskId).then((moved) => {
+          if (moved) boundTaskCardsRef.current.set(taskId, { ...card, parentId: desiredParentId })
+        })
       }
       const fields = taskFieldsFromTodoText(text)
       if (fields.title === card.title && fields.content === card.content) return true
-      const timer = window.setTimeout(() => {
-        boundTaskSyncTimersRef.current.delete(blockId)
-        syncingBoundTaskBlockIdsRef.current.add(blockId)
-        void workspaceRepository.patchCard(taskId, {
-          title: fields.title,
-          titleAutoGenerated: false,
-          content: fields.content
-        }, card.recordVersion).then((result) => {
-          boundTaskCardsRef.current.set(taskId, result.card)
-        }).catch(() => undefined).finally(() => {
-          syncingBoundTaskBlockIdsRef.current.delete(blockId)
-        })
-      }, SAVE_DELAY_MS + 150)
-      boundTaskSyncTimersRef.current.set(blockId, timer)
+      // The note block is the source side of this binding. Queue the task
+      // projection now, but submit it only after the note document commit that
+      // contains this text succeeds.
+      pendingBoundTaskContentMutationsRef.current.set(taskId, {
+        blockId,
+        title: fields.title,
+        content: fields.content
+      })
       return true
     })
     for (const blockId of pendingBoundTaskCommitIdsRef.current) if (!liveBlockIds.has(blockId)) pendingBoundTaskCommitIdsRef.current.delete(blockId)
@@ -1424,7 +1513,8 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
       // The same rule applies whenever the caret is inside this item: replacing
       // its whole text block maps ProseMirror's selection to the replacement
       // boundary, which is why the caret appeared to jump to the line end.
-      const hasPendingLocalText = boundTaskSyncTimersRef.current.has(blockId)
+      const hasPendingLocalText = [...pendingBoundTaskContentMutationsRef.current.values()].some((mutation) => mutation.blockId === blockId)
+        || boundTaskSyncTimersRef.current.has(blockId)
         || syncingBoundTaskBlockIdsRef.current.has(blockId)
       const nextText = hasPendingLocalText ? previousText : todoTextFromTask(card, previousText)
       let textFrom = -1
@@ -1495,8 +1585,11 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
     for (const taskId of taskIds) void workspaceRepository.loadCardContext(taskId)
       .then((context) => { const card = context?.board.cards.find((candidate) => candidate.id === taskId); if (card) applyBoundTaskCard(card) })
       .catch(() => undefined)
-    const onCardMutated = (event: Event): void => applyBoundTaskCard((event as CustomEvent<BoardCard>).detail)
-    window.addEventListener('yishankanban:card-mutated', onCardMutated)
+    const onCardEntitiesRefreshed = (event: Event): void => {
+      const cards = (event as CustomEvent<BoardCard[]>).detail || []
+      cards.filter((card) => taskIds.has(card.id)).forEach((card) => applyBoundTaskCard(card))
+    }
+    window.addEventListener('yishankanban:card-entities-refreshed', onCardEntitiesRefreshed)
     const onSourceNoteSynced = (event: Event): void => {
       const detail = (event as CustomEvent<{ noteId?: string; revision?: number }>).detail
       if (detail?.noteId === noteId && Number.isInteger(detail.revision)) revisionRef.current = detail.revision as number
@@ -1512,7 +1605,7 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
     }
     window.addEventListener('yishankanban:note-task-binding-created', onBindingCreated)
     return () => {
-      window.removeEventListener('yishankanban:card-mutated', onCardMutated)
+      window.removeEventListener('yishankanban:card-entities-refreshed', onCardEntitiesRefreshed)
       window.removeEventListener('yishankanban:source-note-synced', onSourceNoteSynced)
       window.removeEventListener('yishankanban:note-task-binding-created', onBindingCreated)
     }
@@ -1784,11 +1877,14 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
       saveTimerRef.current = null
       setSaveState('saving')
       const editVersion = editVersionRef.current
-      void workspaceRepository.saveNoteBlockDocument(noteId, buildSaveInput(editor)).then((saved) => {
+      const saveInput = buildSaveInput(editor)
+      void workspaceRepository.saveNoteBlockDocument(noteId, saveInput).then((saved) => {
+        acknowledgeCreatedBoundTasks(saveInput)
         revisionRef.current = saved.revision
         if (editVersion === editVersionRef.current) {
           dirtyRef.current = false
           setSaveState('saved')
+          flushPendingBoundTaskMutations()
         }
         notifyReferenceRelationsChanged()
       }).catch(() => {
@@ -1799,7 +1895,9 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
       if (!dirtyRef.current) return
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
-      if (workspaceRepository.flushNoteBlockDocument(noteId, buildSaveInput(editor, false))) {
+      const saveInput = buildSaveInput(editor, false)
+      if (workspaceRepository.flushNoteBlockDocument(noteId, saveInput)) {
+        acknowledgeCreatedBoundTasks(saveInput)
         dirtyRef.current = false
       }
     }
@@ -1810,7 +1908,7 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
       window.removeEventListener('beforeunload', flushBeforeUnload)
       submitFinalDraft()
     }
-  }, [buildSaveInput, editor, noteId])
+  }, [acknowledgeCreatedBoundTasks, buildSaveInput, editor, flushPendingBoundTaskMutations, noteId])
 
   useEffect(() => {
     if (!editor) return
@@ -2237,26 +2335,9 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
     const lastRealBounds = realTopLevelElements.at(-1)?.getBoundingClientRect()
     if (lastRealBounds && event.clientY < lastRealBounds.bottom) return
 
-    let lastTextblockEnd: number | null = null
-    let lastContentBlockEnd: number | null = null
-    doc.descendants((node, position, parent) => {
-      if (!node.isTextblock) return
-      const blockEnd = position + 1 + node.content.size
-      lastTextblockEnd = blockEnd
-      // Empty nested blocks (for example a blank list item) are real caret
-      // targets. Ignore only an empty top-level continuation paragraph.
-      if (node.content.size > 0 || node.type.name !== 'paragraph' || parent !== doc) {
-        lastContentBlockEnd = blockEnd
-      }
-    })
-    const caretPosition = lastContentBlockEnd ?? lastTextblockEnd
-    const selection = caretPosition === null
-      ? TextSelection.atStart(doc)
-      : TextSelection.near(doc.resolve(caretPosition), -1)
     event.preventDefault()
     event.stopPropagation()
-    editor.view.dispatch(editor.state.tr.setSelection(selection))
-    editor.view.focus()
+    focusEditorAtDocumentEnd(editor)
   }
 
   return <div className="note-block-editor-shell">
@@ -2473,7 +2554,7 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
     {editor && referenceAnchor && <NoteReferencePicker editor={editor} anchor={referenceAnchor} onClose={() => setReferenceAnchor(null)} />}
     {editor && taskBindingPicker && <NoteReferencePicker anchor={taskBindingPicker.anchor}
       targetTypes={TASK_REFERENCE_TARGET_TYPES} createLabel={localize('创建并绑定任务', 'Create and bind task')}
-      onCreate={onCreateBoundTask ? () => {
+      onCreate={onCreateBoundTask ? async () => {
         const fields = taskFieldsFromTodoText(taskBindingPicker.text)
         let blockPos = -1
         editor.state.doc.descendants((node, pos) => {
@@ -2483,9 +2564,10 @@ export function NoteBlockEditor({ noteId, source, boundTaskRootParentId = null, 
           }
           return true
         })
-        const created = onCreateBoundTask(fields.title, fields.content, taskBindingPicker.blockId,
+        const created = await onCreateBoundTask(fields.title, fields.content, taskBindingPicker.blockId,
           blockPos >= 0 ? parentBoundTaskIdAt(editor.state.doc, blockPos) : null)
         if (created) {
+          pendingCreatedBoundTasksRef.current.set(created.id, created)
           boundTaskCardsRef.current.set(created.id, created)
           updateBoundTaskNode(taskBindingPicker.blockId, {
             boundTaskId: created.id,

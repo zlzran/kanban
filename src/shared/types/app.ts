@@ -67,6 +67,8 @@ export interface PageFilterSettings {
   nowTodayCardIds: string[]
   /** User order for movable Today-page kanbans. The fixed Today kanban is excluded. */
   nowBoardOrder: string[]
+  /** User-resized maximum heights for Today-page virtual kanbans. */
+  nowBoardHeights: Record<string, number>
   nowPrimaryCardId: string | null
   nowPrimaryExpiresAt: string | null
   habitView: 'week' | 'month'
@@ -165,10 +167,15 @@ export interface ProjectPrivacyState {
   configured: boolean
   unlocked: boolean
   privateProjectIds: string[]
+  securityQuestionIds: ProjectPrivacySecurityQuestionId[]
+  needsSecurityQuestions: boolean
 }
 
-export interface ProjectPrivacySetupResult extends ProjectPrivacyState {
-  recoveryCode: string
+export type ProjectPrivacySecurityQuestionId = 'first_school' | 'childhood_nickname' | 'first_pet' | 'favorite_teacher' | 'childhood_street' | 'memorable_city'
+
+export interface ProjectPrivacySecurityAnswer {
+  questionId: ProjectPrivacySecurityQuestionId
+  answer: string
 }
 
 export interface WorkspaceSummary {
@@ -239,7 +246,7 @@ export interface ElectronApi {
   onQuickInboxAdded: (callback: (card: import('./card').BoardCard) => void) => () => void
   onReminderOpenCard: (callback: (cardId: string) => void) => () => void
   onReminderActivityChanged: (callback: () => void) => () => void
-  onEntitiesChanged: (callback: (changes: RemoteEntityChange[]) => void) => () => void
+  onEntitiesChanged: (callback: (changes: RemoteEntityChange[], localMutation?: boolean) => void) => () => void
   onSyncStateChanged: (callback: (state: import('./sync').SyncRuntimeState) => void) => () => void
   getSyncRuntimeState: () => Promise<import('./sync').SyncRuntimeState>
   loadSyncStatus: () => Promise<import('./sync').SyncStatusSummary>
@@ -308,11 +315,11 @@ export interface ElectronApi {
   patchImportantSettings: (patch: Partial<BoardState['importantSettings']>) => Promise<boolean>
   patchAppSetting: (key: 'board_display_settings' | 'theme_settings' | 'shortcuts' | 'focus_settings' | 'schedule_settings' | 'note_task_destination' | 'assignment_destinations', patch: Record<string, unknown>) => Promise<boolean>
   getProjectPrivacyState: () => Promise<ProjectPrivacyState>
-  setupProjectPrivacy: (password: string) => Promise<ProjectPrivacySetupResult>
+  setupProjectPrivacy: (password: string, answers: ProjectPrivacySecurityAnswer[]) => Promise<ProjectPrivacyState>
   unlockProjectPrivacy: (password: string) => Promise<ProjectPrivacyState>
   lockProjectPrivacy: () => Promise<ProjectPrivacyState>
-  recoverProjectPrivacy: (recoveryCode: string, newPassword: string) => Promise<ProjectPrivacySetupResult>
-  rotateProjectPrivacyRecoveryCode: (password: string) => Promise<ProjectPrivacySetupResult>
+  recoverProjectPrivacy: (answers: ProjectPrivacySecurityAnswer[], newPassword: string) => Promise<ProjectPrivacyState>
+  setProjectPrivacySecurityQuestions: (password: string, answers: ProjectPrivacySecurityAnswer[]) => Promise<ProjectPrivacyState>
   changeProjectPrivacyPassword: (currentPassword: string, newPassword: string) => Promise<ProjectPrivacyState>
   setProjectPrivate: (projectId: string, isPrivate: boolean) => Promise<ProjectPrivacyState>
   createProject: (project: import('./project').Project) => Promise<boolean>
@@ -350,6 +357,8 @@ export interface ElectronApi {
   saveNoteBlockDocument: (noteId: string, input: import('./noteBlock').SaveNoteBlockDocumentInput) => Promise<import('./noteBlock').StoredNoteDocument>
   flushNoteBlockDocument: (noteId: string, input: import('./noteBlock').SaveNoteBlockDocumentInput) => boolean
   createCards: (cards: import('./card').BoardCard[]) => Promise<boolean>
+  applyCardMutationBatch: (batch: import('./card').CardMutationBatch) => Promise<import('./card').CardMutationBatchResult>
+  applyWorkspaceMutationBatch: (batch: import('./card').WorkspaceMutationBatch) => Promise<import('./card').WorkspaceMutationBatchResult>
   patchCard: (cardId: string, patch: import('./card').CardMutationPatch, expectedVersion?: number) => Promise<import('./card').CardMutationResult>
   loadDueRecurrenceContexts: (at: string) => Promise<import('./board').CardLoadContext[]>
   getRecurrenceSchedulerMode: () => Promise<'main' | 'renderer'>
@@ -377,6 +386,7 @@ export interface ElectronApi {
 
 export interface RemoteEntityChange {
   entityType: 'project' | 'board' | 'card' | 'card_relation' | 'note_document' | 'note_block' | 'tag' | 'app_state' | 'focus_record'
+    | 'habit' | 'habit_checkin' | 'reminder_settings'
   entityId: string
   operation: 'upsert' | 'patch' | 'delete'
   boardId?: string | null

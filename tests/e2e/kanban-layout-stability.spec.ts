@@ -80,8 +80,15 @@ test('StrictMode remount accepts the completed execution check', async ({ mainPa
 test('execution rechecks and retry keep the task card height stable', async ({ mainPage, electronApp }) => {
   await mainPage.getByRole('button', { name: '添加项目' }).click()
   await mainPage.getByRole('textbox', { name: '重命名项目' }).press('Enter')
+  await mainPage.getByRole('button', { name: '＋ 添加看板' }).click()
+  await mainPage.getByRole('textbox', { name: '重命名看板' }).press('Enter')
+  // A parallel root without a future start is deliberately exempt from
+  // blocker evaluation. Use sequential execution so completing the first
+  // card must reclassify the second one and exercise the pending/retry UI.
+  await mainPage.getByRole('button', { name: '切换为顺序执行' }).click()
+  const testKanban = mainPage.locator('.board-column').last()
   for (const name of ['完成此卡片', '位置保持稳定']) {
-    await mainPage.locator('.add-card').click()
+    await testKanban.locator('.add-card').click()
     const title = mainPage.getByRole('textbox', { name: '编辑卡片标题' })
     await title.fill(name)
     await title.press('Enter')

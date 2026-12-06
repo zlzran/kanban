@@ -1,71 +1,59 @@
 import { test, expect } from './fixtures'
 
-test('privacy dialog credentials and recovery controls use readable themed surfaces', async ({ mainPage }) => {
+test('privacy setup requires two security questions and recovery verifies both', async ({ mainPage }) => {
   await mainPage.locator('.app-bottom-bar').hover()
   await mainPage.getByRole('button', { name: '解锁隐私空间' }).click()
 
-  const dialog = mainPage.getByRole('dialog', { name: '设置隐私空间' })
-  const password = dialog.getByPlaceholder('新密码（至少 8 个字符）')
-  await expect(dialog).toBeVisible()
-  await expect(password).toBeVisible()
+  const setup = mainPage.getByRole('dialog', { name: '设置隐私空间' })
+  const password = setup.getByPlaceholder('新密码（至少 8 个字符）')
+  await expect(setup).toBeVisible()
+  await expect(setup.getByText('安全问题 1')).toBeVisible()
+  await expect(setup.getByText('安全问题 2')).toBeVisible()
+  await expect(setup.getByText(/恢复码/)).toHaveCount(0)
 
-  for (const target of [dialog, password]) {
-    const background = await target.evaluate((element) => getComputedStyle(element).backgroundColor)
-    expect(background).not.toBe('transparent')
-    expect(background).not.toMatch(/^rgba\(/)
-    expect(background).not.toMatch(/\/\s*(?:0(?:\.\d+)?|\.\d+)\s*\)$/)
-  }
-
+  const selects = setup.locator('.privacy-security-questions select')
+  await expect(selects).toHaveCount(2)
+  await expect(selects.nth(0)).not.toHaveValue(await selects.nth(1).inputValue())
+  await setup.getByPlaceholder('答案 1').fill('第一小学')
+  await setup.getByPlaceholder('答案 2').fill('小山')
   await password.fill('privacy-test-password')
-  await dialog.getByPlaceholder('再次输入新密码').fill('privacy-test-password')
-  await dialog.getByRole('button', { name: '确认' }).click()
+  await setup.getByPlaceholder('再次输入新密码').fill('privacy-test-password')
+  await setup.getByRole('button', { name: '确认' }).click()
+  await expect(setup).toBeHidden()
 
-  const recoveryDialog = mainPage.getByRole('dialog', { name: '保存恢复码' })
-  const recoveryCode = recoveryDialog.locator('.privacy-recovery-code')
-  const savedButton = recoveryDialog.getByRole('button', { name: '我已保存' })
-  await expect(recoveryDialog).toBeVisible()
-  await expect(recoveryCode).toBeVisible()
-  await expect(recoveryDialog).toHaveAttribute('aria-modal', 'true')
-  await expect(recoveryDialog.getByText('恢复码仅可使用一次，请保存下方恢复码。')).toBeVisible()
-
-  const centered = await recoveryDialog.evaluate((element) => {
-    const rect = element.getBoundingClientRect()
-    return {
-      horizontalOffset: Math.abs(rect.left + rect.width / 2 - window.innerWidth / 2),
-      verticalOffset: Math.abs(rect.top + rect.height / 2 - window.innerHeight / 2)
-    }
-  })
-  expect(centered.horizontalOffset).toBeLessThan(2)
-  expect(centered.verticalOffset).toBeLessThan(2)
-
-  await mainPage.locator('.privacy-password-backdrop').click({ position: { x: 4, y: 4 } })
-  await mainPage.keyboard.press('Escape')
-  await expect(recoveryDialog).toBeVisible()
-
-  const surfaces = await recoveryDialog.evaluate((element) => {
-    const darkControlProbe = document.createElement('span')
-    darkControlProbe.style.background = 'var(--control-quiet)'
-    element.append(darkControlProbe)
-    const darkControl = getComputedStyle(darkControlProbe).backgroundColor
-    darkControlProbe.remove()
-    return {
-      recovery: getComputedStyle(element.querySelector('.privacy-recovery-code')!).backgroundColor,
-      copyButton: getComputedStyle(element.querySelector('.privacy-dialog-actions .secondary-button')!).backgroundColor,
-      savedButton: getComputedStyle(element.querySelector('.privacy-dialog-actions .primary-button')!).backgroundColor,
-      darkControl
-    }
-  })
-  expect(surfaces.recovery).not.toBe(surfaces.darkControl)
-  expect(surfaces.savedButton).toBe(surfaces.copyButton)
-
-  await savedButton.click()
   await mainPage.locator('.app-bottom-bar').hover()
   await mainPage.getByRole('button', { name: '管理隐私空间' }).click()
-  await mainPage.getByRole('menuitem', { name: '生成恢复码' }).click()
+  const manage = mainPage.getByRole('dialog', { name: '隐私空间' })
+  await expect(manage.getByRole('menuitem', { name: '更改安全问题' })).toBeVisible()
+  await expect(manage.getByText(/恢复码/)).toHaveCount(0)
+  await manage.getByRole('menuitem', { name: '锁定', exact: true }).click()
 
-  const rotateDialog = mainPage.getByRole('dialog', { name: '生成恢复码' })
-  await rotateDialog.getByPlaceholder('当前密码').fill('privacy-test-password')
-  await rotateDialog.getByRole('button', { name: '确认' }).click()
-  await expect(mainPage.getByRole('dialog', { name: '保存恢复码' })
-    .getByText('恢复码仅可使用一次。原恢复码已失效，请保存下方新恢复码。')).toBeVisible()
+  await mainPage.locator('.app-bottom-bar').hover()
+  await mainPage.getByRole('button', { name: '解锁隐私空间' }).click()
+  const unlock = mainPage.getByRole('dialog', { name: '解锁隐私空间' })
+  await unlock.getByRole('button', { name: '忘记密码' }).click()
+
+  const recover = mainPage.getByRole('dialog', { name: '通过安全问题重置密码' })
+  await expect(recover.locator('.privacy-security-questions select').nth(0)).toHaveValue('first_school')
+  await expect(recover.locator('.privacy-security-questions select').nth(1)).toHaveValue('childhood_nickname')
+  await recover.getByPlaceholder('答案 1').fill('第一小学')
+  await recover.getByPlaceholder('答案 2').fill('小山')
+  await recover.getByPlaceholder('新密码（至少 8 个字符）').fill('privacy-new-password')
+  await recover.getByPlaceholder('再次输入新密码').fill('privacy-new-password')
+  await recover.getByRole('button', { name: '确认' }).click()
+  await expect(recover).toBeHidden()
+})
+
+test('privacy setup rejects duplicate security questions', async ({ mainPage }) => {
+  await mainPage.locator('.app-bottom-bar').hover()
+  await mainPage.getByRole('button', { name: '解锁隐私空间' }).click()
+  const dialog = mainPage.getByRole('dialog', { name: '设置隐私空间' })
+  const selects = dialog.locator('.privacy-security-questions select')
+  await selects.nth(1).selectOption(await selects.nth(0).inputValue())
+  await dialog.getByPlaceholder('答案 1').fill('答案一')
+  await dialog.getByPlaceholder('答案 2').fill('答案二')
+  await dialog.getByPlaceholder('新密码（至少 8 个字符）').fill('privacy-test-password')
+  await dialog.getByPlaceholder('再次输入新密码').fill('privacy-test-password')
+  await dialog.getByRole('button', { name: '确认' }).click()
+  await expect(dialog.getByText('请选择两个不同的安全问题')).toBeVisible()
 })

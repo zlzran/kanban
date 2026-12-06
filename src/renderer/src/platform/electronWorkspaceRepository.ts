@@ -1,10 +1,10 @@
 import type { WorkspaceRepository } from '../../../application/ports/WorkspaceRepository'
 import { WriteBarrier } from '../../../application/workspace/WriteBarrier'
-import type { BoardCard, BoardState, SaveNoteBlockDocumentInput, StoredNoteDocument } from '../../../shared/types'
+import type { BoardCard, BoardState, CardMutationBatch, CardMutationBatchResult, SaveNoteBlockDocumentInput, StoredNoteDocument, WorkspaceMutationBatchResult } from '../../../shared/types'
 
 const writeBarrier = new WriteBarrier()
 let workspaceGeneration = 0
-const cardWriteTails = new Map<string, Promise<BoardCard>>()
+const cardWriteTails = new Map<string, Promise<BoardCard | undefined>>()
 // React indexes intentionally update asynchronously. Keep the last
 // authoritative entity returned by SQLite so a subsequent narrow write on the
 // same card never falls back to a stale renderer recordVersion merely because
@@ -33,12 +33,16 @@ export function resetWorkspaceWriteCache(): void {
   window.dispatchEvent(new Event('yishankanban:workspace-switched'))
 }
 
-function publishCardMutation(card: BoardCard, generation = workspaceGeneration): BoardCard {
+function rememberCommittedCard(card: BoardCard, generation = workspaceGeneration): BoardCard {
   if (generation !== workspaceGeneration) return card
   const previous = latestWrittenCards.get(card.id)
   if (!previous || (card.recordVersion || 0) >= (previous.recordVersion || 0)) latestWrittenCards.set(card.id, card)
-  window.dispatchEvent(new CustomEvent<BoardCard>('yishankanban:card-mutated', { detail: card }))
   return card
+}
+
+function publishCommittedCards(cards: BoardCard[], generation = workspaceGeneration): void {
+  if (generation !== workspaceGeneration || !cards.length) return
+  window.dispatchEvent(new CustomEvent<BoardCard[]>('yishankanban:card-entities-refreshed', { detail: cards }))
 }
 
 function enqueueCardWrite<T>(
@@ -54,12 +58,15 @@ function enqueueCardWrite<T>(
     : write(latestWrittenCards.get(cardId))
   const tracked = writeBarrier.trackFields(operation, `card:${cardId}`, fields)
   const tail = tracked.then((result) => generation === workspaceGeneration
-    ? publishCardMutation(cardFromResult(result)) : cardFromResult(result))
+    ? rememberCommittedCard(cardFromResult(result)) : cardFromResult(result))
   cardWriteTails.set(cardId, tail)
   void tail.finally(() => {
     if (cardWriteTails.get(cardId) === tail) cardWriteTails.delete(cardId)
   }).catch(() => undefined)
-  return tracked
+  return tracked.then((result) => {
+    publishCommittedCards([cardFromResult(result)], generation)
+    return result
+  })
 }
 
 function enqueueNoteDocumentWrite(noteId: string, input: SaveNoteBlockDocumentInput): Promise<StoredNoteDocument> {
@@ -76,6 +83,52 @@ function enqueueNoteDocumentWrite(noteId: string, input: SaveNoteBlockDocumentIn
     if (noteWriteTails.get(noteId) === tracked) noteWriteTails.delete(noteId)
   }).catch(() => undefined)
   return tracked
+}
+
+function enqueueCardBatchWrite<T extends CardMutationBatchResult>(
+  batch: CardMutationBatch,
+  write: () => Promise<T>,
+  keyPrefix = 'card-batch'
+): Promise<T> {
+  const generation = workspaceGeneration
+  const cardIds = [...new Set([
+    ...batch.patches.map((item) => item.cardId),
+    ...batch.creates.map((card) => card.id),
+    ...(batch.deletes || []),
+    ...(batch.positions || []).map((position) => position.id)
+  ])]
+  const previous = cardIds.map((id) => cardWriteTails.get(id)).filter((tail): tail is Promise<BoardCard | undefined> => Boolean(tail))
+  const operation = Promise.all(previous.map((tail) => tail.catch(() => undefined)))
+    .then(write)
+  const tracked = trackWrite(operation, `${keyPrefix}:${cardIds.sort().join(',')}`)
+  for (const cardId of cardIds) {
+    const tail = tracked.then((result) => {
+      if (generation !== workspaceGeneration) return undefined
+      if (result.deletedIds.includes(cardId)) {
+        latestWrittenCards.delete(cardId)
+        return undefined
+      }
+      const card = result.cards.find((candidate) => candidate.id === cardId)
+      return card ? rememberCommittedCard(card, generation) : latestWrittenCards.get(cardId)
+    })
+    cardWriteTails.set(cardId, tail)
+    void tail.finally(() => {
+      if (cardWriteTails.get(cardId) === tail) cardWriteTails.delete(cardId)
+    }).catch(() => undefined)
+  }
+  return tracked.then((result) => {
+    publishCommittedCards(result.cards, generation)
+    for (const item of result.sourceNoteRevisions) {
+      window.dispatchEvent(new CustomEvent('yishankanban:source-note-synced', { detail: {
+        noteId: item.noteId, revision: item.revision
+      } }))
+    }
+    return result
+  })
+}
+
+function enqueueCardMutationBatch(batch: CardMutationBatch): Promise<CardMutationBatchResult> {
+  return enqueueCardBatchWrite(batch, () => window.api.applyCardMutationBatch(batch))
 }
 
 /** The only renderer adapter that translates workspace persistence to Electron IPC. */
@@ -166,7 +219,7 @@ export const workspaceRepository: WorkspaceRepository = {
     const generation = workspaceGeneration
     const created = trackWrite(window.api.createCards(cards), `create-cards:${cards.map((card) => card.id).sort().join(',')}`)
     for (const card of cards) {
-      const tail = created.then(() => publishCardMutation({
+      const tail = created.then(() => rememberCommittedCard({
         ...card,
         recordVersion: Math.max(1, card.recordVersion || 1),
         syncRevision: Math.max(0, card.syncRevision || 0)
@@ -183,6 +236,10 @@ export const workspaceRepository: WorkspaceRepository = {
       return result
     })
   },
+  applyCardMutationBatch: enqueueCardMutationBatch,
+  applyWorkspaceMutationBatch: (batch) => enqueueCardBatchWrite<WorkspaceMutationBatchResult>(
+    batch.cards, () => window.api.applyWorkspaceMutationBatch(batch), 'workspace-batch'
+  ),
   patchCard: (cardId, patch, expectedVersion) => enqueueCardWrite(cardId,
     (latest) => window.api.patchCard(cardId, patch, latest?.recordVersion || expectedVersion),
     (result) => result.card, Object.keys(patch)).then((result) => {
@@ -212,7 +269,8 @@ export const workspaceRepository: WorkspaceRepository = {
     // to make execution contexts reload; authoritative entities follow when
     // this narrow read succeeds.
     void window.api.loadCardEntities(cardIds).then((cards) => {
-      cards.forEach((card) => publishCardMutation(card, generation))
+      cards.forEach((card) => rememberCommittedCard(card, generation))
+      publishCommittedCards(cards, generation)
     }).catch((error) => console.error('刷新卡片位置缓存失败', error))
     return saved
   })(), `positions:${positions.map((position) => position.id).sort().join(',')}`),

@@ -10,11 +10,11 @@ import type {
 const api = {
   getSystemInfo: (): Promise<SystemInfo> => ipcRenderer.invoke('app:get-system-info'),
   getProjectPrivacyState: (): Promise<import('../shared/types').ProjectPrivacyState> => ipcRenderer.invoke('privacy:get-state'),
-  setupProjectPrivacy: (password: string): Promise<import('../shared/types').ProjectPrivacySetupResult> => ipcRenderer.invoke('privacy:setup', password),
+  setupProjectPrivacy: (password: string, answers: import('../shared/types').ProjectPrivacySecurityAnswer[]): Promise<import('../shared/types').ProjectPrivacyState> => ipcRenderer.invoke('privacy:setup', password, answers),
   unlockProjectPrivacy: (password: string): Promise<import('../shared/types').ProjectPrivacyState> => ipcRenderer.invoke('privacy:unlock', password),
   lockProjectPrivacy: (): Promise<import('../shared/types').ProjectPrivacyState> => ipcRenderer.invoke('privacy:lock'),
-  recoverProjectPrivacy: (code: string, password: string): Promise<import('../shared/types').ProjectPrivacySetupResult> => ipcRenderer.invoke('privacy:recover', code, password),
-  rotateProjectPrivacyRecoveryCode: (password: string): Promise<import('../shared/types').ProjectPrivacySetupResult> => ipcRenderer.invoke('privacy:rotate-recovery', password),
+  recoverProjectPrivacy: (answers: import('../shared/types').ProjectPrivacySecurityAnswer[], password: string): Promise<import('../shared/types').ProjectPrivacyState> => ipcRenderer.invoke('privacy:recover', answers, password),
+  setProjectPrivacySecurityQuestions: (password: string, answers: import('../shared/types').ProjectPrivacySecurityAnswer[]): Promise<import('../shared/types').ProjectPrivacyState> => ipcRenderer.invoke('privacy:set-security-questions', password, answers),
   changeProjectPrivacyPassword: (currentPassword: string, newPassword: string): Promise<import('../shared/types').ProjectPrivacyState> => ipcRenderer.invoke('privacy:change-password', currentPassword, newPassword),
   setProjectPrivate: (projectId: string, isPrivate: boolean): Promise<import('../shared/types').ProjectPrivacyState> => ipcRenderer.invoke('privacy:set-project', projectId, isPrivate),
   onPrepareClose: (callback: (requestId: number) => void): (() => void) => {
@@ -61,8 +61,8 @@ const api = {
     ipcRenderer.on('reminder:activity-changed', listener)
     return () => ipcRenderer.removeListener('reminder:activity-changed', listener)
   },
-  onEntitiesChanged: (callback: (changes: import('../shared/types/app').RemoteEntityChange[]) => void): (() => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, changes: import('../shared/types/app').RemoteEntityChange[]): void => callback(changes)
+  onEntitiesChanged: (callback: (changes: import('../shared/types/app').RemoteEntityChange[], localMutation?: boolean) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, changes: import('../shared/types/app').RemoteEntityChange[], localMutation?: boolean): void => callback(changes, localMutation)
     ipcRenderer.on('workspace:entities-changed', listener)
     return () => ipcRenderer.removeListener('workspace:entities-changed', listener)
   },
@@ -202,6 +202,10 @@ const api = {
   flushNoteBlockDocument: (noteId: string, input: import('../shared/types').SaveNoteBlockDocumentInput): boolean =>
     ipcRenderer.sendSync('notes:flush-block-document', noteId, input) === true,
   createCards: (cards: BoardCard[]): Promise<boolean> => ipcRenderer.invoke('cards:create', cards),
+  applyCardMutationBatch: (batch: import('../shared/types').CardMutationBatch): Promise<import('../shared/types').CardMutationBatchResult> =>
+    ipcRenderer.invoke('cards:apply-mutation-batch', batch),
+  applyWorkspaceMutationBatch: (batch: import('../shared/types').WorkspaceMutationBatch): Promise<import('../shared/types').WorkspaceMutationBatchResult> =>
+    ipcRenderer.invoke('workspace:apply-mutation-batch', batch),
   patchCard: (cardId: string, patch: import('../shared/types').CardMutationPatch, expectedVersion?: number): Promise<import('../shared/types').CardMutationResult> =>
     ipcRenderer.invoke('cards:patch', cardId, patch, expectedVersion),
   loadDueRecurrenceContexts: (at: string): Promise<import('../shared/types').CardLoadContext[]> =>

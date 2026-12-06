@@ -73,6 +73,10 @@ body.sidebar-manager-open * { -webkit-app-region: no-drag !important; }
 .reminder-center-status.snoozed { color: var(--warning-text, #8a6a22); background: color-mix(in srgb, #d7a22a 12%, transparent); }
 .reminder-center-empty { padding: 18px 12px; color: var(--text-muted); font-size: var(--font-small); }
 .bottom-bar-global-focus-time { min-width: 34px; font-variant-numeric: tabular-nums; font-size: var(--font-tiny); font-weight: 700; }
+.global-focus-duration-popover { position: fixed; z-index: 13000; width: 154px; display: grid; gap: 2px; padding: 7px; border: 1px solid var(--control-border, var(--border)); border-radius: 10px; color: var(--text); background: color-mix(in srgb, var(--preview-project-surface, #fff) 96%, var(--primary) 4%); box-shadow: 0 14px 34px rgba(35,45,42,.18); }
+.global-focus-duration-popover > button { width: 100%; min-height: 31px; padding: 6px 9px; border: 0; border-radius: 7px; color: var(--text); background: transparent; font-size: var(--font-small); text-align: left; }
+.global-focus-duration-popover > button:hover,
+.global-focus-duration-popover > button:focus-visible { color: var(--control-primary-hover); background: var(--control-soft-hover); }
 .focus-allocation-popover { position: fixed; z-index: 13000; width: min(350px, calc(100vw - 16px)); max-height: min(480px, calc(100vh - 16px)); display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: 8px; padding: 10px; overflow: hidden; border: 1px solid var(--control-border); border-radius: 11px; color: var(--text); background: var(--preview-project-surface, #fff); box-shadow: 0 16px 38px rgba(35,45,42,.18); }
 .focus-allocation-popover header { padding: 1px 2px; font-size: var(--font-small); }
 .focus-allocation-popover > input { min-width: 0; height: 31px; padding: 0 9px; border: 1px solid var(--control-border); border-radius: 8px; color: var(--text); background: var(--control-surface); outline: none; }
@@ -105,10 +109,14 @@ body.sidebar-manager-open * { -webkit-app-region: no-drag !important; }
 .privacy-dialog input { box-sizing: border-box; width: 100%; height: 34px; margin: 0 0 9px; padding: 0 10px; border: 1px solid var(--control-border); border-radius: 9px; color: var(--text-primary); background: var(--control-quiet); outline: none; font: inherit; }
 .privacy-dialog input:hover { border-color: color-mix(in srgb, var(--control-primary) 36%, var(--control-border)); }
 .privacy-dialog input:focus { border-color: var(--control-primary-hover); box-shadow: 0 0 0 2px var(--control-focus-ring); }
+.privacy-security-questions { display: grid; gap: 7px; margin: 0 0 9px; }
+.privacy-security-questions label { display: grid; gap: 5px; color: var(--text-muted); font-size: calc(11px + var(--font-offset)); }
+.privacy-security-questions select { box-sizing: border-box; width: 100%; min-height: 34px; padding: 0 9px; border: 1px solid var(--control-border); border-radius: 9px; color: var(--text-primary); background: var(--control-quiet); outline: none; font: inherit; }
+.privacy-security-questions select:focus { border-color: var(--control-primary-hover); box-shadow: 0 0 0 2px var(--control-focus-ring); }
+.privacy-security-questions input { margin-bottom: 0; }
 .privacy-dialog-close { font-size: 15px; }
 .privacy-dialog-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 13px; }
 .privacy-dialog-actions button { min-width: 60px; padding: 6px 10px; border-radius: 9px; box-shadow: none; font-size: calc(11.5px + var(--font-offset)); font-weight: 600; }
-.privacy-recovery-code { display: block; padding: 10px 11px; border: 1px solid var(--control-border); border-radius: 9px; color: var(--text-primary); background: color-mix(in srgb, var(--control-primary) 5%, var(--preview-card-surface, #fff)); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; user-select: all; }
 .privacy-risk-notice { display: grid; gap: 4px; margin: 0 0 12px; padding: 9px 10px; border: 1px solid color-mix(in srgb, var(--warning, #b57a20) 28%, var(--control-border)); border-radius: 9px; color: var(--text-primary); background: color-mix(in srgb, var(--warning, #b57a20) 7%, var(--preview-card-surface, #fff)); font-size: calc(11.5px + var(--font-offset)); line-height: 1.5; }
 .privacy-risk-notice strong { color: var(--warning, #9a6418); font-size: inherit; }
 .privacy-risk-notice span { color: var(--text-muted); }
@@ -260,11 +268,12 @@ body.sidebar-manager-open * { -webkit-app-region: no-drag !important; }
 .topbar h1 { margin: 0; color: #4a4d54; font-size: 15px; font-weight: 650; letter-spacing: -.015em; }
 .topbar-title > span { min-width: 18px; padding: 2px 5px; border-radius: 5px; color: #92959d; background: #eceef1; font-size: 9.5px; font-weight: 600; text-align: center; }
 
-.now-page-content { min-height: 0; overflow: hidden; }
+.now-page-content { min-height: 0; overflow: auto; padding-bottom: 32px; }
 .now-view-host { min-height: 0; flex: 1; display: flex; flex-direction: column; }
 .now-view-host.hidden { display: none; }
-.now-reused-board { width: var(--board-width, 276px); min-width: var(--board-width, 276px); max-width: var(--board-width, 276px); height: auto; flex: 0 0 var(--board-width, 276px); overflow: hidden; max-height: min(720px, calc(100vh - 150px)); }
-.now-reused-board > .cards-list { width: 100%; min-width: 0; min-height: 150px; max-height: min(680px, calc(100vh - 190px)); overflow-x: hidden; overflow-y: auto !important; }
+.now-reused-board { max-width: var(--board-width, 276px); flex: 0 0 var(--board-width, 276px); overflow-x: clip; }
+.now-reused-board > .board-header[data-drag-tooltip]::after { max-width: calc(100% - 12px); white-space: normal; text-align: center; }
+.now-reused-board > .cards-list { width: 100%; min-width: 0; overflow-x: hidden; }
 .now-reused-board > .cards-list > .card-item { flex: 0 0 auto; }
 .now-reused-board .card-item,
 .now-reused-board .card-main-row,
@@ -310,7 +319,7 @@ body.sidebar-manager-open * { -webkit-app-region: no-drag !important; }
 .now-recent-note small { color: var(--muted); font-size: 10px; }
 .now-compact-empty { margin: 0; padding: 13px 10px; color: var(--muted); font-size: 11px; text-align: center; }
 .now-card { position: relative; overflow: visible; margin: 0; border: 0; border-radius: 10px; background: var(--preview-card-surface); box-shadow: 0 1px 0 color-mix(in srgb, var(--text) 7%, transparent); transition: background .12s ease, box-shadow .12s ease; }
-:root:not(.theme-apple-glass-root) :is(.now-today-list, .now-suggestion-list) > .now-card:not(:last-child)::after {
+:is(.now-today-list, .now-suggestion-list) > .now-card:not(:last-child)::after {
   content: '';
   position: absolute;
   right: 10px;
@@ -321,8 +330,8 @@ body.sidebar-manager-open * { -webkit-app-region: no-drag !important; }
   transition: opacity .12s ease;
   pointer-events: none;
 }
-:root:not(.theme-apple-glass-root) :is(.now-today-list, .now-suggestion-list) > .now-card:not(:last-child):is(:hover, :focus-within)::after,
-:root:not(.theme-apple-glass-root) :is(.now-today-list, .now-suggestion-list) > .now-card:not(:last-child):has(+ .now-card:is(:hover, :focus-within))::after {
+:is(.now-today-list, .now-suggestion-list) > .now-card:not(:last-child):is(:hover, :focus-within)::after,
+:is(.now-today-list, .now-suggestion-list) > .now-card:not(:last-child):has(+ .now-card:is(:hover, :focus-within))::after {
   opacity: 0;
 }
 .now-card:hover, .now-card:focus-within { background: var(--preview-card-hover-surface); box-shadow: 0 0 0 1px color-mix(in srgb, var(--control-primary) 18%, transparent); }

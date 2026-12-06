@@ -103,6 +103,43 @@ export interface CardMutationResult {
   affectedRecurrenceTaskIds?: string[]
 }
 
+export interface CardMutationBatch {
+  patches: Array<{ cardId: string; patch: CardMutationPatch; expectedVersion?: number }>
+  creates: BoardCard[]
+  deletes?: string[]
+  positions?: Array<{ id: string; boardId: string; parentId: string | null; sort: number }>
+}
+
+export interface CardMutationBatchResult {
+  cards: BoardCard[]
+  sourceNoteRevisions: Array<{ cardId: string; noteId: string; revision: number }>
+  affectedSourceTaskIds: string[]
+  affectedRecurrenceTaskIds: string[]
+  deletedIds: string[]
+}
+
+export interface WorkspaceMutationBatch {
+  cards: CardMutationBatch
+  boards?: Array<{ boardId: string; patch: import('./board').BoardMutationPatch }>
+  boardCreates?: import('./board').BoardMetadata[]
+  projects?: Array<{ projectId: string; patch: import('./project').ProjectMutationPatch }>
+  projectCreates?: import('./project').Project[]
+  tags?: Array<{ tagId: string; patch: import('./tag').TagMutationPatch }>
+  tagCreates?: import('./tag').CardTag[]
+  appStates?: Array<{ key: 'display_settings' | 'inbox_settings' | 'important_settings' | 'tag_view_settings' | 'page_filter_settings'
+    | 'theme_settings' | 'focus_settings' | 'shortcuts' | 'navigation'; patch: Record<string, unknown> }>
+  permanentDeletes?: Array<{ type: 'project' | 'board' | 'card' | 'habit' | 'tag'; id: string }>
+  projectLifecycles?: Array<{ projectId: string; archivedAt: string | null; deletedAt: string | null }>
+}
+
+export interface WorkspaceMutationBatchResult extends CardMutationBatchResult {
+  boardIds: string[]
+  projectIds: string[]
+  tagIds: string[]
+  appStateKeys: string[]
+  permanentlyDeleted: Array<{ type: 'project' | 'board' | 'card' | 'habit' | 'tag'; id: string }>
+}
+
 export interface FocusSession {
   cardId: string
   targetType?: 'card' | 'board' | 'project' | 'global'

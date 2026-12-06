@@ -58,7 +58,6 @@ export function usePagedCardExecutionFacts(cards: BoardCard[], state: BoardState
   const inFlightRef = useRef(new Set<string>())
   const generationRef = useRef(0)
   const mountedRef = useRef(true)
-  const retryTimersRef = useRef(new Set<ReturnType<typeof setTimeout>>())
   desiredStampsRef.current = new Map(candidates
     .map((card) => [card.id, stamp(card)]))
   const contexts = useMemo(() => Object.fromEntries(cards.flatMap((card) => {
@@ -92,8 +91,6 @@ export function usePagedCardExecutionFacts(cards: BoardCard[], state: BoardState
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      for (const timer of retryTimersRef.current) clearTimeout(timer)
-      retryTimersRef.current.clear()
     }
   }, [])
 
@@ -105,7 +102,7 @@ export function usePagedCardExecutionFacts(cards: BoardCard[], state: BoardState
       return (entries[card.id]?.stamp !== targetStamp || entries[card.id]?.error)
         && !inFlightRef.current.has(`${card.id}:${targetStamp}`)
     }).map((card) => card.id)
-    const load = async (chunk: string[], attempt: number): Promise<void> => {
+    const load = async (chunk: string[]): Promise<void> => {
       if (!chunk.length) return
       const requestKeys = chunk.map((id) => `${id}:${stamps.get(id)!}`)
       for (const key of requestKeys) inFlightRef.current.add(key)
@@ -123,14 +120,6 @@ export function usePagedCardExecutionFacts(cards: BoardCard[], state: BoardState
         })
       } catch (error) {
         if (!mountedRef.current || generationRef.current !== generation) return
-        if (!(error instanceof ExecutionContextTimeoutError) && attempt < 2) {
-          const timer = setTimeout(() => {
-            retryTimersRef.current.delete(timer)
-            void load(chunk.filter((id) => desiredStampsRef.current.get(id) === stamps.get(id)), attempt + 1)
-          }, 500 * 2 ** attempt)
-          retryTimersRef.current.add(timer)
-          return
-        }
         console.error('加载分页卡片执行状态失败', error)
         setEntries((current) => {
           const next = { ...current }
@@ -146,7 +135,7 @@ export function usePagedCardExecutionFacts(cards: BoardCard[], state: BoardState
       }
     }
     setEntries((current) => Object.fromEntries(Object.entries(current).filter(([id]) => stamps.has(id))))
-    for (const chunk of executionContextBatches(ids)) void load(chunk, 0)
+    for (const chunk of executionContextBatches(ids)) void load(chunk)
   }, [candidateKey, revision])
 
   return useMemo(() => ({

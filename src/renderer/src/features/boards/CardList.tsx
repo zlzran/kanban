@@ -7,6 +7,7 @@ import { Children, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { useCardStatusFeedback } from '../../contexts/CardStatusFeedbackContext'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
 import { classifyCardArrayChange } from '../../domain/cardArrayChange'
+import { overlayCommittedCards } from '../../domain/committedCardOverlay'
 import { AutoLoadMore } from '../../components/AutoLoadMore'
 import { newCard } from '../../../../shared/normalizers'
 import type { BoardCardPageCursor, NoteTaskGroup } from '../../../../shared/types'
@@ -133,6 +134,23 @@ export default function CardList(props: CardListProps): React.JSX.Element {
   const [noteTaskGroups, setNoteTaskGroups] = useState<NoteTaskGroup[]>([])
   const noteTaskGroupsRef = useRef<NoteTaskGroup[]>([])
   const [noteTaskGroupCards, setNoteTaskGroupCards] = useState<Record<string, BoardCard[]>>({})
+  useEffect(() => {
+    const applyCommittedCards = (event: Event): void => {
+      const committed = (event as CustomEvent<BoardCard[]>).detail || []
+      if (!committed.length) return
+      setNoteTaskGroupCards((current) => {
+        let changed = false
+        const next = Object.fromEntries(Object.entries(current).map(([noteId, cards]) => {
+          const overlaid = overlayCommittedCards(cards, committed)
+          if (overlaid !== cards) changed = true
+          return [noteId, overlaid]
+        }))
+        return changed ? next : current
+      })
+    }
+    window.addEventListener('yishankanban:card-entities-refreshed', applyCommittedCards)
+    return () => window.removeEventListener('yishankanban:card-entities-refreshed', applyCommittedCards)
+  }, [])
   const noteTaskGroupCursorsRef = useRef(new Map<string, BoardCardPageCursor | null>())
   const loadingNoteTaskGroupsRef = useRef(new Set<string>())
   const cardsByIdCacheRef = useRef<{ map: Map<string, BoardCard>; cards: BoardCard[] }>({ map: new Map(), cards: [] })
@@ -173,13 +191,16 @@ export default function CardList(props: CardListProps): React.JSX.Element {
     for (const [parentId, children] of result) {
       const parent = cardsById.get(parentId)
       const hasRepeatInstances = Boolean(parent?.repeatEnabled || children.some((card) => card.repeatInstance))
+      const newestRepeatFirst = Boolean(parent?.repeatEnabled && parent.childMode !== 'serial')
       children.sort((left, right) => {
         if (hasRepeatInstances) {
           const leftDue = left.dueAt ? new Date(left.dueAt).getTime() : Number.POSITIVE_INFINITY
           const rightDue = right.dueAt ? new Date(right.dueAt).getTime() : Number.POSITIVE_INFINITY
-          if (leftDue !== rightDue) return leftDue - rightDue
+          if (leftDue !== rightDue) return newestRepeatFirst ? rightDue - leftDue : leftDue - rightDue
         }
-        return left.sort - right.sort || left.createdAt.localeCompare(right.createdAt)
+        return newestRepeatFirst
+          ? right.sort - left.sort || right.createdAt.localeCompare(left.createdAt)
+          : left.sort - right.sort || left.createdAt.localeCompare(right.createdAt)
       })
     }
     return result
@@ -327,7 +348,11 @@ export default function CardList(props: CardListProps): React.JSX.Element {
       const filteredCards = board.cards.filter(matchesParentDisplay).sort(byPersistedPosition)
       return props.mergeRepeats ? hideRepeatedCards(filteredCards, props.contextCards || board.cards) : filteredCards
     }
-    const isVirtuallyGrouped = (card: BoardCard): boolean => Boolean(props.showNoteTaskGroups && card.sourceNoteId && !card.sourceNoteMissing)
+    // Locating an exact note-generated task must reveal that task even when
+    // its virtual note group is absent (for example, every bound task is
+    // completed and the ordinary group query intentionally omits it).
+    const isVirtuallyGrouped = (card: BoardCard): boolean => Boolean(props.showNoteTaskGroups
+      && card.sourceNoteId && !card.sourceNoteMissing && card.id !== props.ensureCardId)
     const visibleParents = board.cards.filter((card) => !card.parentId && !isVirtuallyGrouped(card) && matchesParentDisplay(card))
     const orphans = board.cards.filter((card) => card.parentId && !isVirtuallyGrouped(card) && !cardsById.has(card.parentId) && matchesParentDisplay(card))
     // Renderer arrays are merge caches, not ordering authority. Narrow writes

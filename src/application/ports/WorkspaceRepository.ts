@@ -1,4 +1,6 @@
 import type { ActiveWorkspaceCounts, BoardCard, BoardCardPage, BoardCardPageCursor, BoardCardPageQuery, BoardMetadata, BoardMutationPatch, BoardShell, BoardState, BoardStatistics, CalendarCardQuery, CardExecutionContext, CardHierarchyStatistics, CardHierarchySummary, CardLoadContext, CardMutationPatch, CardMutationResult, CardReference, CardTag, DataManagementPage, EntityBacklink, FocusRecord, FocusStatisticsSummary, GlobalCardPage, GlobalCardPageCursor, ImportantCardQuery, NoteReferenceTarget, NoteVersion, NoteVersionPage, NowCardPage, NowCardQuery, OverdueCardQuery, PermanentDeletionImpact, Project, ProjectMutationPatch, ProjectStatusCardQuery, ReferenceTargetLocation, SaveNoteBlockDocumentInput, ScheduleCardQuery, SearchFilterSettings, SearchPage, SearchPageCursor, StoredNoteDocument, SyncConflictPage, SyncStatusSummary, TagCardQuery, TagMutationPatch, TaskStatisticsSummary, VisitHistoryDestination } from '../../shared/types'
+import type { CardMutationBatch, CardMutationBatchResult } from '../../shared/types'
+import type { WorkspaceMutationBatch, WorkspaceMutationBatchResult } from '../../shared/types'
 
 export type WorkspaceAppSettingKey = 'board_display_settings' | 'theme_settings' | 'shortcuts' | 'focus_settings' | 'schedule_settings' | 'note_task_destination' | 'assignment_destinations'
 
@@ -93,6 +95,8 @@ export interface WorkspaceRepository {
   flushNoteBlockDocument(noteId: string, input: SaveNoteBlockDocumentInput): boolean
   saveProjectLifecycle(projectId: string, archivedAt: string | null, deletedAt: string | null): Promise<boolean>
   createCards(cards: BoardCard[]): Promise<boolean>
+  applyCardMutationBatch(batch: CardMutationBatch): Promise<CardMutationBatchResult>
+  applyWorkspaceMutationBatch(batch: WorkspaceMutationBatch): Promise<WorkspaceMutationBatchResult>
   patchCard(cardId: string, patch: CardMutationPatch, expectedVersion?: number): Promise<CardMutationResult>
   deleteCards(cardIds: string[]): Promise<boolean>
   recordFocusCredit(record: FocusRecord): Promise<boolean>

@@ -65,13 +65,6 @@
 .quick-inbox-backdrop .quick-inbox-modal > footer .primary-button:hover { background: var(--control-primary-hover); }
 .quick-inbox-backdrop .quick-inbox-modal > footer .secondary-button { color: var(--control-primary-hover); background: var(--control-soft); }
 .quick-inbox-backdrop .quick-inbox-modal > footer .secondary-button:hover { background: var(--control-soft-hover); }
-.quick-inbox-apple-glass { backdrop-filter: blur(18px) saturate(1.15); }
-.quick-inbox-apple-glass .quick-inbox-modal,
-.quick-inbox-apple-glass .quick-inbox-modal > .modal-body,
-.quick-inbox-apple-glass .quick-inbox-modal > footer {
-  background: transparent;
-}
-.quick-inbox-apple-glass .quick-inbox-modal { backdrop-filter: none; }
 .board-modal, .board-settings-modal { width: min(380px, 100%); }
 .batch-add-cards-modal { width: min(520px, 100%); }
 .card-modal.card-editor-popover.calendar-add-card-modal { position: relative; z-index: auto; width: min(440px, calc(100vw - 24px)); max-height: 86vh; }
@@ -375,6 +368,8 @@
   .statistics-metrics.four-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .app-dialog-popover { position: fixed; z-index: 1400; right: auto; bottom: auto; width: min(320px, calc(100vw - 16px)); max-height: min(520px, calc(100vh - 16px)); display: grid; gap: 7px; margin: 0; padding: 11px; overflow-y: auto; border: 1px solid #d8dedb; border-radius: 10px; color: #505955; background: #fbfdfc; box-shadow: 0 14px 34px rgba(34,45,42,.2); }
+.app-dialog-popover.required-choice { inset: 0; margin: auto; height: max-content; }
+.app-dialog-popover.required-choice::backdrop { background: rgba(35,37,42,.24); backdrop-filter: blur(1.5px); }
 .app-dialog-popover strong { color: #3f5550; font-size: calc(10.5px + var(--font-offset)); font-weight: 680; }
 .app-dialog-popover p { margin: 0; color: #69736f; font-size: calc(9.5px + var(--font-offset)); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .app-dialog-popover.danger { border-color: #edd2cf; color: #625452; background: #fffafa; box-shadow: 0 14px 34px rgba(112,49,44,.18); }

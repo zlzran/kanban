@@ -71,7 +71,7 @@ export function CardInfoModal(props: CardInfoModalProps): React.JSX.Element {
   ]
   const lifecycle = lifecycleStatusOf(card)
   const lifecycleLabel = lifecycle === 'normal' ? localize('正常', 'Normal')
-    : lifecycle === 'archived' ? localize('已归档', 'Archived') : localize('已取消', 'Canceled')
+    : lifecycle === 'archived' ? localize('已归档', 'Archived') : localize('已删除', 'Deleted')
   const executionLabel = waitingReasons.length && executionStatusOf(card) === 'in_progress'
     ? localize('等待中', 'Waiting')
     : localizeCardStatus(card.status)

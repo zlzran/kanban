@@ -1,5 +1,5 @@
 import { localize } from '../../contexts/LanguageContext'
-import { memo, useEffect, useLayoutEffect, useMemo, useState, type RefObject } from 'react'
+import { memo, useEffect, useMemo, useState, type RefObject } from 'react'
 import { BoardColumn } from './BoardComponents'
 import { OverflowIcon } from '../../components/icons/AppIcons'
 import type { Tag } from '../../../../shared/types'
@@ -7,7 +7,7 @@ import { isProjectInboxBoardId } from '../../../../shared/constants'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
 import { usePagedCardExecutionFacts } from '../../hooks/usePagedCardExecutionFacts'
 import { boardPageLoadResetKey } from '../../../../shared/utils/cardPageQuery'
-import { boardLayoutStyle } from './boardLayout'
+import { boardLayoutStyle, useBoardViewportHeight } from './boardLayout'
 
 export interface BoardsViewProps {
   visibleBoards: Board[]
@@ -78,6 +78,7 @@ export interface BoardsViewProps {
   onAddBoard: () => void
   hasMoreCardsByBoardId: Set<string>
   statusPageResetKey?: string
+  tagPageResetKey?: string
   onLoadMoreCards: (boardId: string, onSettled?: () => void) => void
   onMaterializeCard?: (cardId: string) => void
   cardCountsByBoardId: Record<string, number>
@@ -107,6 +108,7 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
     ? [] : visibleBoards.flatMap((board) => board.cards), [visibleBoards, isTagViewActive, isStatusViewActive, isNotesViewActive])
   const localExecution = usePagedCardExecutionFacts(localExecutionCards, state, props.now)
   const [boardStatistics, setBoardStatistics] = useState<Record<string, import('../../../../shared/types').BoardStatistics>>({})
+  const [boardStatisticsVersion, setBoardStatisticsVersion] = useState(0)
   const materializeTarget = (event: React.SyntheticEvent<HTMLElement>): void => {
     if (!props.onMaterializeCard) return
     const cardId = (event.target as Element).closest<HTMLElement>('[data-page-focus-type="card"][data-page-focus-id]')?.dataset.pageFocusId
@@ -114,6 +116,17 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
   }
   const persistedBoardIds = useMemo(() => new Set(state.boards.map((board) => board.id)), [state.boards])
   const boardStatisticsKey = visibleBoards.filter((board) => persistedBoardIds.has(board.id)).map((board) => board.id).join('|')
+  useEffect(() => {
+    const refreshStatistics = (event: Event): void => {
+      const visibleIds = new Set(boardStatisticsKey ? boardStatisticsKey.split('|') : [])
+      const changes = (event as CustomEvent<import('../../../../shared/types').RemoteEntityChange[]>).detail || []
+      if (changes.some((change) => change.entityType === 'board' && visibleIds.has(change.entityId)
+        || change.entityType === 'card' && (!change.boardId || visibleIds.has(change.boardId))
+        || change.entityType === 'focus_record')) setBoardStatisticsVersion((version) => version + 1)
+    }
+    window.addEventListener('yishankanban:entities-changed', refreshStatistics)
+    return () => window.removeEventListener('yishankanban:entities-changed', refreshStatistics)
+  }, [boardStatisticsKey])
   useEffect(() => {
     const boardIds = boardStatisticsKey ? boardStatisticsKey.split('|') : []
     if (!boardIds.length) { setBoardStatistics({}); return }
@@ -124,22 +137,23 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
         .catch((error) => console.error('加载看板统计失败', error))
     }, 60)
     return () => { cancelled = true; window.clearTimeout(timer) }
-  }, [boardStatisticsKey, state.incrementalPersistenceVersion])
+  }, [boardStatisticsKey, boardStatisticsVersion])
   // 与 App 命名保持一致的别名处理器：若调用方以 App 风格命名传入，直接作为内部实现使用；
   // 否则沿用 onDragStart/onCardDragEnter。逻辑不变，仅透传。
   const onDragStart = props.onDragStart ?? props.onStartCardDrag ?? ((): void => { })
   const onCardDragEnter = props.onCardDragEnter ?? props.onPreviewCardPosition ?? ((): void => { })
   const onDropCard = props.onDropCard
   const onTagViewDropCard = props.onTagViewDropCard ?? ((): void => { })
-  const [containerHeight, setContainerHeight] = useState(0)
+  const containerHeight = useBoardViewportHeight(boardsViewportRef)
   // Kanban shells are lightweight and are loaded together when entering a
   // project. Mount all of them immediately; card rows inside each kanban keep
   // their independent bounded pagination.
   const renderedBoards = visibleBoards
-  const statusPaginationBoardId = isStatusViewActive && renderedBoards.length
+  const virtualPaginationBoardId = (isStatusViewActive || isTagViewActive) && renderedBoards.length
     ? renderedBoards.reduce((selected, board) => board.cards.length > selected.cards.length ? board : selected).id
     : null
-  const statusHasMoreCards = Boolean(isStatusViewActive && statusPaginationBoardId
+  const statusPaginationBoardId = isStatusViewActive ? virtualPaginationBoardId : null
+  const statusHasMoreCards = Boolean(statusPaginationBoardId
     && props.hasMoreCardsByBoardId.has(statusPaginationBoardId))
 
   useEffect(() => {
@@ -170,16 +184,6 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
       if (idleHandle !== null) window.cancelIdleCallback(idleHandle)
     }
   }, [isStatusViewActive, isTagViewActive, props.hasMoreCardsByBoardId, props.onLoadMoreCards, renderedBoards])
-
-  useLayoutEffect(() => {
-    const viewport = boardsViewportRef.current
-    if (!viewport) return
-    const updateHeight = (): void => setContainerHeight(viewport.clientHeight)
-    updateHeight()
-    const observer = new ResizeObserver(updateHeight)
-    observer.observe(viewport)
-    return () => observer.disconnect()
-  }, [boardsViewportRef])
 
   return <div className={`boards-stage page-content-region page-content-padded board-width-${state.displaySettings.boardWidth}${isStatusViewActive ? ' status-view-stage' : ''}`}
     style={boardLayoutStyle({ displaySettings: state.displaySettings, fixedBoardWidthPixels, fixedBoardColumns, tunedBoardWidthPixels, tunedBoardGapPixels })}>
@@ -251,9 +255,11 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
           onDropCard={isTagViewActive ? (cardId, boardId) => onTagViewDropCard(cardId, boardId) : onDropCard} onStartFocus={onStartFocus}
           onStartBoardFocus={onStartBoardFocus}
           hasMoreCards={props.hasMoreCardsByBoardId.has(board.id)
-            && (!isStatusViewActive || board.id === statusPaginationBoardId)}
+            && (!(isStatusViewActive || isTagViewActive) || board.id === virtualPaginationBoardId)}
           pageLoadResetKey={isStatusViewActive
             ? props.statusPageResetKey
+            : isTagViewActive
+              ? props.tagPageResetKey
             : boardPageLoadResetKey(board.filter, board.executionMode)}
           onLoadMoreCards={props.onLoadMoreCards}
           totalCardCount={props.cardCountsByBoardId[board.id]}

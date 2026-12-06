@@ -54,6 +54,7 @@ export interface DataManagementLocateTarget {
   sourceTitle: string
   inherited: boolean
   requestId: number
+  returnable?: boolean
 }
 
 export type DataManagementStatus = '正常' | '已删除' | '已归档' | ''

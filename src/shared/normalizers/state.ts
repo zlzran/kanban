@@ -609,6 +609,11 @@ export function normalizeStoredState(value: unknown): BoardState {
         ? pageFilterSettings.nowTodayDate : null,
       nowTodayCardIds: normalizeIds(pageFilterSettings?.nowTodayCardIds).slice(0, 100),
       nowBoardOrder: normalizeIds(pageFilterSettings?.nowBoardOrder).slice(0, 20),
+      nowBoardHeights: pageFilterSettings?.nowBoardHeights && typeof pageFilterSettings.nowBoardHeights === 'object' && !Array.isArray(pageFilterSettings.nowBoardHeights)
+        ? Object.fromEntries(Object.entries(pageFilterSettings.nowBoardHeights).flatMap(([boardId, height]) =>
+          boardId && boardId.length <= 64 && Number.isFinite(height) && Number(height) >= 160 && Number(height) <= 10000
+            ? [[boardId, Math.round(Number(height))]] : []).slice(0, 20))
+        : {},
       nowPrimaryCardId: typeof pageFilterSettings?.nowPrimaryCardId === 'string' && pageFilterSettings.nowPrimaryCardId ? pageFilterSettings.nowPrimaryCardId : null,
       nowPrimaryExpiresAt: typeof pageFilterSettings?.nowPrimaryExpiresAt === 'string' && Number.isFinite(new Date(pageFilterSettings.nowPrimaryExpiresAt).getTime()) ? pageFilterSettings.nowPrimaryExpiresAt : null,
       habitView: (pageFilterSettings?.habitView === 'month' ? 'month' : 'week') as BoardState['pageFilterSettings']['habitView'],

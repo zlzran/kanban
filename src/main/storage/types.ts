@@ -213,6 +213,7 @@ export interface StoredState {
     nowTodayDate: string | null
     nowTodayCardIds: string[]
     nowBoardOrder: string[]
+    nowBoardHeights: Record<string, number>
     nowPrimaryCardId: string | null
     nowPrimaryExpiresAt: string | null
     habitView: 'week' | 'month'

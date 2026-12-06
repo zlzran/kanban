@@ -72,13 +72,13 @@ function HabitManagementMenu({ habit, onEdit, onArchive, onDelete }: {
         <button type="button" className="card-management-menu-item" onClick={() => { setOpen(false); onArchive() }}>{localize('归档习惯', 'Archive habit')}</button>
         <button type="button" className="card-management-menu-item danger" onClick={async () => {
           const confirmed = await showAppConfirm({
-            title: localize('确认取消习惯', 'Confirm canceling habit'),
-            message: formatLocalized('确认取消“{name}”？打卡记录会保留，可在数据管理中恢复。', 'Cancel “{name}”? Its check-in history will be kept and it can be restored from Data Management.', { name: habit.title }),
-            confirmLabel: localize('取消', 'Cancel habit'), danger: true
+            title: localize('确认删除习惯', 'Confirm deleting habit'),
+            message: formatLocalized('确认删除“{name}”？打卡记录会保留，可在数据管理中恢复。', 'Delete “{name}”? Its check-in history will be kept and it can be restored from Data Management.', { name: habit.title }),
+            confirmLabel: localize('确认删除', 'Confirm deletion'), danger: true
           })
           setOpen(false)
           if (confirmed) onDelete()
-        }}>{localize('取消习惯', 'Cancel habit')}</button>
+        }}>{localize('删除习惯', 'Delete habit')}</button>
       </div>
     </section>, document.body)}
   </div>
@@ -165,6 +165,7 @@ export default function HabitsPage({ projects, selectedProjectIds, onProjectIdsC
   const [editing, setEditing] = useState<string | 'new' | null>(null)
   const [draft, setDraft] = useState<HabitInput>(defaultInput)
   const [saveError, setSaveError] = useState('')
+  const [savingCheckins, setSavingCheckins] = useState<Set<string>>(() => new Set())
   const pageRequestGenerationRef = useRef(0)
   const days = useMemo(() => habitView === 'week'
     ? ALL_DAYS.map((offset) => new Date(anchor.getTime() + offset * DAY_MS))
@@ -184,13 +185,15 @@ export default function HabitsPage({ projects, selectedProjectIds, onProjectIdsC
       if (generation === pageRequestGenerationRef.current) setPage(latest)
     }).finally(() => { if (generation === pageRequestGenerationRef.current) setLoading(false) })
   }, [end, habitStatisticsRange, queryProjectIds, start, statisticsEnd])
-  const refreshHabitStats = useCallback(() => {
-    const generation = ++pageRequestGenerationRef.current
-    void workspaceRepository.loadHabitPage(start, end, queryProjectIds, habitStatisticsRange, statisticsEnd).then((latest) => {
-      if (generation === pageRequestGenerationRef.current) setPage((current) => ({ ...current, habits: latest.habits }))
-    }).finally(() => { if (generation === pageRequestGenerationRef.current) setLoading(false) })
-  }, [end, habitStatisticsRange, queryProjectIds, start, statisticsEnd])
   useEffect(reload, [reload])
+  useEffect(() => {
+    const refreshCommittedHabits = (event: Event): void => {
+      const changes = (event as CustomEvent<import('../../../shared/types').RemoteEntityChange[]>).detail || []
+      if (changes.some((change) => change.entityType === 'habit' || change.entityType === 'habit_checkin')) reload()
+    }
+    window.addEventListener('yishankanban:entities-changed', refreshCommittedHabits)
+    return () => window.removeEventListener('yishankanban:entities-changed', refreshCommittedHabits)
+  }, [reload])
   const checkins = useMemo(() => new Map(page.checkins.map((item) => [`${item.habitId}:${item.date}`, item])), [page.checkins])
   const visibleHabits = useMemo(() => selectedProjectIds.size && !allProjectsSelected
     ? page.habits.filter((habit) => Boolean(habit.projectId && selectedProjectIds.has(habit.projectId)))
@@ -211,35 +214,38 @@ export default function HabitsPage({ projects, selectedProjectIds, onProjectIdsC
     if (!draft.title.trim() || (!draft.weekdays.length && !draft.monthDays.length) || draft.kind === 'duration' && !draft.unit.trim()) return
     setSaveError('')
     const operation = editing === 'new' ? workspaceRepository.createHabit(draft) : workspaceRepository.updateHabit(editing as string, draft)
-    void operation.then(() => { setEditing(null); reload() }).catch(() => {
+    void operation.then(() => { setEditing(null) }).catch(() => {
       setSaveError(localize('保存失败，请重试', 'Could not save the habit. Please try again.'))
     })
   }
   const toggleCheckin = (habit: HabitWithStats, date: Date): void => {
     const key = keyOf(date)
     if (!scheduled(habit, date)) return
+    const writeKey = `${habit.id}:${key}`
+    if (savingCheckins.has(writeKey)) return
     const current = checkins.get(`${habit.id}:${key}`)
     const nextValue = current?.completed ? 0 : habit.kind === 'boolean' ? 1 : Math.min(habit.targetValue, (current?.value || 0) + 1)
-    const optimistic: HabitCheckin = { habitId: habit.id, date: key, value: nextValue, completed: nextValue >= habit.targetValue, note: current?.note || '', completedAt: nextValue >= habit.targetValue ? current?.completedAt || new Date().toISOString() : null }
-    setPage((value) => ({ ...value, checkins: withCheckin(value.checkins, optimistic, habit.id, key) }))
+    setSavingCheckins((value) => new Set(value).add(writeKey))
     void workspaceRepository.setHabitCheckin(habit.id, key, nextValue).then((saved) => {
       setPage((value) => ({ ...value, checkins: withCheckin(value.checkins, saved, habit.id, key) }))
-      refreshHabitStats()
-    }).catch(() => {
-      setPage((value) => ({ ...value, checkins: withCheckin(value.checkins, current || null, habit.id, key) }))
-    })
+    }).catch((error) => console.error('保存习惯打卡失败', error))
+      .finally(() => setSavingCheckins((value) => {
+        const next = new Set(value); next.delete(writeKey); return next
+      }))
   }
   const setDurationCheckin = (habit: HabitWithStats, date: Date, rawValue: string): void => {
     if (!scheduled(habit, date)) return
     const value = Math.max(0, Number(rawValue) || 0)
     const key = keyOf(date)
-    const current = checkins.get(`${habit.id}:${key}`)
+    const writeKey = `${habit.id}:${key}`
+    if (savingCheckins.has(writeKey)) return
+    setSavingCheckins((current) => new Set(current).add(writeKey))
     void workspaceRepository.setHabitCheckin(habit.id, key, value).then((saved) => {
       setPage((pageValue) => ({ ...pageValue, checkins: withCheckin(pageValue.checkins, saved, habit.id, key) }))
-      refreshHabitStats()
-    }).catch(() => {
-      setPage((pageValue) => ({ ...pageValue, checkins: withCheckin(pageValue.checkins, current || null, habit.id, key) }))
-    })
+    }).catch((error) => console.error('保存习惯打卡失败', error))
+      .finally(() => setSavingCheckins((current) => {
+        const next = new Set(current); next.delete(writeKey); return next
+      }))
   }
   const weekdayNames = [localize('日', 'Sun'), localize('一', 'Mon'), localize('二', 'Tue'), localize('三', 'Wed'), localize('四', 'Thu'), localize('五', 'Fri'), localize('六', 'Sat')]
   const kindLabel = (kind: HabitKind): string => kind === 'boolean' ? localize('每日一次', 'Once daily') : kind === 'count' ? localize('每日计数', 'Daily count') : localize('每日计量', 'Daily measurement')
@@ -298,15 +304,15 @@ export default function HabitsPage({ projects, selectedProjectIds, onProjectIdsC
         {visibleHabits.map((habit) => <div className="habit-row" key={habit.id}>
           <div className="habit-name"><i /><div><strong>{habit.title}</strong><small>{kindLabel(habit.kind)}{habit.kind !== 'boolean' ? ` · ${habit.targetValue}${habit.kind === 'count' ? localize('次', ' times') : measurementUnitLabel(habit.unit)}` : ''}</small></div>
             <HabitManagementMenu habit={habit} onEdit={() => beginEdit(habit)}
-              onArchive={() => void workspaceRepository.archiveHabit(habit.id).then(reload)}
-              onDelete={() => void workspaceRepository.deleteHabit(habit.id).then(reload)} /></div>
+              onArchive={() => void workspaceRepository.archiveHabit(habit.id)}
+              onDelete={() => void workspaceRepository.deleteHabit(habit.id)} /></div>
           <div className="habit-date-grid">{habitView === 'month' && Array.from({ length: monthLeadingDays }, (_, index) => <span className="habit-month-placeholder" key={`leading-${index}`} />)}{days.map((date) => { const key = keyOf(date); const active = scheduled(habit, date); const checkin = checkins.get(`${habit.id}:${key}`); return habit.kind === 'duration'
             ? habitView === 'month'
-              ? <div className="habit-month-day-cell" key={`${key}:${checkin?.value ?? ''}`}><span className="habit-day-number">{date.getDate()}</span><input className={`habit-checkin habit-duration-input${checkin?.completed ? ' done' : ''}${active ? '' : ' off'}`} type="number" min="0" step="any" disabled={!active} defaultValue={checkin?.value || ''} placeholder={active ? '0' : ''} aria-label={formatLocalized('{title}，{date}计量值', '{title}, measurement on {date}', { title: habit.title, date: key })} onBlur={(event) => setDurationCheckin(habit, date, event.currentTarget.value)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} /></div>
-              : <input key={`${key}:${checkin?.value ?? ''}`} className={`habit-checkin habit-duration-input${checkin?.completed ? ' done' : ''}${active ? '' : ' off'}`} type="number" min="0" step="any" disabled={!active} defaultValue={checkin?.value || ''} placeholder={active ? '0' : ''} aria-label={formatLocalized('{title}，{date}计量值', '{title}, measurement on {date}', { title: habit.title, date: key })} onBlur={(event) => setDurationCheckin(habit, date, event.currentTarget.value)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />
+              ? <div className="habit-month-day-cell" key={`${key}:${checkin?.value ?? ''}`}><span className="habit-day-number">{date.getDate()}</span><input className={`habit-checkin habit-duration-input${checkin?.completed ? ' done' : ''}${active ? '' : ' off'}`} type="number" min="0" step="any" disabled={!active || savingCheckins.has(`${habit.id}:${key}`)} defaultValue={checkin?.value || ''} placeholder={active ? '0' : ''} aria-label={formatLocalized('{title}，{date}计量值', '{title}, measurement on {date}', { title: habit.title, date: key })} onBlur={(event) => setDurationCheckin(habit, date, event.currentTarget.value)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} /></div>
+              : <input key={`${key}:${checkin?.value ?? ''}`} className={`habit-checkin habit-duration-input${checkin?.completed ? ' done' : ''}${active ? '' : ' off'}`} type="number" min="0" step="any" disabled={!active || savingCheckins.has(`${habit.id}:${key}`)} defaultValue={checkin?.value || ''} placeholder={active ? '0' : ''} aria-label={formatLocalized('{title}，{date}计量值', '{title}, measurement on {date}', { title: habit.title, date: key })} onBlur={(event) => setDurationCheckin(habit, date, event.currentTarget.value)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />
             : habitView === 'month'
-              ? <div className="habit-month-day-cell" key={key}><span className="habit-day-number">{date.getDate()}</span><button className={`habit-checkin${checkin?.completed ? ' done' : ''}${active ? '' : ' off'}`} disabled={!active} onClick={() => toggleCheckin(habit, date)}><span className="habit-checkin-visual">{checkin?.completed ? <CheckOutlined /> : checkin?.value ? checkin.value : null}</span></button></div>
-              : <button key={key} className={`habit-checkin${checkin?.completed ? ' done' : ''}${active ? '' : ' off'}`} disabled={!active} onClick={() => toggleCheckin(habit, date)}><span className="habit-checkin-visual">{checkin?.completed ? <CheckOutlined /> : checkin?.value ? checkin.value : null}</span></button> })}</div>
+              ? <div className="habit-month-day-cell" key={key}><span className="habit-day-number">{date.getDate()}</span><button className={`habit-checkin${checkin?.completed ? ' done' : ''}${active ? '' : ' off'}`} disabled={!active || savingCheckins.has(`${habit.id}:${key}`)} onClick={() => toggleCheckin(habit, date)}><span className="habit-checkin-visual">{checkin?.completed ? <CheckOutlined /> : checkin?.value ? checkin.value : null}</span></button></div>
+              : <button key={key} className={`habit-checkin${checkin?.completed ? ' done' : ''}${active ? '' : ' off'}`} disabled={!active || savingCheckins.has(`${habit.id}:${key}`)} onClick={() => toggleCheckin(habit, date)}><span className="habit-checkin-visual">{checkin?.completed ? <CheckOutlined /> : checkin?.value ? checkin.value : null}</span></button> })}</div>
           <div className="habit-stats">
             <div className="habit-stats-summary"><strong>{formatLocalized('完成 {done}/{planned} 天', '{done}/{planned} days', { done: habit.statisticsCompletedDays, planned: habit.statisticsPlannedDays })}</strong><b>{Math.round(habit.statisticsCompletionRate * 100)}%</b></div>
             <div className="habit-stats-progress" role="progressbar" aria-label={localize('习惯完成率', 'Habit completion rate')}
