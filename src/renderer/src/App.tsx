@@ -1,6 +1,7 @@
 import { activateLanguage, formatLocalized, localize, localizeGeneratedName } from './contexts/LanguageContext'
 import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { cardExecutionPresentation, cardFilterStatus, cardStartBlockersFromExecutionContext, dateTimeInputValue, defaultRepeatStartValue } from './domain/cardLifecycle'
+import { resolveProjectContentId } from './domain/projectNavigation'
 import { useBoardAppOperations } from './operations/boardAppOperations'
 import type { ActiveWorkspaceCounts, BoardCardPageCursor, BoardCardPageQuery, BoardShell, CardExecutionContext, DataManagementLocateTarget, DataManagementRecord, FocusStatisticsSummary, GlobalCardPage, GlobalCardPageCursor, GlobalFocusStatistics, HabitStatisticsSummary, ProjectPrivacyState, ProjectStatusCardQuery, SearchResultType, TaskStatisticsSummary, VisitHistoryDestination } from '../../shared/types'
 import { executionContextBatches, replaceExecutionContexts } from '../../shared/utils/executionContexts'
@@ -33,6 +34,7 @@ import { ThemeEditorModal } from './features/themes/ThemeEditorModal'
 import { BoardLayoutTuner, DEFAULT_BOARD_LAYOUT_TUNING, type BoardLayoutTuning } from './features/settings/BoardLayoutTuner'
 import { BoardsView } from './features/boards/BoardsView'
 import { HistoryNotice, HoverTooltipPortal } from './layouts/GlobalOverlays'
+import { OverflowIcon } from './components/icons/AppIcons'
 import { CalendarAddCardModal } from './features/overdue/CalendarAddCardModal'
 import { type AppView } from './layouts/AppSidebar'
 import { AppLayout, type AppLayoutSurfaceBrightness } from './layouts/AppLayout'
@@ -205,6 +207,9 @@ function App(): React.JSX.Element {
   const boardPageCommitSequenceRef = useRef(0)
   const pendingBoardPageSettlementsRef = useRef(new Map<string, { version: number; onSettled?: () => void }>())
   const [boardPageCommitVersion, setBoardPageCommitVersion] = useState(0)
+  const [projectShellRetryVersion, setProjectShellRetryVersion] = useState(0)
+  const [projectShellErrorId, setProjectShellErrorId] = useState<string | null>(null)
+  const readyProjectIdRef = useRef<string | null>(null)
   const loadingChildPagesRef = useRef(new Set<string>())
   const childPageCommitSequenceRef = useRef(0)
   const pendingChildPageSettlementsRef = useRef(new Map<string, {
@@ -623,7 +628,8 @@ function App(): React.JSX.Element {
         const shells = await workspaceRepository.loadProjectBoardShells(projectId)
         if (cancelled) return
         for (const shell of shells) boardProjectRef.current.set(shell.id, projectId)
-        startTransition(() => setState((current) => {
+        setProjectShellErrorId((current) => current === projectId ? null : current)
+        setState((current) => {
           if (!current) return current
           const existingIds = new Set(current.boards.map((board) => board.id))
           const newBoards = shells.filter((shell) => !existingIds.has(shell.id)).map(({ rootCardCount: _rootCardCount, cardCount: _cardCount, ...metadata }) => ({ ...metadata, cards: [] }))
@@ -639,8 +645,9 @@ function App(): React.JSX.Element {
             boardCardCounts,
             deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1
           }
-        }))
+        })
       } catch (error) {
+        if (!cancelled) setProjectShellErrorId(projectId)
         console.error('准备后台项目数据失败', error)
       }
     }
@@ -664,7 +671,7 @@ function App(): React.JSX.Element {
       if (idleHandle !== null) window.cancelIdleCallback(idleHandle)
       if (timerHandle !== null) window.clearTimeout(timerHandle)
     }
-  }, [activeProjectId, state?.backgroundProjectIds?.join('|')])
+  }, [activeProjectId, projectShellRetryVersion, state?.backgroundProjectIds?.join('|')])
   useRepeatExpander(state, setState, markSnapshotIgnoredNext, setNow)
   useFocusTimer({ state, setState, markSnapshotIgnoredNext, onClockChanged: setNow })
 
@@ -768,6 +775,14 @@ function App(): React.JSX.Element {
   }, [allUnfilteredActiveProjectIds, pageFilterSettings.projectFocusEnabled, state, storedProjectFocusIds, updatePageFilterSettings])
   const activeTags = useMemo(() => state?.tags.filter((t) => !t.deletedAt).sort((a, b) => a.sort - b.sort) ?? [], [state?.tags])
   const activeProjectIds = useMemo(() => new Set(activeProjects.map((p) => p.id)), [activeProjects])
+  const projectPresentation = resolveProjectContentId(activeProjectId, state?.backgroundProjectIds || [], readyProjectIdRef.current)
+  const projectShellPending = projectPresentation.pending
+  readyProjectIdRef.current = projectPresentation.readyProjectId
+  // The selected tab changes urgently, but the kanban surface keeps presenting
+  // the last ready project until the target project's complete shell batch is
+  // resident. This prevents an intermediate empty commit without eagerly
+  // loading card pages for unvisited projects.
+  const contentProjectId = projectPresentation.contentProjectId
   useEffect(() => {
     if (activeProjectId && activeProjectIds.has(activeProjectId)) return
     if (!privacyHidesProjects && !projectFocusEnabled) return
@@ -779,11 +794,11 @@ function App(): React.JSX.Element {
   const indexedProjectIds = useMemo(() => {
     // Project-local work must not index cards owned by unrelated projects.
     // Cross-project pages opt into the full active set only while visible.
-    if ((view === 'boards' || view === 'inbox') && activeProjectId) return new Set([activeProjectId])
+    if ((view === 'boards' || view === 'inbox') && contentProjectId) return new Set([contentProjectId])
     if (view === 'inbox') return new Set<string>()
     if (view === 'statistics' || view === 'habits' || view === 'settings') return new Set<string>()
     return activeProjectIds
-  }, [activeProjectId, activeProjectIds, view])
+  }, [activeProjectIds, contentProjectId, view])
   const globalCardIdScope = useMemo(() => {
     if (view === 'now') return globalInteractionIds
     if (view === 'flagged') return globalInteractionIds
@@ -1239,7 +1254,7 @@ function App(): React.JSX.Element {
   }, [boardIdByCardId, boardsById, cardsById, locatedSearchResult, now, state])
   const regularVisibleBoards = useMemo(() => {
     if (view !== 'boards') return []
-    const projectBoards = activeProjectId ? activeBoardsByProjectId.get(activeProjectId) || []
+    const projectBoards = contentProjectId ? activeBoardsByProjectId.get(contentProjectId) || []
       : [...activeBoardsByProjectId.values()].flat()
     return projectBoards.filter((board) => !isProjectInboxBoardId(board.id)
       || state?.tagViewSettings[board.projectId]?.projectInboxVisible !== false
@@ -1251,19 +1266,19 @@ function App(): React.JSX.Element {
       cards: board.cards.filter((card) => isCardVisible(card, cardsById)
         || Boolean(locatedSearchResult?.type === 'card' && (card.id === locatedSearchResult.id || locationReveal?.ancestorIds.includes(card.id))))
     }))
-  }, [activeBoardsByProjectId, activeProjectId, cardsById, locatedSearchResult, locationReveal, state?.tagViewSettings, view, workspaceVersion])
-  const storedActiveProjectTagViews = activeProjectId ? state?.tagViewSettings[activeProjectId] : undefined
-  const selectedActiveViewId = activeProjectId && Object.prototype.hasOwnProperty.call(activeViewIds, activeProjectId)
-    ? activeViewIds[activeProjectId]
+  }, [activeBoardsByProjectId, cardsById, contentProjectId, locatedSearchResult, locationReveal, state?.tagViewSettings, view, workspaceVersion])
+  const storedActiveProjectTagViews = contentProjectId ? state?.tagViewSettings[contentProjectId] : undefined
+  const selectedActiveViewId = contentProjectId && Object.prototype.hasOwnProperty.call(activeViewIds, contentProjectId)
+    ? activeViewIds[contentProjectId]
     : storedActiveProjectTagViews?.activeViewId
   const effectiveActiveProjectTagViews = useMemo(() => storedActiveProjectTagViews
     ? { ...storedActiveProjectTagViews, activeViewId: selectedActiveViewId ?? null }
     : undefined, [selectedActiveViewId, storedActiveProjectTagViews])
-  const activeProjectTagViews = useMemo(() => locationReveal?.projectId === activeProjectId && effectiveActiveProjectTagViews
+  const activeProjectTagViews = useMemo(() => locationReveal?.projectId === contentProjectId && effectiveActiveProjectTagViews
     ? { ...effectiveActiveProjectTagViews, activeViewId: locationReveal.cardKind === 'note' ? NOTES_VIEW_ID : null }
-    : effectiveActiveProjectTagViews, [activeProjectId, effectiveActiveProjectTagViews, locationReveal?.cardKind, locationReveal?.projectId])
-  const isStatusViewActive = Boolean(activeProjectId && activeProjectTagViews?.activeViewId === STATUS_VIEW_ID)
-  const isNotesViewActive = Boolean(view === 'boards' && activeProjectId && activeProjectTagViews?.activeViewId === NOTES_VIEW_ID)
+    : effectiveActiveProjectTagViews, [contentProjectId, effectiveActiveProjectTagViews, locationReveal?.cardKind, locationReveal?.projectId])
+  const isStatusViewActive = Boolean(contentProjectId && activeProjectTagViews?.activeViewId === STATUS_VIEW_ID)
+  const isNotesViewActive = Boolean(view === 'boards' && contentProjectId && activeProjectTagViews?.activeViewId === NOTES_VIEW_ID)
   const activeTagViewConfig = activeProjectTagViews?.views.find((c) => c.id === activeProjectTagViews.activeViewId)
   const statusViewWaitingMergeRepeats = activeProjectTagViews?.statusViewWaitingMergeRepeats !== false
   cardPageQueryRef.current = (boardId, parentId) => {
@@ -1283,15 +1298,15 @@ function App(): React.JSX.Element {
       now: databaseQueryNow
     }
   }
-  const projectCardPageScope = view === 'boards' && activeProjectId && !isStatusViewActive && !activeTagViewConfig
-    ? `${activeProjectId}:${isNotesViewActive ? 'notes' : 'tasks'}` : null
+  const projectCardPageScope = view === 'boards' && contentProjectId && !isStatusViewActive && !activeTagViewConfig
+    ? `${contentProjectId}:${isNotesViewActive ? 'notes' : 'tasks'}` : null
   const previousProjectCardPageScopeRef = useRef<string | null>(null)
   useEffect(() => {
     if (!projectCardPageScope || previousProjectCardPageScopeRef.current === projectCardPageScope) return
     previousProjectCardPageScopeRef.current = projectCardPageScope
     setState((current) => {
       if (!current) return current
-      const boardIds = current.boards.filter((board) => board.projectId === activeProjectId && board.status === 'active').map((board) => board.id)
+      const boardIds = current.boards.filter((board) => board.projectId === contentProjectId && board.status === 'active').map((board) => board.id)
       for (const boardId of boardIds) boardPageQueryKeysRef.current.delete(boardId)
       const excluded = new Set(boardIds)
       return {
@@ -1300,7 +1315,7 @@ function App(): React.JSX.Element {
         boardPageCursors: Object.fromEntries(Object.entries(current.boardPageCursors || {}).filter(([boardId]) => !excluded.has(boardId)))
       }
     })
-  }, [activeProjectId, projectCardPageScope])
+  }, [contentProjectId, projectCardPageScope])
   const inboxCardPageScope = view === 'inbox' && state
     ? JSON.stringify((['waiting', 'staged', 'in_progress', 'done', 'abandoned'] as const).filter((status) => state.inboxSettings[status] !== false))
     : null
@@ -1318,7 +1333,7 @@ function App(): React.JSX.Element {
   useEffect(() => {
     const generation = statusQueryGenerationRef.current + 1
     statusQueryGenerationRef.current = generation
-    const scopeKey = isStatusViewActive && activeProjectId ? activeProjectId : null
+    const scopeKey = isStatusViewActive && contentProjectId ? contentProjectId : null
     const refreshInPlace = scopeKey !== null && statusQueryScopeRef.current === scopeKey
     statusQueryScopeRef.current = scopeKey
     if (!refreshInPlace) {
@@ -1330,9 +1345,9 @@ function App(): React.JSX.Element {
     statusCursorRef.current = null
     setDatabaseStatusLoading(false)
     statusLoadingRef.current = false
-    if (!isStatusViewActive || !activeProjectId) return
+    if (!isStatusViewActive || !contentProjectId) return
     const query: ProjectStatusCardQuery = {
-      projectId: activeProjectId,
+      projectId: contentProjectId,
       now: databaseQueryNow,
       mergeWaitingRepeats: statusViewWaitingMergeRepeats
     }
@@ -1394,7 +1409,7 @@ function App(): React.JSX.Element {
       statusLoadMoreRef.current = null
       statusCountRefreshRef.current = null
     }
-  }, [activeProjectId, databaseQueryNow, isStatusViewActive, statusViewWaitingMergeRepeats])
+  }, [contentProjectId, databaseQueryNow, isStatusViewActive, statusViewWaitingMergeRepeats])
   useEffect(() => {
     const generation = tagViewQueryGenerationRef.current + 1
     tagViewQueryGenerationRef.current = generation
@@ -1402,11 +1417,11 @@ function App(): React.JSX.Element {
     setDatabaseTagViewCursor(null)
     tagViewCursorRef.current = null
     tagViewLoadingRef.current = false
-    if (view !== 'boards' || !activeProjectId || !activeTagViewConfig) return
+    if (view !== 'boards' || !contentProjectId || !activeTagViewConfig) return
     const statuses = (['waiting', 'staged', 'in_progress', 'done', 'abandoned'] as const)
       .filter((status) => activeTagViewConfig.statuses[status] !== false)
     const query: ProjectStatusCardQuery = {
-      projectId: activeProjectId,
+      projectId: contentProjectId,
       now: databaseQueryNow,
       mergeWaitingRepeats: false,
       statuses,
@@ -1444,7 +1459,7 @@ function App(): React.JSX.Element {
       cancelled = true
       tagViewLoadMoreRef.current = null
     }
-  }, [activeProjectId, activeTagViewConfig, databaseQueryNow, view, workspaceVersion])
+  }, [activeTagViewConfig, contentProjectId, databaseQueryNow, view, workspaceVersion])
   useEffect(() => {
     const applyCardMutation = (event: Event): void => {
       const card = (event as CustomEvent<BoardCard>).detail
@@ -1543,9 +1558,9 @@ function App(): React.JSX.Element {
   }, [refreshAffectedExecutionContexts])
   const visibleBoards = useMemo(() => {
     if (view !== 'boards') return []
-    if (!state || !activeProjectId) return regularVisibleBoards
+    if (!state || !contentProjectId) return regularVisibleBoards
     if (activeProjectTagViews?.activeViewId === NOTES_VIEW_ID) {
-      return state.boards.filter((board) => board.id !== INBOX_BOARD_ID && board.status === 'active' && board.projectId === activeProjectId)
+      return state.boards.filter((board) => board.id !== INBOX_BOARD_ID && board.status === 'active' && board.projectId === contentProjectId)
         .filter((board) => !isProjectInboxBoardId(board.id) || activeProjectTagViews.projectInboxVisible !== false)
         .sort((left, right) => left.sort - right.sort).map((board) => ({
         ...board,
@@ -1590,10 +1605,10 @@ function App(): React.JSX.Element {
         else cardsByStatus.set(status, [card])
       }
       const generatedBoards = STATUS_VIEW_STATUSES.map((status, index): Board => {
-        const boardId = `${STATUS_VIEW_ID}:${activeProjectId}:${status}`
+        const boardId = `${STATUS_VIEW_ID}:${contentProjectId}:${status}`
         const statusCards = cardsByStatus.get(status) || []
         return {
-          id: boardId, projectId: activeProjectId, status: 'active', statusChangedAt: null,
+          id: boardId, projectId: contentProjectId, status: 'active', statusChangedAt: null,
           title: statusTitles[status], titleAutoGenerated: true, color: statusColors[status], sort: index,
           height: activeProjectTagViews.statusViewBoardHeights?.[boardId] ?? null,
           executionMode: 'parallel',
@@ -1676,15 +1691,15 @@ function App(): React.JSX.Element {
     const generatedBoards = combinations.map((combination, index): Board => {
       const cards = cardsByCombination.get(combinationKey(combination)) || []
       const boardId = dimensions.length === 1
-        ? `__tag_view__:${activeProjectId}:${combination[0]?.id || 'unassigned'}`
-        : `__tag_view__:${activeProjectId}:combo:${combination.map((value) => encodeURIComponent(value?.id || 'unassigned')).join('|')}`
+        ? `__tag_view__:${contentProjectId}:${combination[0]?.id || 'unassigned'}`
+        : `__tag_view__:${contentProjectId}:combo:${combination.map((value) => encodeURIComponent(value?.id || 'unassigned')).join('|')}`
       const title = combination.map((value, dimensionIndex) => value
         ? localizeGeneratedName(value.title, value.titleAutoGenerated)
         : formatLocalized('无{category}标签', 'No {category} tag', {
           category: localizeGeneratedName(dimensions[dimensionIndex].category.title, dimensions[dimensionIndex].category.titleAutoGenerated)
         })).join(' · ')
       return {
-        id: boardId, projectId: activeProjectId, status: 'active', statusChangedAt: null,
+        id: boardId, projectId: contentProjectId, status: 'active', statusChangedAt: null,
         title, titleAutoGenerated: true, color: COLORS[index % COLORS.length], sort: index,
         height: activeTagViewConfig.boardHeights[boardId] ?? null, executionMode: 'parallel',
         focusMinutes: 0, pomodoroCount: 0,
@@ -1700,25 +1715,25 @@ function App(): React.JSX.Element {
       if (rightOrder !== undefined) return 1
       return left.sort - right.sort
     }).map((board, sort) => ({ ...board, sort }))
-  }, [activeProjectId, activeProjectTagViews, activeTagViewConfig, activeTags, blockerNow, cardsById, databaseStatusCards, databaseTagViewCards, exactExecutionContextsById, regularVisibleBoards, state, statusFeedback, view])
-  const isTagViewActive = Boolean(activeProjectId && activeTagViewConfig && activeTagViewConfig.categoryTagIds.length > 0
+  }, [activeProjectTagViews, activeTagViewConfig, activeTags, blockerNow, cardsById, contentProjectId, databaseStatusCards, databaseTagViewCards, exactExecutionContextsById, regularVisibleBoards, state, statusFeedback, view])
+  const isTagViewActive = Boolean(contentProjectId && activeTagViewConfig && activeTagViewConfig.categoryTagIds.length > 0
     && activeTagViewConfig.categoryTagIds.every((categoryId) => activeTags.some((tag) => tag.parentId === categoryId)))
   const visibleBoardLayoutKey = visibleBoards.map((b) => b.id).join('|')
   const boardsWithMoreCardPages = useMemo(() => new Set([
     ...(state?.deferredBoardIds || []),
     ...Object.entries(state?.boardPageCursors || {}).flatMap(([boardId, cursor]) => cursor ? [boardId] : []),
-    ...(isStatusViewActive && activeProjectId && databaseStatusCursor
-      ? STATUS_VIEW_STATUSES.map((status) => `${STATUS_VIEW_ID}:${activeProjectId}:${status}`)
+    ...(isStatusViewActive && contentProjectId && databaseStatusCursor
+      ? STATUS_VIEW_STATUSES.map((status) => `${STATUS_VIEW_ID}:${contentProjectId}:${status}`)
       : []),
     ...(isTagViewActive && databaseTagViewCursor ? visibleBoards.map((board) => board.id) : [])
-  ]), [activeProjectId, databaseStatusCursor, databaseTagViewCursor, isStatusViewActive, isTagViewActive, state?.boardPageCursors, state?.deferredBoardIds, visibleBoards])
+  ]), [contentProjectId, databaseStatusCursor, databaseTagViewCursor, isStatusViewActive, isTagViewActive, state?.boardPageCursors, state?.deferredBoardIds, visibleBoards])
   const visibleCardCountsByBoardId = useMemo(() => {
     const counts = { ...(state?.boardCardCounts || {}) }
-    if (isStatusViewActive && activeProjectId) {
-      for (const status of STATUS_VIEW_STATUSES) counts[`${STATUS_VIEW_ID}:${activeProjectId}:${status}`] = databaseStatusCounts[status]
+    if (isStatusViewActive && contentProjectId) {
+      for (const status of STATUS_VIEW_STATUSES) counts[`${STATUS_VIEW_ID}:${contentProjectId}:${status}`] = databaseStatusCounts[status]
     }
     return counts
-  }, [activeProjectId, databaseStatusCounts, isStatusViewActive, state?.boardCardCounts])
+  }, [contentProjectId, databaseStatusCounts, isStatusViewActive, state?.boardCardCounts])
   const visibleCollapsed = useMemo(() => {
     if (!locationReveal?.ancestorIds.length) return collapsed
     const next = new Set(collapsed)
@@ -2909,6 +2924,17 @@ function App(): React.JSX.Element {
         onFocusTargetPointerDown={handlePageFocusPointerDown}
       >
         <Suspense fallback={<div className="loading-screen" role="status">{localize('正在加载页面…', 'Loading page…')}</div>}>
+        {view === 'boards' && projectShellPending && <div className="project-switch-status" role="status"
+          aria-label={projectShellErrorId === activeProjectId
+            ? localize('项目加载失败', 'Project failed to load')
+            : localize('正在加载项目', 'Loading project')}>
+          {projectShellErrorId === activeProjectId
+            ? <button type="button" onClick={() => {
+              setProjectShellErrorId(null)
+              setProjectShellRetryVersion((version) => version + 1)
+            }}>{localize('项目加载失败，点击重试', 'Project failed to load. Click to retry')}</button>
+            : <span className="cards-load-more project-level loading" aria-hidden="true"><OverflowIcon direction="down" /></span>}
+        </div>}
         {view === 'boards' && (isNotesViewActive
           ? <NotesView boards={visibleBoards}
             projects={activeProjects}

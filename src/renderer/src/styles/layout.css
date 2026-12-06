@@ -141,6 +141,15 @@ body.sidebar-manager-open * { -webkit-app-region: no-drag !important; }
 
 .workspace { position: relative; min-width: 0; min-height: 0; grid-column: 2; grid-row: 1; display: flex; flex-direction: column; padding: 42px 14px 0; overflow: hidden; }
 .workspace.page-workspace { padding-right: 0; padding-bottom: 0; padding-left: 0; }
+.project-switch-status {
+  position: absolute; z-index: 260; inset: 119px 0 0; display: grid; place-items: center;
+  background: color-mix(in srgb, var(--preview-project-surface, #f3f3f2) 18%, transparent);
+  pointer-events: auto;
+}
+.project-switch-status > button {
+  padding: 7px 10px; border: 1px solid var(--control-border, var(--border)); border-radius: 8px;
+  color: var(--control-primary-hover); background: var(--preview-project-surface, #fff); box-shadow: 0 5px 16px rgba(35, 45, 42, .08);
+}
 .page-frame { min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; margin-top: -34px; }
 .page-frame > .page-top-region,
 .page-frame > .project-bar,
