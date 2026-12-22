@@ -1559,6 +1559,7 @@ export function patchPageFilterSettings(value: unknown): boolean {
   const patch = value as Record<string, unknown>
   const allowed = new Set([
     'collapsedCardIds', 'nowSkippedUntil', 'nowTodayDate', 'nowTodayCardIds', 'nowBoardOrder', 'nowBoardHeights', 'nowPrimaryCardId', 'nowPrimaryExpiresAt', 'habitView', 'settingsLocation', 'scheduleTab', 'calendarView', 'calendarProjectIds', 'scheduleProjectIds', 'overdueProjectIds', 'statisticsProjectIds',
+    'focusedProjectFilters', 'habitProjectIds', 'habitStatisticsRange',
     'calendarFilter', 'scheduleFilter', 'overdueFilter', 'calendarFlaggedOnly', 'scheduleFlaggedOnly', 'overdueFlaggedOnly',
     'importantProjectIds', 'tagProjectIds', 'tagFilter', 'childDisplaySettings', 'mergeRepeats', 'search'
   ])
@@ -1592,6 +1593,17 @@ export function patchPageFilterSettings(value: unknown): boolean {
     && (typeof patch.nowPrimaryCardId !== 'string' || !patch.nowPrimaryCardId || patch.nowPrimaryCardId.length > 128)) throw new TypeError('Invalid Now primary card')
   if (patch.nowPrimaryExpiresAt !== undefined && patch.nowPrimaryExpiresAt !== null
     && (typeof patch.nowPrimaryExpiresAt !== 'string' || !Number.isFinite(new Date(patch.nowPrimaryExpiresAt).getTime()))) throw new TypeError('Invalid Now primary expiry')
+  const validProjectIds = (ids: unknown): boolean => Array.isArray(ids) && ids.length <= 1000
+    && ids.every(id => typeof id === 'string' && id.length > 0 && id.length <= 128)
+  if (patch.habitProjectIds !== undefined && !validProjectIds(patch.habitProjectIds)) throw new TypeError('Invalid habit projects')
+  if (patch.focusedProjectFilters !== undefined) {
+    const filters = patch.focusedProjectFilters
+    if (!filters || typeof filters !== 'object' || Array.isArray(filters)
+      || Object.entries(filters).some(([key, ids]) => !['calendar', 'schedule', 'tags', 'important', 'overdue', 'statistics', 'habits'].includes(key)
+        || !validProjectIds(ids))) throw new TypeError('Invalid focused project filters')
+  }
+  if (patch.habitStatisticsRange !== undefined && (typeof patch.habitStatisticsRange !== 'string'
+    || !['7d', '30d', '90d', '1y', 'all'].includes(patch.habitStatisticsRange))) throw new TypeError('Invalid habit statistics range')
   if (patch.habitView !== undefined && patch.habitView !== 'week' && patch.habitView !== 'month') throw new TypeError('Invalid habit view')
   if (patch.settingsLocation !== undefined) {
     if (!patch.settingsLocation || typeof patch.settingsLocation !== 'object' || Array.isArray(patch.settingsLocation)) {

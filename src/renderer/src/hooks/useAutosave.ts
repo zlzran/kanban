@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react'
 import type { BoardState } from '../../../shared/types'
-import { workspaceRepository } from '../platform/electronWorkspaceRepository'
+import { captureWorkspaceGuard, workspaceRepository } from '../platform/electronWorkspaceRepository'
 
 function reportWriteFailure(error: unknown): void {
   console.error('增量保存失败', error)
@@ -24,7 +24,7 @@ export function useAutosave(
   flushRef?: React.MutableRefObject<(() => void) | null>
 ): void {
   const previousStateRef = useRef<BoardState | null>(null)
-  const initializedRef = useRef(false)
+  const previousWorkspace = useRef<(() => boolean) | null>(null)
 
   const flushPending = useCallback((): void => {
     void workspaceRepository.flushPendingWrites().catch(reportWriteFailure)
@@ -39,12 +39,9 @@ export function useAutosave(
   useEffect(() => {
     const previous = previousStateRef.current
     previousStateRef.current = state
-    if (storageSwitching || !state) return
-    if (!initializedRef.current) {
-      initializedRef.current = true
-      return
-    }
-    if (!previous) return
+    const sameWorkspace = previousWorkspace.current?.()
+    previousWorkspace.current = captureWorkspaceGuard()
+    if (!sameWorkspace || storageSwitching || !state || !previous) return
     if (previous.deferredHydrationVersion !== state.deferredHydrationVersion) return
     if (previous.incrementalPersistenceVersion !== state.incrementalPersistenceVersion) return
 
