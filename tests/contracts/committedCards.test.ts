@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { Board } from '../../src/shared/types'
-import { mergeCommittedCards } from '../../src/renderer/src/domain/mergeCommittedCards'
+import { mergeCardPositions, mergeCommittedCards } from '../../src/renderer/src/domain/mergeCommittedCards'
 import { cardFixture } from './cardFixture'
 
 const a = cardFixture({ id: 'a', boardId: 'one', recordVersion: 3 })
@@ -24,4 +24,14 @@ test('remote refresh keeps later pages and only inserts generated children of re
   const next = mergeCommittedCards(boards, [child, { ...a, id: 'unloaded' }], ['b'], owner, true)
   assert.deepEqual(next[0].cards, [a, child])
   assert.deepEqual(next[1].cards, [])
+})
+
+test('moving a task or note retains edits and pages that arrived during persistence', () => {
+  const latest = {...a, title:'later', content:'body', recordVersion:7}
+  const page = {...b, id:'page'}
+  const current = [{...boards[0],cards:[latest]}, {...boards[1],cards:[b,page]}, boards[2]]
+  const result = mergeCardPositions(current,'one','two',[b,{...a,boardId:'two',sort:4}],new Set(['a']))
+  assert.deepEqual(result[0].cards,[])
+  assert.deepEqual(result[1].cards,[b,{...latest,boardId:'two',sort:4},page])
+  assert.equal(result[2],boards[2])
 })

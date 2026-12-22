@@ -58,3 +58,33 @@ export function mergeCommittedCards(
   })
   return changed ? result : boards
 }
+
+/** A position command owns only hierarchy and ordering. Keep concurrent
+ * edits and newly loaded pages when the command completes. */
+export function mergeCardPositions(
+  boards: Board[], sourceId: string, targetId: string, ordered: BoardCard[], moved: Set<string>
+): Board[] {
+  const live = new Map<string, BoardCard>()
+  for (const board of boards) {
+    if (board.id === sourceId || board.id === targetId) {
+      for (const card of board.cards) live.set(card.id, card)
+    }
+  }
+  const planned = new Set(ordered.map(card => card.id))
+  return boards.map(board => {
+    if (board.id === targetId) {
+      const cards: BoardCard[] = []
+      for (const position of ordered) {
+        const card = live.get(position.id)
+        if (!card && !moved.has(position.id)) continue
+        const {boardId, parentId, sort} = position
+        cards.push(card && card.boardId === boardId && card.parentId === parentId && card.sort === sort
+          ? card : { ...(card ?? position), boardId, parentId, sort })
+      }
+      for (const card of board.cards) if (!planned.has(card.id)) cards.push(card)
+      return { ...board, cards }
+    }
+    if (board.id === sourceId) return { ...board, cards: board.cards.filter(card => !moved.has(card.id)) }
+    return board
+  })
+}

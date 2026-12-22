@@ -10,7 +10,7 @@ import { boardListDescription, cardCountDescription } from '../domain/deletionIm
 import { showAppAlert, showAppChoice, showAppConfirm, showFocusEndConfirm } from '../components/feedback/AppDialogPopover'
 import { formatLocalized, localize, localizeGeneratedName } from '../contexts/LanguageContext'
 import { applyCardPatch } from '../../../application/cards/applyCardPatch'
-import { mergeCommittedCards } from '../domain/mergeCommittedCards'
+import { mergeCardPositions, mergeCommittedCards } from '../domain/mergeCommittedCards'
 import { captureWorkspaceGuard, resetWorkspaceWriteCache, workspaceRepository } from '../platform/electronWorkspaceRepository'
 import { syncService } from '../platform/electronSyncService'
 import { cardMutationPatchBetween } from '../domain/cardMutationPatch'
@@ -1931,6 +1931,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
 
   async function moveCard(cardId: string, targetBoardId: string, beforeId: string | null = null, explicitTargetParentId?: string | null, persist = true): Promise<boolean> {
     if (!ctx.state || cardId === beforeId) return false
+    const active = captureWorkspaceGuard()
     let operationCardsById = ctx.cardsById
     let operationChildrenByParentId = ctx.childrenByParentId
     let moving = operationCardsById.get(cardId)
@@ -1938,7 +1939,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     if (!moving) {
       const context = await workspaceRepository.loadCardContext(cardId)
       const authoritative = context?.board.cards.find((card) => card.id === cardId)
-      if (!context || !authoritative) return false
+      if (!active() || !context || !authoritative) return false
       moving = authoritative
       sourceBoard = context.board
       operationCardsById = new Map(ctx.cardsById)
@@ -1965,7 +1966,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     if (!sourceBoard || !residentBranchComplete(moving)) {
       const context = await workspaceRepository.loadCardContext(cardId)
       const authoritative = context?.board.cards.find((card) => card.id === cardId)
-      if (!context || !authoritative || authoritative.repeatInstance) return false
+      if (!active() || !context || !authoritative || authoritative.repeatInstance) return false
       sourceBoard = context.board
       moving = authoritative
       operationCardsById = new Map(ctx.cardsById)
@@ -2049,13 +2050,10 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       sort: card.id === cardId ? rootSort : card.sort
     }))
     const applyMove = () => {
-      ctx.setState((latest) => latest ? {
+      ctx.setState((latest) => latest && active() ? {
         ...latest,
-        boards: latest.boards.map((board) => {
-          if (board.id !== sourceBoard?.id && board.id !== targetBoardId) return board
-          const remaining = board.cards.filter((candidate) => !movingIds.has(candidate.id))
-          return board.id === targetBoardId ? { ...board, cards: [...remaining, ...moved] } : { ...board, cards: remaining }
-        }),
+        boards: mergeCardPositions(latest.boards, sourceBoard!.id, targetBoardId,
+          [...targetRemainingCards, ...moved], movingIds),
         incrementalPersistenceVersion: (latest.incrementalPersistenceVersion || 0) + 1
       } : latest)
       ctx.onCardHierarchyChanged([sourceParentId, targetParentId])
@@ -2063,10 +2061,11 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     if (persist) {
       const positions = moved.map((card) => ({ id: card.id, boardId: targetBoardId, parentId: card.parentId, sort: card.sort }))
       try {
-        await workspaceRepository.saveCardPositions(positions)
+        if (!active() || !await workspaceRepository.saveCardPositions(positions) || !active()) return false
         applyMove()
         return true
       } catch (error) {
+        if (!active()) return false
         await Promise.all(moved.map((card) => reconcileCardFromStorage(card.id)))
         console.error('保存卡片位置失败', error)
         ctx.showImportantNotice(localize('卡片位置保存失败，请重试', 'The card position could not be saved. Please try again.'))
@@ -2171,25 +2170,18 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       ...card, boardId: targetBoardId,
       parentId: card.id === noteId ? targetParentId : card.parentId
     }))
-    const nextBoards = ctx.state.boards.map((board) => {
-      if (board.id !== sourceBoard.id && board.id !== targetBoardId) return board
-      const remaining = board.cards.filter((card) => !movingIds.has(card.id))
-      if (board.id !== targetBoardId) return { ...board, cards: remaining }
-      const index = beforeId ? remaining.findIndex((card) => card.id === beforeId) : -1
-      const merged = index >= 0 ? [...remaining.slice(0, index), ...moved, ...remaining.slice(index)] : [...remaining, ...moved]
-      return { ...board, cards: merged.map((card, sort) => ({ ...card, sort })) }
-    })
-    const affectedBoardIds = new Set([sourceBoard.id, targetBoardId])
-    const positions = nextBoards
-      .filter((board) => affectedBoardIds.has(board.id))
-      .flatMap((board) => board.cards.map((card) => ({
-        id: card.id, boardId: card.boardId, parentId: card.parentId, sort: card.sort
-      })))
+    const remaining = targetBoard.cards.filter(card => !movingIds.has(card.id))
+    const index = beforeId ? remaining.findIndex(card => card.id === beforeId) : -1
+    const ordered = (index >= 0 ? [...remaining.slice(0, index), ...moved, ...remaining.slice(index)] : [...remaining, ...moved])
+      .map((card, sort) => card.sort === sort ? card : { ...card, sort })
+    const positions = ordered.filter(card => cardsById.get(card.id) !== card)
+      .map(({ id, boardId, parentId, sort }) => ({ id, boardId, parentId, sort }))
+    const active = captureWorkspaceGuard()
     try {
-      await workspaceRepository.saveCardPositions(positions)
-      ctx.setState((current) => current ? {
+      if (!await workspaceRepository.saveCardPositions(positions) || !active()) return false
+      ctx.setState((current) => current && active() ? {
         ...current,
-        boards: current.boards.map((board) => nextBoards.find((next) => next.id === board.id) || board),
+        boards: mergeCardPositions(current.boards, sourceBoard.id, targetBoardId, ordered, movingIds),
         incrementalPersistenceVersion: (current.incrementalPersistenceVersion || 0) + 1
       } : current)
       ctx.onCardHierarchyChanged([sourceParentId, targetParentId])
@@ -2531,10 +2523,11 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     // authoritative lets the global-surface cleanup remove the destination
     // immediately after navigation.
     if (result.type === 'card' && !loadedBoard) {
+      const active = captureWorkspaceGuard()
       void workspaceRepository.loadCardContext(result.id).then((context) => {
-        if (!context) return
+        if (!context || !active()) return
         ctx.setState((current) => {
-          if (!current) return current
+          if (!current || !active()) return current
           const existing = current.boards.find((board) => board.id === context.board.id)
           if (!existing) return { ...current, boards: [...current.boards, context.board], deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1 }
           const knownIds = new Set(existing.cards.map((card) => card.id))
