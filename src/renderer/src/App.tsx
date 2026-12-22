@@ -68,7 +68,8 @@ function App(): React.JSX.Element {
   const [frame, setFrame] = useState<HistoryFrame>({ state: null })
   const state = frame.state
   const setState = useCallback<React.Dispatch<React.SetStateAction<BoardState | null>>>((update) => {
-    setFrame(parent => nextFrame(parent, typeof update === 'function' ? update(parent.state) : update))
+    const dispatch = {}
+    setFrame(parent => nextFrame(parent, typeof update === 'function' ? update(parent.state) : update, dispatch))
   }, [])
   const stateRef = useRef<BoardState | null>(null)
   stateRef.current = state
@@ -307,7 +308,7 @@ function App(): React.JSX.Element {
     markSnapshotIgnoredNext
   } = useUndoRedo({ frame, setState, setBoardDisplaySelections, uid })
 
-  const residentOwnersRef = useRef<ReadonlyMap<string, string>>(new Map())
+  const residentOwnersRef = useRef<{ boards: Board[]; owners: ReadonlyMap<string, string> } | null>(null)
   useAppBootstrap({
     state, view, setState, setView, residentOwnersRef,
     setBoardDisplaySelections:
@@ -857,7 +858,9 @@ function App(): React.JSX.Element {
   const includeSystemInboxInIndexes = view === 'inbox' || view === 'now' || view === 'flagged' || view === 'tags' || view === 'overdue'
   const workspaceIndexes = useWorkspaceIndexes(state?.boards, indexedProjectIds, globalCardIdScope, includeSystemInboxInIndexes)
   const { workspaceVersion, cardsById, boardsById, boardIdByCardId, cardIndexById, childrenByParentId, activeBoardsByProjectId, activeTaskCards: allCards } = workspaceIndexes
-  residentOwnersRef.current = boardIdByCardId
+  useLayoutEffect(() => {
+    residentOwnersRef.current = state ? { boards: state.boards, owners: boardIdByCardId } : null
+  }, [state?.boards, boardIdByCardId])
   const residentFutureStartTimes = useMemo(() => {
     const values = new Set<number>()
     const add = (card: BoardCard): void => {

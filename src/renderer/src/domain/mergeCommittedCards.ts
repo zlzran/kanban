@@ -16,6 +16,7 @@ export function mergeCommittedCards(
   for (const card of incoming) {
     if (deleted.has(card.id)) continue
     const source = owner(card.id)
+    if (remote && !source && !card.generatedByRuleId) continue
     if (source) affected.add(source)
     affected.add(card.boardId)
     changes.set(card.id, card)

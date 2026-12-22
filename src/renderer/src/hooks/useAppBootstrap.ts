@@ -10,7 +10,7 @@ import { mergeCommittedCards } from '../domain/mergeCommittedCards'
 import { captureWorkspaceGuard, workspaceRepository } from '../platform/electronWorkspaceRepository'
 
 export interface UseAppBootstrapParams {
-  residentOwnersRef: React.MutableRefObject<ReadonlyMap<string, string>>
+  residentOwnersRef: React.MutableRefObject<{ boards: Board[]; owners: ReadonlyMap<string, string> } | null>
   state: BoardState | null
   view: AppView
   setState: React.Dispatch<React.SetStateAction<BoardState | null>>
@@ -158,19 +158,24 @@ export function useAppBootstrap(params: UseAppBootstrapParams): void {
     const isCurrentWorkspace = captureWorkspaceGuard()
     const deletedCardIds = new Set(changes.filter((change) => change.entityType === 'card' && change.operation === 'delete')
       .map((change) => change.entityId))
-    if (deletedCardIds.size) setState((current) => current && isCurrentWorkspace() ? {
-      ...current,
-      boards: current.boards.map((board) => {
-        const cards = board.cards.filter((card) => !deletedCardIds.has(card.id))
-        return cards.length === board.cards.length ? board : { ...board, cards }
-      }),
-      deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1
-    } : current)
+    const ownersFor = (boards: Board[], ids: string[]) => {
+      const index = residentOwnersRef.current
+      if (index?.boards === boards && ids.every(id => index.owners.has(id))) return index.owners
+      return remoteOwners(ids)(boards)
+    }
+    if (deletedCardIds.size) setState(current => {
+      if (!current || !isCurrentWorkspace()) return current
+      const ids = [...deletedCardIds]
+      const sources = ownersFor(current.boards, ids)
+      const boards = mergeCommittedCards(current.boards, [], ids, id => sources.get(id), true)
+      return boards === current.boards ? current : {
+        ...current, boards, deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1
+      }
+    })
 
     const refreshCards = [...new Set(changes.filter((change) => change.entityType === 'card' && change.operation !== 'delete')
       .map((change) => change.entityId))]
     if (refreshCards.length) void (async () => {
-      const fallback = remoteOwners(refreshCards)
       for (let offset = 0; offset < refreshCards.length && isCurrentWorkspace(); offset += 500) {
         const loaded = await workspaceRepository.loadCardEntities(refreshCards.slice(offset, offset + 500))
         if (!isCurrentWorkspace()) return
@@ -178,8 +183,7 @@ export function useAppBootstrap(params: UseAppBootstrapParams): void {
         window.dispatchEvent(new CustomEvent<BoardCard[]>('yishankanban:card-entities-refreshed', { detail: loaded }))
         setState(current => {
           if (!current || !isCurrentWorkspace()) return current
-          const owners = residentOwnersRef.current
-          const sources = loaded.some(card => !owners.has(card.id)) ? fallback(current.boards) : owners
+          const sources = ownersFor(current.boards, loaded.map(card => card.id))
           const boards = mergeCommittedCards(current.boards, loaded, [], id => sources.get(id), true)
           return boards === current.boards ? current : {
             ...current, boards, deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1

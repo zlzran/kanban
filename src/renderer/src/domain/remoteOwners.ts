@@ -1,27 +1,35 @@
 import type { Board, BoardCard } from '../../../shared/types'
 
-// A refresh may span many IPC pages. Keep only requested owners for its
-// lifetime, and revisit a kanban only when its immutable card array changes.
+// Membership is independent of the active project and card filters. Never
+// mutate a published set: older arrays may still be used by undo or React.
+const membership = new WeakMap<BoardCard[], ReadonlySet<string>>()
+
+export function rememberMembers(cards: BoardCard[], ids: ReadonlySet<string>): void {
+  membership.set(cards, ids)
+}
+
+export function reuseMembers(previous: BoardCard[], next: BoardCard[]): void {
+  const known = membership.get(previous)
+  if (known) membership.set(next, known)
+}
+
 export function remoteOwners(ids: readonly string[]) {
-  const requested = new Set(ids)
-  const owners = new Map<string, string>()
-  const indexed = new Map<string, { cards: BoardCard[]; matches: string[] }>()
   return (boards: readonly Board[]): ReadonlyMap<string, string> => {
-    const current = new Map(boards.map(board => [board.id, board.cards]))
-    for (const [id, entry] of indexed) {
-      if (current.get(id) === entry.cards) continue
-      for (const cardId of entry.matches) owners.delete(cardId)
-      indexed.delete(id)
-    }
+    const missing = new Set(ids)
+    const owners = new Map<string, string>()
     for (const board of boards) {
-      if (indexed.has(board.id)) continue
-      const matches: string[] = []
-      for (const card of board.cards) {
-        if (!requested.has(card.id)) continue
-        matches.push(card.id)
-        owners.set(card.id, board.id)
+      if (!missing.size) break
+      if (!board.cards.length) continue
+      let members = membership.get(board.cards)
+      if (!members) {
+        const collected = new Set<string>()
+        for (const card of board.cards) collected.add(card.id)
+        rememberMembers(board.cards, collected)
+        members = collected
       }
-      indexed.set(board.id, { cards: board.cards, matches })
+      for (const id of members.size < missing.size ? members : missing) {
+        if (members.has(id) && missing.delete(id)) owners.set(id, board.id)
+      }
     }
     return owners
   }

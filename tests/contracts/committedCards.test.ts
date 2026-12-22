@@ -35,3 +35,13 @@ test('moving a task or note retains edits and pages that arrived during persiste
   assert.deepEqual(result[1].cards,[b,{...latest,boardId:'two',sort:4},page])
   assert.equal(result[2],boards[2])
 })
+
+test('remote deletes and nonresident updates leave unrelated arrays untouched', () => {
+  const remote = { ...a, id: 'missing', boardId: 'other' }
+  const lookup = (id: string) => id === 'a' ? 'one' : undefined
+  assert.equal(mergeCommittedCards(boards, [remote], ['absent'], lookup, true), boards)
+  const result = mergeCommittedCards(boards, [], ['a'], lookup, true)
+  assert.deepEqual(result[0].cards, [])
+  assert.equal(result[1], boards[1])
+  assert.equal(result[2], boards[2])
+})

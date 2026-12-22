@@ -3,40 +3,46 @@ import type { BoardState } from '../../../shared/types'
 export type HistoryFrame = { state: BoardState | null }
 type Edit = { before: BoardState; after: BoardState }
 
-// Only new frames are linked. Abandoned renders are collectible and committing
-// a frame cuts its incoming link, so this is not a second undo stack.
-const parents = new WeakMap<HistoryFrame, HistoryFrame>()
+// A dispatch keeps its identity across React priority replays. Only committed
+// renders consume dispatches. Abandoned frames and finished updates can be GC'd.
+const steps = new WeakMap<HistoryFrame, { parent: HistoryFrame; dispatch: object }>()
+const recorded = new WeakSet<object>()
 
-export function nextFrame(parent: HistoryFrame, state: BoardState | null): HistoryFrame {
+export function nextFrame(parent: HistoryFrame, state: BoardState | null, dispatch: object = {}): HistoryFrame {
   if (state === parent.state) return parent
   const frame = { state }
-  parents.set(frame, parent)
+  steps.set(frame, { parent, dispatch })
   return frame
 }
 
 export function committedEdits(previous: HistoryFrame | null, frame: HistoryFrame): Edit[] {
-  let cursor = parents.get(frame)
-  parents.delete(frame)
-  if (!previous?.state || !frame.state || previous === frame) return []
-  if (previous.state.deferredHydrationVersion === frame.state.deferredHydrationVersion) {
-    return [{ before: previous.state, after: frame.state }]
-  }
+  if (previous === frame) return []
+  let cursor = frame
   const edits: Edit[] = []
   let end = frame.state
-  let after = end
-  while (cursor?.state) {
-    const before = cursor.state
-    if (before.deferredHydrationVersion !== after.deferredHydrationVersion) {
-      if (after !== end) edits.push({ before: after, after: end })
+  let replay = false
+  while (cursor !== previous) {
+    const step = steps.get(cursor)
+    if (!step) break
+    const { parent, dispatch } = step
+    const alreadyApplied = recorded.has(dispatch)
+    recorded.add(dispatch)
+    replay ||= alreadyApplied
+    const before = parent.state
+    const after = cursor.state
+    if (!before || !after) {
+      end = null
+      break
+    }
+    if (alreadyApplied || before.deferredHydrationVersion !== after.deferredHydrationVersion) {
+      if (end && after !== end) edits.push({ before: after, after: end })
       end = before
     }
-    if (cursor === previous) {
-      if (before !== end) edits.push({ before, after: end })
-      return edits.reverse()
-    }
-    after = before
-    cursor = parents.get(cursor)
+    cursor = parent
   }
-  // A rebase without a common committed parent cannot safely infer deletion.
-  return []
+  steps.delete(frame)
+  // Without a shared frame or replayed dispatch, there is no safe baseline.
+  if (!previous?.state || !end || !cursor.state || (cursor !== previous && !replay)) return []
+  if (cursor.state !== end) edits.push({ before: cursor.state, after: end })
+  return edits.reverse()
 }

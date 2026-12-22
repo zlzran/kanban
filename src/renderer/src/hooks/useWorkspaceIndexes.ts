@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef } from 'react'
 import { INBOX_BOARD_ID } from '../../../shared/constants'
 import { cardTypeOf, effectiveLifecycleOf, isRuleInstanceSuppressed } from '../../../shared/utils/cardModel'
+import { rememberMembers, reuseMembers } from '../domain/remoteOwners'
 import { classifyCardArrayChange } from '../domain/cardArrayChange'
 import { buildWorkspaceTaskIndex, updateWorkspaceTaskIndex } from '../domain/workspaceTaskIndex'
 
@@ -195,6 +196,9 @@ export function useWorkspaceIndexes(boards: Board[] | undefined, activeProjectId
       const cardArrayChange = previousBoard
         ? classifyCardArrayChange(previousBoard.cards, board.cards)
         : { kind: 'structural' as const }
+      if (previousBoard && (cardArrayChange.kind === 'single-card' || cardArrayChange.kind === 'unchanged')) {
+        reuseMembers(previousBoard.cards, board.cards)
+      }
       if (!cardScopeChanged && previousBoard && cardArrayChange.kind === 'unchanged') {
         cache.indexedBoardRefs.set(board.id, board)
         boardMetadataChanged = true
@@ -257,13 +261,16 @@ export function useWorkspaceIndexes(boards: Board[] | undefined, activeProjectId
         }
       }
       cache.indexedBoardRefs.set(board.id, board)
+      const members = new Set<string>()
       for (let cardIndex = 0; cardIndex < board.cards.length; cardIndex += 1) {
         const card = board.cards[cardIndex]
+        members.add(card.id)
         if (!cardInScope(card)) continue
         cache.cardsById.set(card.id, card)
         cache.boardIdByCardId.set(card.id, board.id)
         cache.cardIndexById.set(card.id, cardIndex)
       }
+      rememberMembers(board.cards, members)
     }
 
     if (changedBoardIds.size) {

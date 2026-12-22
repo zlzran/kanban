@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { BoardState } from '../../src/shared/types'
 import { committedEdits, nextFrame } from '../../src/renderer/src/domain/historyFrames'
-import { remoteOwners } from '../../src/renderer/src/domain/remoteOwners'
+import { remoteOwners, rememberMembers, reuseMembers } from '../../src/renderer/src/domain/remoteOwners'
 import type { Board, BoardCard, CardTag, Project } from '../../src/shared/types'
 import { DEFAULT_FILTER } from '../../src/shared/constants'
 import {
@@ -212,4 +212,47 @@ test('remote refresh pages reuse unchanged arrays and drop obsolete owners after
   assert.equal(lookup([board([moving], 'b'), unrelated, board([], 'a')]).get('moving'), 'b')
   assert.equal(lookup([unrelated]).has('moving'), false)
   assert.equal(reads, 1)
+})
+
+test('a priority replay records new edits exactly once on either side of a replayed dispatch', () => {
+  const snapshot = (title: string, version = 0) => ({
+    ...state({ boards: [board([cardFixture({ id: 'c', title })])] }),
+    deferredHydrationVersion: version
+  } as BoardState)
+  const root = { state: snapshot('a') }
+  const dispatch = {}
+  const urgent = nextFrame(root, snapshot('b'), dispatch)
+  assert.equal(committedEdits(root, urgent).length, 1)
+  const page = nextFrame(root, snapshot('a', 1))
+  const replay = nextFrame(page, snapshot('b', 1), dispatch)
+  const edit = nextFrame(replay, snapshot('c', 1))
+  assert.deepEqual(committedEdits(urgent, edit), [{ before: replay.state, after: edit.state }])
+  assert.deepEqual(committedEdits(edit, edit), [])
+  const pending = nextFrame(root, { ...root.state, tags: [{ id: 'new' } as CardTag] })
+  const rebased = nextFrame(pending, { ...snapshot('b'), tags: pending.state!.tags }, dispatch)
+  assert.deepEqual(committedEdits(urgent, rebased), [{ before: root.state, after: pending.state }])
+})
+
+test('abandoned render cannot consume a subsequent edit with the same dispatch', () => {
+  const root = { state: state() as BoardState }
+  const dispatch = {}
+  nextFrame(root, { ...root.state }, dispatch)
+  const committed = nextFrame(root, { ...root.state }, dispatch)
+  assert.equal(committedEdits(root, committed).length, 1)
+})
+
+test('independent refreshes reuse membership across metadata edits and isolate same-id workspaces', () => {
+  let reads = 0
+  const card = { ...cardFixture({}), get id() { reads++; return 'shared' } }
+  const original = [card]
+  rememberMembers(original, new Set(['shared']))
+  const edited = [{ ...cardFixture({ title: 'changed' }), get id() { reads++; return 'shared' } }]
+  reuseMembers(original, edited)
+  const other = board([cardFixture({ id: 'unrelated' })], 'same')
+  for (const cards of [original, edited]) {
+    assert.equal(remoteOwners(['shared'])([board(cards, 'same')]).get('shared'), 'same')
+    assert.equal(remoteOwners(['missing'])([board(cards, 'same')]).size, 0)
+    assert.equal(remoteOwners(['shared'])([other]).size, 0)
+  }
+  assert.equal(reads, 0)
 })
