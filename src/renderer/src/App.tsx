@@ -47,7 +47,7 @@ import { boardListDescription, cardCountDescription } from './domain/deletionImp
 import { createControlPalette } from './domain/controlPalette'
 import { CardStatusFeedbackProvider } from './contexts/CardStatusFeedbackContext'
 import { AssignmentDestinationProvider } from './contexts/AssignmentDestinationContext'
-import { workspaceRepository } from './platform/electronWorkspaceRepository'
+import { captureWorkspaceGuard, workspaceRepository } from './platform/electronWorkspaceRepository'
 import type { SettingsLocation, SettingsTab } from './features/settings/SettingsPage'
 
 const SearchDialog = lazy(() => import('./features/search/SearchDialog').then((module) => ({ default: module.SearchDialog })))
@@ -218,6 +218,7 @@ function App(): React.JSX.Element {
   const [projectShellRetryVersion, setProjectShellRetryVersion] = useState(0)
   const [projectShellErrorId, setProjectShellErrorId] = useState<string | null>(null)
   const readyProjectIdRef = useRef<string | null>(null)
+  const childRequestTokens = useRef(new Map<string, symbol>())
   const loadingChildPagesRef = useRef(new Set<string>())
   const childPageCommitSequenceRef = useRef(0)
   const pendingChildPageSettlementsRef = useRef(new Map<string, {
@@ -329,10 +330,10 @@ function App(): React.JSX.Element {
     }
     loadingBoardPagesRef.current.add(boardId)
     boardPageQueryKeysRef.current.set(boardId, queryKey)
-    // A root page includes each selected root's complete descendant branch,
-    // so a seemingly small root limit can still clone hundreds of cards.
-    // Keep the first interaction batch intentionally small.
+    const active = captureWorkspaceGuard()
+    const valid = () => active() && boardPageQueryKeysRef.current.get(boardId) === queryKey
     void workspaceRepository.loadBoardCardPage(boardId, cursor, 12, query).then((page) => {
+      if (!valid()) return
       // Publish the bounded card page immediately. Execution classification is
       // supplementary state and may involve recursive SQLite checks; waiting
       // for every check here left the whole kanban as an empty shell whenever
@@ -343,7 +344,7 @@ function App(): React.JSX.Element {
       pendingBoardPageSettlementsRef.current.set(boardId, { version: commitVersion, onSettled })
       startTransition(() => {
         setState((latest) => {
-          if (!latest) return latest
+          if (!latest || !valid()) return latest
           const boardPageCursors = { ...(latest.boardPageCursors || {}), [boardId]: page.nextCursor }
           return {
           ...latest,
@@ -383,12 +384,13 @@ function App(): React.JSX.Element {
         .map((ids) => workspaceRepository.loadCardExecutionContexts(ids)))
         .then((parts) => Object.assign({}, ...parts) as Record<string, CardExecutionContext>)
         .then((contexts) => {
-          if (executionIds.length) {
-            setExactExecutionContextsById((current) => replaceExecutionContexts(current, executionIds, contexts))
+          if (executionIds.length && valid()) {
+            setExactExecutionContextsById((current) => valid() ? replaceExecutionContexts(current, executionIds, contexts) : current)
           }
         })
         .catch((error) => console.error('加载看板分页执行上下文失败', error))
     }).catch((error) => {
+      if (!valid()) return
       loadingBoardPagesRef.current.delete(boardId)
       onSettled?.()
       console.error('加载下一页卡片失败', error)
@@ -414,14 +416,16 @@ function App(): React.JSX.Element {
     loadNextBoardCardPage(boardId, onSettled)
   }, [loadNextBoardCardPage])
   const ensureProjectBoardShells = useCallback((projectId: string): void => {
+    const active = captureWorkspaceGuard()
     void workspaceRepository.loadProjectBoardShells(projectId).then((shells) => {
+      if (!active()) return
       for (const shell of shells) boardProjectRef.current.set(shell.id, projectId)
       startTransition(() => setState((current) => {
-        if (!current) return current
+        if (!current || !active()) return current
         const existingIds = new Set(current.boards.map((board) => board.id))
         const newBoards = shells.filter((shell) => !existingIds.has(shell.id))
           .map(({ rootCardCount: _rootCardCount, cardCount: _cardCount, ...metadata }) => ({ ...metadata, cards: [] }))
-        const nonEmptyShellIds = shells.filter((shell) => shell.cardCount > 0 && !current.boards.some((board) => board.id === shell.id)).map((shell) => shell.id)
+        const nonEmptyShellIds = shells.filter((shell) => shell.cardCount > 0 && !existingIds.has(shell.id)).map((shell) => shell.id)
         const boardCardCounts = { ...(current.boardCardCounts || {}) }
         for (const shell of shells) boardCardCounts[shell.id] = shell.cardCount
         return {
@@ -456,10 +460,15 @@ function App(): React.JSX.Element {
       if (statusQueryScopeRef.current) childPageCursorsRef.current.delete(parentId)
       else { onSettled?.(false); return }
     }
+    const active = captureWorkspaceGuard()
+    const token = Symbol()
+    childRequestTokens.current.set(parentId, token)
+    const valid = () => active() && childRequestTokens.current.get(parentId) === token
     loadingChildPagesRef.current.add(parentId)
     const firstPage = !childPageCursorsRef.current.has(parentId)
     const cursor = childPageCursorsRef.current.get(parentId) || null
     void workspaceRepository.loadCardChildren(parentId, cursor, 40, query).then(async (page) => {
+        if (!valid()) return
         // A persisted in-progress row may actually be waiting on an ancestor,
         // predecessor or dependency. Publishing it before its exact execution
         // context briefly reveals rows that the active child filter will hide
@@ -471,6 +480,7 @@ function App(): React.JSX.Element {
             .map((ids) => workspaceRepository.loadCardExecutionContexts(ids)))
             .then((parts) => Object.assign({}, ...parts) as Record<string, CardExecutionContext>)
           : {}
+        if (!valid()) return
         if (executionIds.length) {
           const merged = replaceExecutionContexts(exactExecutionContextsRef.current, executionIds, contexts)
           exactExecutionContextsRef.current = merged
@@ -478,6 +488,7 @@ function App(): React.JSX.Element {
         }
         if (statusQueryScopeRef.current) {
           setDatabaseStatusCards((current) => {
+            if (!valid()) return current
             const byId = new Map(current.map((card) => [card.id, card]))
             for (const card of page.cards) {
               const existing = byId.get(card.id)
@@ -498,7 +509,7 @@ function App(): React.JSX.Element {
         })
         startTransition(() => {
           setState((current) => {
-            if (!current) return current
+            if (!current || !valid()) return current
             const board = current.boards.find((candidate) => candidate.id === page.boardId)
             if (!board) return current
             const existingIndexes = new Map(board.cards.map((card, index) => [card.id, index]))
@@ -531,6 +542,7 @@ function App(): React.JSX.Element {
           setChildPageCommitVersion((currentVersion) => Math.max(currentVersion, commitVersion))
         })
       }).catch((error) => {
+        if (!valid()) return
         loadingChildPagesRef.current.delete(parentId)
         onSettled?.()
         console.error('加载子卡片失败', error)
@@ -549,12 +561,15 @@ function App(): React.JSX.Element {
     for (const parentId of parentIds) {
       if (!parentId) continue
       childPageCursorsRef.current.delete(parentId)
+      childRequestTokens.current.delete(parentId)
+      pendingChildPageSettlementsRef.current.delete(parentId)
       childPageQueryKeysRef.current.delete(parentId)
       loadingChildPagesRef.current.delete(parentId)
     }
   }, [])
   useEffect(() => {
     if (!storageSwitching) return
+    childRequestTokens.current.clear()
     childPageCursorsRef.current.clear()
     childPageQueryKeysRef.current.clear()
     pendingChildPageSettlementsRef.current.clear()

@@ -4,6 +4,13 @@ import type { BoardCard, BoardState, CardMutationBatch, CardMutationBatchResult,
 
 const writeBarrier = new WriteBarrier()
 let workspaceGeneration = 0
+
+/** Check both before publishing async results and inside deferred React updates. */
+export function captureWorkspaceGuard(): () => boolean {
+  const generation = workspaceGeneration
+  return () => generation === workspaceGeneration
+}
+
 const cardWriteTails = new Map<string, Promise<BoardCard | undefined>>()
 // React indexes intentionally update asynchronously. Keep the last
 // authoritative entity returned by SQLite so a subsequent narrow write on the

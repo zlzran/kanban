@@ -10,7 +10,8 @@ import { boardListDescription, cardCountDescription } from '../domain/deletionIm
 import { showAppAlert, showAppChoice, showAppConfirm, showFocusEndConfirm } from '../components/feedback/AppDialogPopover'
 import { formatLocalized, localize, localizeGeneratedName } from '../contexts/LanguageContext'
 import { applyCardPatch } from '../../../application/cards/applyCardPatch'
-import { resetWorkspaceWriteCache, workspaceRepository } from '../platform/electronWorkspaceRepository'
+import { mergeCommittedCards } from '../domain/mergeCommittedCards'
+import { captureWorkspaceGuard, resetWorkspaceWriteCache, workspaceRepository } from '../platform/electronWorkspaceRepository'
 import { syncService } from '../platform/electronSyncService'
 import { cardMutationPatchBetween } from '../domain/cardMutationPatch'
 import { boardMutationPatchBetween } from '../domain/boardMutationPatch'
@@ -157,12 +158,14 @@ export interface BoardAppOperations {
 }
 
 export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOperations {
+  let switching = false
   const loadExecutionSnapshot = async (cardId: string): Promise<{ state: BoardState; board: Board; card: BoardCard; context: import('../../../shared/types').CardExecutionContext } | null> => {
     const base = ctx.state
     if (!base) return null
+    const active = captureWorkspaceGuard()
     const exact = await workspaceRepository.loadCardExecutionContext(cardId)
     const card = exact?.board.cards.find((candidate) => candidate.id === cardId)
-    if (!exact || !card) return null
+    if (!active() || !exact || !card) return null
     return {
       state: { ...base, boards: [...base.boards.filter((board) => board.id !== exact.board.id), exact.board] },
       board: exact.board,
@@ -171,33 +174,21 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     }
   }
   const applyAuthoritativeCard = (card: BoardCard): void => {
+    const active = captureWorkspaceGuard()
     ctx.setState((current) => {
-      if (!current) return current
-      let changed = false
-      const boards = current.boards.map((board) => {
-        const index = board.cards.findIndex((candidate) => candidate.id === card.id)
-        if (index < 0) {
-          if (board.id !== card.boardId) return board
-          changed = true
-          return { ...board, cards: [...board.cards, card] }
-        }
-        const existing = board.cards[index]
-        if ((existing.recordVersion || 0) > (card.recordVersion || 0)) return board
-        const cards = [...board.cards]
-        cards[index] = { ...existing, ...card }
-        changed = true
-        return { ...board, cards }
-      })
-      return changed ? { ...current, boards } : current
+      if (!current || !active()) return current
+      const boards = mergeCommittedCards(current.boards, [card], [], id => ctx.boardIdByCardId.get(id))
+      return boards === current.boards ? current : { ...current, boards }
     })
   }
 
   const reconcileCardFromStorage = async (cardId: string, removeIfMissing = false): Promise<void> => {
+    const active = captureWorkspaceGuard()
     try {
       const context = await workspaceRepository.loadCardContext(cardId)
       const authoritative = context?.board.cards.find((card) => card.id === cardId)
       ctx.setState((current) => {
-        if (!current) return current
+        if (!current || !active()) return current
         if (!context || !authoritative) {
           if (!removeIfMissing) return current
           const boards = current.boards.map((board) => board.cards.some((card) => card.id === cardId)
@@ -224,8 +215,10 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
   }
 
   const persistCardPatch = async (card: BoardCard, patch: CardMutationPatch, _tagChange = false): Promise<boolean> => {
+    const active = captureWorkspaceGuard()
     try {
       const result = await workspaceRepository.patchCard(card.id, patch, card.recordVersion)
+      if (!active()) return false
       applyAuthoritativeCard(result.card)
       if (result.status === 'conflict') {
         ctx.showImportantNotice(localize('这张卡片已在其他位置更新，已重新载入最新内容，请再次操作。', 'This card changed elsewhere. The latest version was loaded; please try again.'))
@@ -233,6 +226,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       }
       return true
     } catch (error) {
+      if (!active()) return false
       console.error('保存卡片字段失败', error)
       await reconcileCardFromStorage(card.id)
       ctx.showImportantNotice(localize('卡片保存失败，请重试', 'The card could not be saved. Please try again.'))
@@ -282,12 +276,20 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     // Related recurrence/hierarchy changes are one SQLite commit. The parent
     // patch is applied before child creation inside the transaction, and no
     // view observes a half-applied rule or restore operation.
+    const active = captureWorkspaceGuard()
     try {
       const result = await workspaceRepository.applyCardMutationBatch(batch)
+      if (!active()) return false
+      ctx.setState(current => {
+        if (!current || !active()) return current
+        const boards = mergeCommittedCards(current.boards, result.cards, result.deletedIds,
+          id => ctx.boardIdByCardId.get(id) ?? beforeById.get(id)?.boardId)
+        return boards === current.boards ? current : { ...current, boards }
+      })
       onSuccess?.()
-      result.cards.forEach(applyAuthoritativeCard)
       return true
     } catch (error) {
+      if (!active()) return false
       await Promise.all(updates.map(({ before }) => reconcileCardFromStorage(before.id)))
       await Promise.all(created.map((card) => reconcileCardFromStorage(card.id, true)))
       await Promise.all((options.deletedIds || []).map((id) => reconcileCardFromStorage(id, true)))
@@ -383,14 +385,14 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     if (!ctx.state) return
     const heightLabels: Record<BoardState['displaySettings']['boardHeight'], string> = { small: localize('小', 'Small'), medium: localize('中', 'Medium'), large: localize('大', 'Large'), 'extra-large': localize('超大', 'Extra large') }
     const previousBoardHeight = ctx.state.displaySettings.boardHeight
-    const nextState: BoardState = {
-      ...ctx.state,
-      displaySettings: { ...ctx.state.displaySettings, boardHeight }
-    }
+    const active = captureWorkspaceGuard()
     void workspaceRepository.patchDisplaySettings({ boardHeight }).then(() => {
+      if (!active()) return
       ctx.clearOperationHistory()
       ctx.markSnapshotIgnoredNext()
-      ctx.setState(nextState)
+      ctx.setState(current => current && active() ? {
+        ...current, displaySettings: { ...current.displaySettings, boardHeight }
+      } : current)
       ctx.showNotice(formatLocalized('已将看板最大高度从“{before}”改成“{after}”', 'Maximum board height changed from “{before}” to “{after}”', { before: heightLabels[previousBoardHeight], after: heightLabels[boardHeight] }))
     }).catch((error) => console.error('保存看板高度设置失败', error))
   }
@@ -453,10 +455,6 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     const changedCards = (result.boards.find((candidateBoard) => candidateBoard.id === board.id)?.cards || [])
       .filter((card) => beforeCardsById.get(card.id) !== card)
     void persistChangedCards(beforeCardsById, changedCards, '保存重复卡片失败', () => {
-      ctx.setState({
-        ...result,
-        incrementalPersistenceVersion: (current.incrementalPersistenceVersion || 0) + 1
-      })
       ctx.showCardCompletionNotice(formatLocalized('“{card}”卡片已完成', 'Card “{card}” completed', {
         card: localizeGeneratedName(completed.title || '无标题', completed.titleAutoGenerated)
       }))
@@ -657,8 +655,6 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       const afterBoard = result.boards.find((board) => board.id === currentCard?.boardId)
       const beforeCardsById = new Map((beforeBoard?.cards || []).map((card) => [card.id, card]))
       const changedCards = (afterBoard?.cards || []).filter((card) => beforeCardsById.get(card.id) !== card)
-      const removedCardIds = new Set((beforeBoard?.cards || []).map((card) => card.id))
-      for (const card of afterBoard?.cards || []) removedCardIds.delete(card.id)
       const changedCard = changedCards.find((card) => card.id === cardId)
       const narrowKeys = new Set<keyof BoardCard>([
         'title', 'titleAutoGenerated', 'status', 'executionStatus', 'lifecycleStatus', 'statusBeforeDelete',
@@ -687,12 +683,9 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
         }
         if (!await persistCardPatch(currentCard!, persistedPatch)) return false
       } else {
-        const nextState = removedCardIds.size ? result : {
-          ...result,
-          incrementalPersistenceVersion: (current.incrementalPersistenceVersion || 0) + 1
-        }
         const saved = await persistChangedCards(beforeCardsById, changedCards, '保存卡片失败', () => {
-          ctx.setState(nextState)
+          if (deletedBranchIds.size) ctx.setState(latest => latest?.focus && (latest.focus.targetType || 'card') === 'card'
+            && deletedBranchIds.has(latest.focus.cardId) ? { ...latest, focus: null } : latest)
           if (patch.status === 'deleted' && changedCard) {
             ctx.showCardCompletionNotice(formatLocalized('卡片“{card}”已删除', 'Card “{card}” was deleted', {
               card: localizeGeneratedName(changedCard.title || '无标题', changedCard.titleAutoGenerated)
@@ -750,12 +743,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       const afterBoard = result.boards.find((board) => board.id === targetBoardId)
       const beforeCardsById = new Map((beforeBoard?.cards || []).map((card) => [card.id, card]))
       const changedCards = (afterBoard?.cards || []).filter((card) => beforeCardsById.get(card.id) !== card)
-      void persistChangedCards(beforeCardsById, changedCards, '保存重复实例失败', () => {
-        ctx.setState({
-          ...result,
-          incrementalPersistenceVersion: (current.incrementalPersistenceVersion || 0) + 1
-        })
-      })
+      void persistChangedCards(beforeCardsById, changedCards, '保存重复实例失败')
   }
 
   function openNewCard(
@@ -1538,9 +1526,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     const previousById = new Map(allCards.map((card) => [card.id, card]))
     const changedCards = result.boards.flatMap((board) => board.cards)
       .filter((card) => previousById.get(card.id) !== card)
-    void persistChangedCards(previousById, changedCards, '保存卡片恢复结果失败', () => {
-      ctx.setState(result)
-    }, {
+    void persistChangedCards(previousById, changedCards, '保存卡片恢复结果失败', undefined, {
       deletedIds: removedIds
     }).catch((error) => {
       console.error('保存卡片恢复结果失败', error)
@@ -1563,77 +1549,81 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
 
   function permanentlyDelete(type: DataManagementItem['type'], id: string): void {
     if (!ctx.state) return
-    let nextState: BoardState
-    if (type === '项目') {
-      const removedCardIds = new Set(ctx.state.boards.filter((board) => board.projectId === id).flatMap((board) => board.cards).map((card) => card.id))
-      nextState = {
-        ...ctx.state,
-        focus: ctx.state.focus && ((ctx.state.focus.targetType === 'project' && ctx.state.focus.cardId === id)
-          || (ctx.state.focus.targetType === 'board' && ctx.state.boards.some((board) => board.projectId === id && board.id === ctx.state?.focus?.cardId))
-          || ((ctx.state.focus.targetType || 'card') === 'card' && removedCardIds.has(ctx.state.focus.cardId))) ? null : ctx.state.focus,
-        lastProjectId: ctx.state.lastProjectId === id ? null : ctx.state.lastProjectId,
-        projects: ctx.state.projects.filter((project) => project.id !== id),
-        boards: ctx.state.boards.filter((board) => board.projectId !== id)
-      }
-    } else if (type === '看板') {
-      const removedCardIds = new Set(ctx.state.boards.find((board) => board.id === id)?.cards.map((card) => card.id) || [])
-      nextState = {
-        ...ctx.state,
-        focus: ctx.state.focus && ((ctx.state.focus.targetType === 'board' && ctx.state.focus.cardId === id)
-          || ((ctx.state.focus.targetType || 'card') === 'card' && removedCardIds.has(ctx.state.focus.cardId))) ? null : ctx.state.focus,
-        boards: ctx.state.boards.filter((board) => board.id !== id)
-      }
-    } else if (type === 'Tag') {
-      const removedTag = ctx.state.tags.find((tag) => tag.id === id)
-      const updatedAt = new Date().toISOString()
-      nextState = {
-        ...ctx.state,
-        tags: ctx.state.tags.filter((tag) => tag.id !== id).map((tag) => tag.parentId === id
-          ? { ...tag, parentId: removedTag?.parentId || null, updatedAt }
-          : tag),
-        boards: ctx.state.boards.map((board) => ({
-          ...board,
-          cards: board.cards.map((card) => card.tagIds.includes(id)
-            ? { ...card, tagIds: card.tagIds.filter((tagId) => tagId !== id), updatedAt }
-            : card)
-        })),
-        tagViewSettings: Object.fromEntries(Object.entries(ctx.state.tagViewSettings).map(([projectId, settings]) => [projectId, {
-          ...settings,
-          views: settings.views.map((view) => ({ ...view, categoryTagIds: view.categoryTagIds.filter((tagId) => tagId !== id) }))
-        }])),
-        pageFilterSettings: {
-          ...ctx.state.pageFilterSettings,
-          selectedTagId: ctx.state.pageFilterSettings.selectedTagId === id ? null : ctx.state.pageFilterSettings.selectedTagId
+    const active = captureWorkspaceGuard()
+    const removeFrom = (state: BoardState): BoardState => {
+      let nextState: BoardState
+      if (type === '项目') {
+        const removedCardIds = new Set(state.boards.filter((board) => board.projectId === id).flatMap((board) => board.cards).map((card) => card.id))
+        nextState = {
+          ...state,
+          focus: state.focus && ((state.focus.targetType === 'project' && state.focus.cardId === id)
+            || (state.focus.targetType === 'board' && state.boards.some((board) => board.projectId === id && board.id === state?.focus?.cardId))
+            || ((state.focus.targetType || 'card') === 'card' && removedCardIds.has(state.focus.cardId))) ? null : state.focus,
+          lastProjectId: state.lastProjectId === id ? null : state.lastProjectId,
+          projects: state.projects.filter((project) => project.id !== id),
+          boards: state.boards.filter((board) => board.projectId !== id)
         }
-      }
-    } else if (type === '习惯') {
-      nextState = ctx.state
-    } else {
-      const deleteIds = new Set<string>([id])
-      const sourceBoard = ctx.boardsById.get(ctx.boardIdByCardId.get(id) || '')
-      const sourceCards = sourceBoard?.cards || []
-      let changed = true
-      while (changed) {
-        changed = false
-        for (const card of sourceCards) {
-          if (card.parentId && deleteIds.has(card.parentId) && !deleteIds.has(card.id)) {
-            deleteIds.add(card.id)
-            changed = true
+      } else if (type === '看板') {
+        const removedCardIds = new Set(state.boards.find((board) => board.id === id)?.cards.map((card) => card.id) || [])
+        nextState = {
+          ...state,
+          focus: state.focus && ((state.focus.targetType === 'board' && state.focus.cardId === id)
+            || ((state.focus.targetType || 'card') === 'card' && removedCardIds.has(state.focus.cardId))) ? null : state.focus,
+          boards: state.boards.filter((board) => board.id !== id)
+        }
+      } else if (type === 'Tag') {
+        const removedTag = state.tags.find((tag) => tag.id === id)
+        const updatedAt = new Date().toISOString()
+        nextState = {
+          ...state,
+          tags: state.tags.filter((tag) => tag.id !== id).map((tag) => tag.parentId === id
+            ? { ...tag, parentId: removedTag?.parentId || null, updatedAt }
+            : tag),
+          boards: state.boards.map((board) => ({
+            ...board,
+            cards: board.cards.map((card) => card.tagIds.includes(id)
+              ? { ...card, tagIds: card.tagIds.filter((tagId) => tagId !== id), updatedAt }
+              : card)
+          })),
+          tagViewSettings: Object.fromEntries(Object.entries(state.tagViewSettings).map(([projectId, settings]) => [projectId, {
+            ...settings,
+            views: settings.views.map((view) => ({ ...view, categoryTagIds: view.categoryTagIds.filter((tagId) => tagId !== id) }))
+          }])),
+          pageFilterSettings: {
+            ...state.pageFilterSettings,
+            selectedTagId: state.pageFilterSettings.selectedTagId === id ? null : state.pageFilterSettings.selectedTagId
           }
         }
+      } else if (type === '习惯') {
+        nextState = state
+      } else {
+        const deleteIds = new Set<string>([id])
+        const sourceBoard = state.boards.find(board => board.cards.some(card => card.id === id))
+        const sourceCards = sourceBoard?.cards || []
+        let changed = true
+        while (changed) {
+          changed = false
+          for (const card of sourceCards) {
+            if (card.parentId && deleteIds.has(card.parentId) && !deleteIds.has(card.id)) {
+              deleteIds.add(card.id)
+              changed = true
+            }
+          }
+        }
+        nextState = {
+          ...state,
+          focus: state.focus && (state.focus.targetType || 'card') === 'card' && deleteIds.has(state.focus.cardId) ? null : state.focus,
+          boards: state.boards.map((board) => board.id === sourceBoard?.id
+            ? { ...board, cards: board.cards.filter((card) => !deleteIds.has(card.id)) }
+            : board)
+        }
       }
-      nextState = {
-        ...ctx.state,
-        focus: ctx.state.focus && (ctx.state.focus.targetType || 'card') === 'card' && deleteIds.has(ctx.state.focus.cardId) ? null : ctx.state.focus,
-        boards: ctx.state.boards.map((board) => board.id === sourceBoard?.id
-          ? { ...board, cards: board.cards.filter((card) => !deleteIds.has(card.id)) }
-          : board)
+      return {
+        ...nextState,
+        incrementalPersistenceVersion: (state.incrementalPersistenceVersion || 0) + 1
       }
     }
-    const persistedState = {
-      ...nextState,
-      incrementalPersistenceVersion: (ctx.state.incrementalPersistenceVersion || 0) + 1
-    }
+    const persistedState = removeFrom(ctx.state)
     const storageType = type === '项目' ? 'project' : type === '看板' ? 'board' : type === '习惯' ? 'habit' : type === 'Tag' ? 'tag' : 'card'
     void workspaceRepository.applyWorkspaceMutationBatch({
       cards: { patches: [], creates: [] },
@@ -1649,12 +1639,13 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
         }] : [])
       ]
     }).then(() => {
+      if (!active()) return
       // Permanent deletion is intentionally irreversible. Do not retain older
       // snapshots that could recreate only the renderer-resident subset of the
       // deleted hierarchy and present that partial restoration as a safe undo.
       ctx.clearOperationHistory()
       ctx.markSnapshotIgnoredNext()
-      ctx.setState(persistedState)
+      ctx.setState(current => current && active() ? removeFrom(current) : current)
       if (type === '项目' && ctx.activeProjectId === id) ctx.setActiveProjectId(null)
       if (type === 'Tag' && ctx.selectedTagId === id) ctx.setSelectedTagId(null)
     }).catch((error) => {
@@ -2486,8 +2477,12 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
   }
 
   async function selectDatabase(mode: 'create' | 'choose' | 'default' | 'delete', value?: string, parentDirectory?: string): Promise<DatabaseInfo | null> {
+    if (switching) return null
+    switching = true
     ctx.setStorageSwitching(true)
     try {
+      window.dispatchEvent(new Event('yishankanban:flush-before-close'))
+      await new Promise<void>(resolve => window.setTimeout(resolve, 0))
       await workspaceRepository.flushPendingWrites()
       const info = await window.api.getDatabaseInfo()
       const result = mode === 'create' ? await window.api.createWorkspace(value || '', parentDirectory)
@@ -2524,6 +2519,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       }
       return result.info
     } finally {
+      switching = false
       ctx.setStorageSwitching(false)
     }
   }
