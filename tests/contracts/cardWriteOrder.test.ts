@@ -58,6 +58,27 @@ test('patch, move, batch and delete wait only for overlapping entities', async (
   }
 })
 
+test('batch completion reads each result a bounded number of times', async () => {
+  const previous = globalThis.window
+  let reads = 0
+  const cards = Array.from({length: 200}, (_, index) => {
+    const card = cardFixture()
+    Object.defineProperty(card, 'id', { get() { reads++; return String(index) } })
+    return card
+  })
+  globalThis.window = Object.assign(new EventTarget(), { api: {
+    applyCardMutationBatch: async () => ({ cards, deletedIds:[], sourceNoteRevisions:[] })
+  } as unknown as ElectronApi }) as unknown as Window & typeof globalThis
+  try {
+    resetWorkspaceWriteCache()
+    await repo.applyCardMutationBatch({creates:[], patches:cards.map((_,i) => ({cardId:String(i),patch:{flagged:true}}))})
+    assert.ok(reads <= cards.length * 5, 'batch completion must stay linear')
+  } finally {
+    resetWorkspaceWriteCache()
+    globalThis.window = previous
+  }
+})
+
 test('a conflict cannot clear a failed field or authorize the next stale write', async () => {
   const previous = globalThis.window
   const versions: number[] = []

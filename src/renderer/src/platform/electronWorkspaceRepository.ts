@@ -99,7 +99,7 @@ function enqueueCardWrite<T>(
   const generation = workspaceGeneration
   const previous = cardWriteTails.get(cardId)
   const operation = previous
-    ? previous.catch(() => undefined).then((latest) => write(latest))
+    ? previous.catch(() => undefined).then(() => write(latestWrittenCards.get(cardId)))
     : write(latestWrittenCards.get(cardId))
   // A conflict returns the remote entity for reconciliation. It is not a
   // successful save and must not authorize a queued edit of that revision.
@@ -157,21 +157,22 @@ function enqueueCardBatchWrite<T extends CardMutationBatchResult>(
   const tracked = trackWrite(operation, JSON.stringify([keyPrefix, cardIds.sort(),
     batch.patches.map(item => [item.cardId, Object.keys(item.patch).sort()]),
     batch.creates.map(card => card.id), batch.deletes, batch.positions?.map(item => item.id)]))
-  for (const cardId of cardIds) {
-    const tail = tracked.then((result) => {
-      if (generation !== workspaceGeneration) return undefined
-      if (result.deletedIds.includes(cardId)) {
-        latestWrittenCards.delete(cardId)
-        return undefined
+  // All ids in the transaction share one completion. Index returned rows
+  // once, then let each queued edit consult the committed version cache.
+  const tail = tracked.then(result => {
+    if (generation === workspaceGeneration) {
+      const deleted = new Set(result.deletedIds)
+      for (const id of deleted) latestWrittenCards.delete(id)
+      for (const card of result.cards) {
+        if (!deleted.has(card.id)) rememberCommittedCard(card, generation)
       }
-      const card = result.cards.find((candidate) => candidate.id === cardId)
-      return card ? rememberCommittedCard(card, generation) : latestWrittenCards.get(cardId)
-    })
-    cardWriteTails.set(cardId, tail)
-    void tail.finally(() => {
-      if (cardWriteTails.get(cardId) === tail) cardWriteTails.delete(cardId)
-    }).catch(() => undefined)
-  }
+    }
+    return undefined
+  })
+  for (const id of cardIds) cardWriteTails.set(id, tail)
+  void tail.finally(() => {
+    for (const id of cardIds) if (cardWriteTails.get(id) === tail) cardWriteTails.delete(id)
+  }).catch(() => undefined)
   return tracked.then((result) => {
     if (generation !== workspaceGeneration) return result
     publishCommittedCards(result.cards, generation)

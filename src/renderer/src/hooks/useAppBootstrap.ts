@@ -5,9 +5,11 @@
 import { useEffect } from 'react'
 import { DEFAULT_CUSTOM_BOARD_LAYOUT, type Board, type BoardState, type RemoteEntityChange } from '../../../shared/types'
 import { INBOX_BOARD_ID, INBOX_BOARD_TITLE, INBOX_FILTER } from '../../../shared/constants'
-import { workspaceRepository } from '../platform/electronWorkspaceRepository'
+import { mergeCommittedCards } from '../domain/mergeCommittedCards'
+import { captureWorkspaceGuard, workspaceRepository } from '../platform/electronWorkspaceRepository'
 
 export interface UseAppBootstrapParams {
+  residentOwnersRef: React.MutableRefObject<ReadonlyMap<string, string>>
   state: BoardState | null
   view: AppView
   setState: React.Dispatch<React.SetStateAction<BoardState | null>>
@@ -25,7 +27,7 @@ export interface UseAppBootstrapParams {
 type AppView = 'boards' | 'inbox' | 'now' | 'flagged' | 'overdue' | 'habits' | 'tags' | 'statistics' | 'settings'
 
 export function useAppBootstrap(params: UseAppBootstrapParams): void {
-  const { state, view, setState, setView, setBoardDisplaySelections, setActiveProjectId, activeProjectId } = params
+  const { residentOwnersRef, state, view, setState, setView, setBoardDisplaySelections, setActiveProjectId, activeProjectId } = params
   const loaded = Boolean(state)
 
   // Boot: load from main-process and rehydrate view/project selections.
@@ -152,9 +154,10 @@ export function useAppBootstrap(params: UseAppBootstrapParams): void {
     // Reloading them here races that result, labels the write as hydration, and
     // prevents the operation-history layer from ever observing the mutation.
     if (localMutation) return
+    const isCurrentWorkspace = captureWorkspaceGuard()
     const deletedCardIds = new Set(changes.filter((change) => change.entityType === 'card' && change.operation === 'delete')
       .map((change) => change.entityId))
-    if (deletedCardIds.size) setState((current) => current ? {
+    if (deletedCardIds.size) setState((current) => current && isCurrentWorkspace() ? {
       ...current,
       boards: current.boards.map((board) => {
         const cards = board.cards.filter((card) => !deletedCardIds.has(card.id))
@@ -165,62 +168,36 @@ export function useAppBootstrap(params: UseAppBootstrapParams): void {
 
     const refreshCards = [...new Set(changes.filter((change) => change.entityType === 'card' && change.operation !== 'delete')
       .map((change) => change.entityId))]
-    if (refreshCards.length) void workspaceRepository.loadCardEntities(refreshCards).then((loaded) => {
-      if (!loaded.length) return
-      window.dispatchEvent(new CustomEvent<BoardCard[]>('yishankanban:card-entities-refreshed', { detail: loaded }))
-      const loadedById = new Map(loaded.map((card) => [card.id, card]))
-      setState((current) => {
-        if (!current) return current
-        let boards = current.boards
-        let changed = false
-        for (const incoming of loadedById.values()) {
-          const sourceBoardIndex = boards.findIndex((board) => board.cards.some((card) => card.id === incoming.id))
-          if (sourceBoardIndex < 0) {
-            // Main-process recurrence expansion can create a child without it
-            // ever having existed in renderer state. Insert it only when its
-            // owning rule and kanban are already resident; paged/unvisited
-            // surfaces will discover it through their normal bounded query.
-            if (!incoming.generatedByRuleId) continue
-            const destinationBoardIndex = boards.findIndex((board) => board.id === incoming.boardId
-              && board.cards.some((card) => card.id === incoming.generatedByRuleId))
-            if (destinationBoardIndex < 0) continue
-            const nextBoards = [...boards]
-            const destination = boards[destinationBoardIndex]
-            nextBoards[destinationBoardIndex] = {
-              ...destination,
-              cards: [...destination.cards.filter((card) => card.id !== incoming.id), incoming]
-            }
-            boards = nextBoards
-            changed = true
-            continue
+    if (refreshCards.length) void (async () => {
+      for (let offset = 0; offset < refreshCards.length && isCurrentWorkspace(); offset += 500) {
+        const loaded = await workspaceRepository.loadCardEntities(refreshCards.slice(offset, offset + 500))
+        if (!isCurrentWorkspace()) return
+        if (!loaded.length) continue
+        window.dispatchEvent(new CustomEvent<BoardCard[]>('yishankanban:card-entities-refreshed', { detail: loaded }))
+        setState(current => {
+          if (!current || !isCurrentWorkspace()) return current
+          const owners = residentOwnersRef.current
+          // Global pages may index only a subset. Locate any missing owners
+          // in one pass, retaining only ids from this page.
+          const missing = new Set(loaded.filter(card => !owners.has(card.id)).map(card => card.id))
+          const found = new Map<string, string>()
+          if (missing.size) for (const board of current.boards) {
+            for (const card of board.cards) if (missing.delete(card.id)) found.set(card.id, board.id)
+            if (!missing.size) break
           }
-          const sourceCard = boards[sourceBoardIndex].cards.find((card) => card.id === incoming.id)!
-          if ((incoming.recordVersion || 0) < (sourceCard.recordVersion || 0)) continue
-          const destinationBoardIndex = boards.findIndex((board) => board.id === incoming.boardId)
-          const nextBoards = [...boards]
-          nextBoards[sourceBoardIndex] = {
-            ...boards[sourceBoardIndex],
-            cards: boards[sourceBoardIndex].cards.filter((card) => card.id !== incoming.id)
+          const boards = mergeCommittedCards(current.boards, loaded, [], id => owners.get(id) ?? found.get(id), true)
+          return boards === current.boards ? current : {
+            ...current, boards, deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1
           }
-          if (destinationBoardIndex >= 0) {
-            const destination = nextBoards[destinationBoardIndex]
-            nextBoards[destinationBoardIndex] = {
-              ...destination,
-              cards: [...destination.cards.filter((card) => card.id !== incoming.id), incoming]
-            }
-          }
-          boards = nextBoards
-          changed = true
-        }
-        return changed ? { ...current, boards, deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1 } : current
-      })
-    }).catch(() => undefined)
+        })
+      }
+    })().catch(error => console.error('刷新工作空间卡片失败', error))
 
     const projectsToRefresh = [...new Set(changes.filter((change) => change.entityType === 'board' && change.projectId)
       .map((change) => change.projectId as string))]
     for (const projectId of projectsToRefresh) void workspaceRepository.loadProjectBoardShells(projectId).then((shells) => {
       setState((current) => {
-        if (!current) return current
+        if (!current || !isCurrentWorkspace()) return current
         const shellById = new Map(shells.map((shell) => [shell.id, shell]))
         const changedBoardIds = new Set(changes.filter((change) => change.entityType === 'board'
           && change.projectId === projectId).map((change) => change.entityId))
@@ -239,7 +216,7 @@ export function useAppBootstrap(params: UseAppBootstrapParams): void {
         return { ...current, boards, deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1 }
       })
     }).catch(() => undefined)
-  }), [setState])
+  }), [residentOwnersRef, setState])
 
   // If the active project disappears (deleted/archived), fall back to another.
   useEffect(() => {

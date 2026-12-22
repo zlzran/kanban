@@ -301,8 +301,9 @@ function App(): React.JSX.Element {
     markSnapshotIgnoredNext
   } = useUndoRedo({ state, setState, setBoardDisplaySelections, uid })
 
+  const residentOwnersRef = useRef<ReadonlyMap<string, string>>(new Map())
   useAppBootstrap({
-    state, view, setState, setView,
+    state, view, setState, setView, residentOwnersRef,
     setBoardDisplaySelections:
       setBoardDisplaySelections as unknown as React.Dispatch<React.SetStateAction<Record<string, unknown>>>,
     setActiveProjectId, activeProjectId,
@@ -851,6 +852,7 @@ function App(): React.JSX.Element {
   const includeSystemInboxInIndexes = view === 'inbox' || view === 'now' || view === 'flagged' || view === 'tags' || view === 'overdue'
   const workspaceIndexes = useWorkspaceIndexes(state?.boards, indexedProjectIds, globalCardIdScope, includeSystemInboxInIndexes)
   const { workspaceVersion, cardsById, boardsById, boardIdByCardId, cardIndexById, childrenByParentId, activeBoardsByProjectId, activeTaskCards: allCards } = workspaceIndexes
+  residentOwnersRef.current = boardIdByCardId
   const residentFutureStartTimes = useMemo(() => {
     const values = new Set<number>()
     const add = (card: BoardCard): void => {
