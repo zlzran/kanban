@@ -14,6 +14,7 @@ import { focusBannerTargetTitle, formatFocusBannerHeading } from '../../shared/u
 import { useAppBootstrap } from './hooks/useAppBootstrap'
 import { useAutosave } from './hooks/useAutosave'
 import { useBoardsViewport } from './hooks/useBoardsViewport'
+import { PageRequests } from './domain/pageRequests'
 import { affectsAggregates } from './domain/aggregateInvalidation'
 import { useWorkspaceIndexes } from './hooks/useWorkspaceIndexes'
 import { useFocusTimer } from './hooks/useFocusTimer'
@@ -212,9 +213,9 @@ function App(): React.JSX.Element {
   // Kanban shells stay resident once their project has been visited. Cards
   // inside each shell remain independently paged from SQLite.
   const boardProjectRef = useRef(new Map<string, string>())
-  const loadingBoardPagesRef = useRef(new Set<string>())
+  const boardRequests = useRef(new PageRequests())
   const boardPageCommitSequenceRef = useRef(0)
-  const pendingBoardPageSettlementsRef = useRef(new Map<string, { version: number; onSettled?: () => void }>())
+  const pendingBoardPageSettlementsRef = useRef(new Map<string, { version: number; finish: () => void; onSettled?: () => void }>())
   const [boardPageCommitVersion, setBoardPageCommitVersion] = useState(0)
   const [projectShellRetryVersion, setProjectShellRetryVersion] = useState(0)
   const [projectShellErrorId, setProjectShellErrorId] = useState<string | null>(null)
@@ -231,7 +232,6 @@ function App(): React.JSX.Element {
   }>())
   const [childPageCommitVersion, setChildPageCommitVersion] = useState(0)
   const childPageCursorsRef = useRef(new Map<string, BoardCardPageCursor | null>())
-  const boardPageQueryKeysRef = useRef(new Map<string, string>())
   const childPageQueryKeysRef = useRef(new Map<string, string>())
   const cardPageQueryRef = useRef<(boardId: string, parentId?: string) => BoardCardPageQuery | undefined>(() => undefined)
   const globalInjectedCardIdsRef = useRef(new Set<string>())
@@ -323,19 +323,19 @@ function App(): React.JSX.Element {
     // Its cursor cannot be reused after an execution-mode switch.
     const executionMode = current?.boards.find((board) => board.id === boardId)?.executionMode
     const queryKey = boardCardPageQueryKey(query, executionMode)
-    const queryChanged = boardPageQueryKeysRef.current.get(boardId) !== queryKey
+    const queryChanged = !boardRequests.current.matches(boardId, queryKey)
     const needsFirstPage = Boolean(current?.deferredBoardIds?.includes(boardId))
     const cursor = queryChanged ? null : current?.boardPageCursors?.[boardId] || null
-    if (!current || (!needsFirstPage && !cursor && !queryChanged) || loadingBoardPagesRef.current.has(boardId)) {
+    if (!current || (!needsFirstPage && !cursor && !queryChanged)) {
       onSettled?.()
       return
     }
-    loadingBoardPagesRef.current.add(boardId)
-    boardPageQueryKeysRef.current.set(boardId, queryKey)
+    const request = boardRequests.current.start(boardId, queryKey)
+    if (!request) { onSettled?.(); return }
     const active = captureWorkspaceGuard()
-    const valid = () => active() && boardPageQueryKeysRef.current.get(boardId) === queryKey
+    const valid = () => active() && request.valid()
     void workspaceRepository.loadBoardCardPage(boardId, cursor, 12, query).then((page) => {
-      if (!valid()) return
+      if (!valid()) { if (active()) onSettled?.(); return }
       // Publish the bounded card page immediately. Execution classification is
       // supplementary state and may involve recursive SQLite checks; waiting
       // for every check here left the whole kanban as an empty shell whenever
@@ -343,7 +343,7 @@ function App(): React.JSX.Element {
       // fixed-height execution controls until the contexts arrive.
       const commitVersion = boardPageCommitSequenceRef.current + 1
       boardPageCommitSequenceRef.current = commitVersion
-      pendingBoardPageSettlementsRef.current.set(boardId, { version: commitVersion, onSettled })
+      pendingBoardPageSettlementsRef.current.set(boardId, { version: commitVersion, finish: request.finish, onSettled })
       startTransition(() => {
         setState((latest) => {
           if (!latest || !valid()) return latest
@@ -392,8 +392,8 @@ function App(): React.JSX.Element {
         })
         .catch((error) => console.error('加载看板分页执行上下文失败', error))
     }).catch((error) => {
-      if (!valid()) return
-      loadingBoardPagesRef.current.delete(boardId)
+      if (!active()) return
+      request.finish()
       onSettled?.()
       console.error('加载下一页卡片失败', error)
     })
@@ -402,7 +402,7 @@ function App(): React.JSX.Element {
     for (const [boardId, pending] of pendingBoardPageSettlementsRef.current) {
       if (pending.version > boardPageCommitVersion) continue
       pendingBoardPageSettlementsRef.current.delete(boardId)
-      loadingBoardPagesRef.current.delete(boardId)
+      pending.finish()
       pending.onSettled?.()
     }
   }, [boardPageCommitVersion])
@@ -575,9 +575,8 @@ function App(): React.JSX.Element {
     childPageCursorsRef.current.clear()
     childPageQueryKeysRef.current.clear()
     pendingChildPageSettlementsRef.current.clear()
-    boardPageQueryKeysRef.current.clear()
+    boardRequests.current.clear()
     pendingBoardPageSettlementsRef.current.clear()
-    loadingBoardPagesRef.current.clear()
     loadingChildPagesRef.current.clear()
   }, [storageSwitching])
   useEffect(() => window.api.onPrepareClose((requestId) => {
@@ -1417,7 +1416,7 @@ function App(): React.JSX.Element {
     setState((current) => {
       if (!current) return current
       const boardIds = current.boards.filter((board) => board.projectId === contentProjectId && board.status === 'active').map((board) => board.id)
-      for (const boardId of boardIds) boardPageQueryKeysRef.current.delete(boardId)
+      for (const boardId of boardIds) boardRequests.current.invalidate(boardId)
       const excluded = new Set(boardIds)
       return {
         ...current,
@@ -1433,7 +1432,7 @@ function App(): React.JSX.Element {
   useEffect(() => {
     if (!inboxCardPageScope || previousInboxCardPageScopeRef.current === inboxCardPageScope) return
     previousInboxCardPageScopeRef.current = inboxCardPageScope
-    boardPageQueryKeysRef.current.delete(INBOX_BOARD_ID)
+    boardRequests.current.invalidate(INBOX_BOARD_ID)
     setState((current) => current ? {
       ...current,
       deferredBoardIds: [...new Set([...(current.deferredBoardIds || []), INBOX_BOARD_ID])],
@@ -2746,7 +2745,7 @@ function App(): React.JSX.Element {
     const board = state.boards.find((candidate) => candidate.id === boardId)
     if (!board) return
     void workspaceRepository.patchBoard(boardId, { filter }).then(() => {
-      boardPageQueryKeysRef.current.delete(boardId)
+      boardRequests.current.invalidate(boardId)
       setState((current) => current ? {
         ...current,
         boards: current.boards.map((candidate) => candidate.id === boardId ? { ...candidate, filter } : candidate),
