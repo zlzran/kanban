@@ -20,11 +20,11 @@ On macOS, Electron owns the kernel process lifecycle and connects through a rand
 - UI code never opens SQLite directly.
 - The kernel does not import Electron, React, SwiftUI, DOM, or browser storage.
 - Opening a workspace always uses it in place. Removing a workspace deletes only the app reference.
-- Schema changes remain backward compatible and update migrations, readers, writers, types, and normalizers together.
+- Before first release, use one current schema. Preserve actual user data and update migrations, readers, writers, types, and normalizers together.
 - Commands are idempotent and carry a command id. Events have a stable sequence/cursor.
 - API errors are stable machine codes plus safe localized parameters; raw SQLite, IPC, stack, and OS errors never reach users.
 - Block-note writes preserve the document, Markdown/plain-text projections, indexes, and references in one transaction.
-- Existing Electron persistence remains the rollback path until the migrated kernel has shipped stably for two releases.
+- Keep the Electron implementation of an operation until the Kernel passes equivalent transaction and recovery tests.
 
 ## Migration phases
 
@@ -64,20 +64,34 @@ On macOS, Electron owns the kernel process lifecycle and connects through a rand
 ### 5. Cutover and retirement
 
 - Make Go the only persistence writer after full workspace parity and recovery testing.
-- Retain the old read/write implementation for two stable releases as an emergency compatibility path.
-- Remove it only after migration telemetry, backups, downgrade behavior, and support tooling are proven.
+- Retire duplicated code as each operation passes the release gates. Unreleased builds need no long-term downgrade support.
 
 ## Release gates
 
 Every migrated slice must pass:
 
 1. Contract tests on TypeScript and Go implementations with identical fixtures.
-2. Upgrade, downgrade, crash-during-write, missing-workspace, and corrupt-copy recovery tests.
+2. Data conversion, unsupported-version rejection, crash-during-write, missing-workspace, and corrupt-copy recovery tests.
 3. Pagination and aggregate correctness on large workspaces.
 4. No startup regression: first paint still reads only shell settings.
 5. No user-visible behavior change unless explicitly approved.
 
 ## Current implementation status
+
+### Mac release audit
+
+The packaged Mac build uses Electron SQLite storage. The Kernel capabilities below describe the optional Mac development runtime and the iOS bridge. This release has no iOS distribution step.
+
+| Area | Verified behavior | Remaining boundary |
+| --- | --- | --- |
+| Storage | Generated schema version and shared settings, guarded writes, current note indexes | Mac owns migration and backup. Kernel validates the declared version before writes. |
+| Cards | Creation derives type mirrors from cardType and sends the same values to sync | SQL readers, filters and payloads still consume mirrored columns. |
+| Notes | Cross-writer image properties, metadata, search, attachment manifests, unchanged block revisions | Task creation and first binding require one desktop transaction. |
+| Sync | Per-entity rollback, device-local preferences, retry after failed S3 initialization | The object store test runs in memory. Two-device verification with a real bucket remains separate. |
+
+Run `npm run check:cross-platform` before packaging. See `TESTING.md` for the development runtime and mobile framework checks.
+
+### Implementation history
 
 - Phase 0 architecture decision recorded.
 - Zero-dependency TypeScript contract-test runner added.

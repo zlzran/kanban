@@ -1370,3 +1370,8 @@ public struct InboxCardPageRequest: Codable, Sendable {
 
 public struct KernelSuccess<Value: Codable & Sendable>: Codable, Sendable { public let ok: Bool; public let data: Value }
 public struct KernelFailure: Codable, Sendable { public let ok: Bool; public let error: KernelError }
+
+public enum WorkspacePolicy {
+  public static let schemaVersion = 2
+  public static let sharedPreferences = ["inbox_settings","important_settings","focus_settings","schedule_settings","note_task_destination","assignment_destinations","page_filter_settings","tag_view_settings"]
+}

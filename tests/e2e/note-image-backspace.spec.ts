@@ -30,7 +30,11 @@ test('Backspace from the following list item stops after the image before deleti
   await mainPage.keyboard.press('Enter')
   await expect(editor.locator('li')).toHaveCount(2)
   await mainPage.keyboard.insertText('保留文字')
-  await mainPage.keyboard.press('Meta+ArrowLeft')
+  // Place the caret explicitly. The hidden Electron window may not receive
+  // macOS menu accelerators while another test window is closing.
+  await editor.locator('li').last().locator('p').evaluate(p => {
+    window.getSelection()?.collapse(p.firstChild, 0)
+  })
   await expect.poll(() => editor.evaluate(() => window.getSelection()?.anchorOffset)).toBe(0)
   await mainPage.keyboard.press('Backspace')
   await expect(image).toHaveClass(/note-image-caret/)

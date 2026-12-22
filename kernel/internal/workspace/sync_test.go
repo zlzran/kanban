@@ -20,7 +20,7 @@ func TestKernelSyncStagesNotesAndAppliesCoreEntities(t *testing.T) {
 	INSERT INTO cards(id,content,updated_at,record_version) VALUES('note-1','','2026-10-01T00:00:00Z',1);
 	CREATE TABLE note_documents(note_id TEXT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,format TEXT NOT NULL DEFAULT 'blocks_v1',schema_version INTEGER NOT NULL DEFAULT 1,document_json TEXT NOT NULL,markdown_projection TEXT NOT NULL DEFAULT '',plain_text_projection TEXT NOT NULL DEFAULT '',revision INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,record_version INTEGER NOT NULL DEFAULT 1,sync_revision INTEGER NOT NULL DEFAULT 0,last_modified_device_id TEXT);
 	CREATE TABLE note_block_sync(block_id TEXT PRIMARY KEY,note_id TEXT NOT NULL REFERENCES note_documents(note_id) ON DELETE CASCADE,parent_block_id TEXT,block_type TEXT NOT NULL,sort REAL NOT NULL DEFAULT 0,block_json TEXT NOT NULL,deleted_at TEXT,updated_at TEXT NOT NULL,record_version INTEGER NOT NULL DEFAULT 1,sync_revision INTEGER NOT NULL DEFAULT 0,last_modified_device_id TEXT);
-	CREATE TABLE note_blocks(block_id TEXT PRIMARY KEY,note_id TEXT NOT NULL REFERENCES note_documents(note_id) ON DELETE CASCADE,parent_block_id TEXT,block_type TEXT NOT NULL,sort REAL NOT NULL DEFAULT 0,text_preview TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
+	CREATE TABLE note_blocks(block_id TEXT PRIMARY KEY,note_id TEXT NOT NULL REFERENCES note_documents(note_id) ON DELETE CASCADE,parent_block_id TEXT,block_type TEXT NOT NULL,sort REAL NOT NULL DEFAULT 0,text_preview TEXT NOT NULL DEFAULT '',block_name TEXT NOT NULL DEFAULT '',aliases_json TEXT NOT NULL DEFAULT '[]',memo TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
 	CREATE TABLE note_block_versions(id TEXT PRIMARY KEY,block_id TEXT NOT NULL,note_id TEXT NOT NULL,parent_block_id TEXT,block_type TEXT NOT NULL,sort REAL NOT NULL,block_json TEXT NOT NULL,source_device_id TEXT,reason TEXT NOT NULL,created_at TEXT NOT NULL);
 	CREATE TABLE entity_references(source_type TEXT NOT NULL,source_id TEXT NOT NULL,source_note_id TEXT,target_type TEXT NOT NULL,target_id TEXT NOT NULL,reference_kind TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(source_type,source_id,target_type,target_id,reference_kind));
 	CREATE TABLE sync_inbox(change_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,operation TEXT NOT NULL,payload_json TEXT NOT NULL,device_id TEXT,changed_at TEXT NOT NULL,applied_at TEXT,apply_error TEXT);
@@ -83,6 +83,19 @@ func TestKernelSyncStagesNotesAndAppliesCoreEntities(t *testing.T) {
 		t.Fatalf("note projections diverged: markdown=%q plain=%q content=%q", markdown, plain, content)
 	}
 
+	// Force a late failure after the note index has been cleared.
+	if _, err = dbForSyncFailure(repository); err != nil {
+		t.Fatal(err)
+	}
+	rejected, err := repository.ApplyStagedCoreSync(10)
+	if err != nil || rejected.Conflicts != 1 {
+		t.Fatalf("bad quarantine: %#v %v", rejected, err)
+	}
+	var preview string
+	if err = repository.db.QueryRow("SELECT text_preview FROM note_blocks WHERE block_id='block-1'").Scan(&preview); err != nil || preview != "Remote note" {
+		t.Fatalf("partial note index: %s %v", preview, err)
+	}
+
 	// A dependency-delayed row must not monopolize every bounded apply batch.
 	// Fresh rows can provide the missing dependency, so they are attempted first
 	// on subsequent passes while delayed rows remain available for retry.
@@ -105,6 +118,13 @@ func TestKernelSyncStagesNotesAndAppliesCoreEntities(t *testing.T) {
 	if err != nil || updated.Title != "Applied after waiting dependency" {
 		t.Fatalf("fresh row was not applied: %#v %v", updated, err)
 	}
+}
+
+func dbForSyncFailure(repository *Repository) (sql.Result, error) {
+	return repository.db.Exec(`CREATE TRIGGER reject_block BEFORE INSERT ON note_blocks BEGIN SELECT RAISE(ABORT,'test'); END;
+	INSERT INTO sync_inbox(change_id,revision,entity_type,entity_id,operation,payload_json,device_id,changed_at)
+	SELECT 'fail-block',11,entity_type,entity_id,operation,replace(payload_json,'Remote note','Failed note'),device_id,changed_at
+	FROM sync_inbox WHERE change_id='change-block'`)
 }
 
 func TestKernelSyncConsumesLegacyGlobalFocusCardPatch(t *testing.T) {

@@ -30,11 +30,16 @@ The current release ships macOS only. Maintain the existing iOS project and shar
 2. For every business rule change, compare the macOS production path with Go Kernel and update affected implementations together. Verify equivalent outcomes for the same inputs, especially recurrence generation, habit dates, focus accounting, and note-task bindings.
 3. Classify new persisted data as device-local or shared. Keep local paths and window state on the device. For shared data, define stable identifiers, S3 bootstrap and incremental sync behavior, conflict handling, deletion, and attachment recovery.
 4. Preserve unknown fields and unsupported note content through reads, edits, saves, and sync. If lossless editing is impossible, block the unsafe write. Test that editing adjacent text preserves block IDs, metadata, inline images, and attachment references.
-5. Before the first public Mac release, target one current schema and sync format across Mac and iOS. Unreleased builds need no ongoing compatibility support. Update all active consumers and fixtures together. Consolidate development migrations where safe. Preserve existing workspaces, attachments, and remote data through a verified one-time conversion when needed. Never silently reset them. At first release, record the supported baseline for future migration tests. When changing snapshot restore, verify sync cursors and replica state before resuming sync.
+5. Before the first public Mac release, target one current schema and sync format across Mac and iOS. Unreleased builds need no ongoing compatibility support. Update all active consumers and fixtures together. Consolidate development migrations where safe. Preserve existing workspaces, attachments, and remote data through a verified one-time conversion when needed. Never silently reset them. At first release, record the supported baseline for future migration tests.
 6. Isolate Mac-specific APIs, shortcuts, menus, and window behavior behind platform adapters. Keep shared business rules independent of desktop UI and runtime APIs.
 7. Core changes must pass relevant cross-platform checks before release. Run `npm run check:kernel-contracts` and `npm run test:kernel:compat`, plus `npm run test:kernel:swift` for Swift contract changes and `npm run check:ios:note-recovery` for note editor or bootstrap changes. Add regression tests for affected Mac → Kernel → Mac round trips using disposable workspaces. Report any checks that could not run.
 
 ## Data safety
+
+- The product has no user-managed workspace snapshots. Keep workspace backup import/export, migration backups, per-note history, and S3 device provisioning independent.
+
+- Keep display, board layout, theme, shortcuts, active focus timer, navigation, recent references, and note folds local to the device. Share focus records and approved business preferences. Keep the Mac and Kernel preference allowlists aligned across incremental writes, pulls, checkpoints, and S3 bootstrap copies. Never strip settings from a live database or a user backup.
+- Apply remote changes atomically per entity. A rejected change must leave its previous document, indexes, and references intact.
 
 - Workspaces are user-selected SQLite files and may live at arbitrary paths.
 - Opening a workspace must use it in place; never silently copy or relocate it.
@@ -274,6 +279,8 @@ The authoritative model is `cardType: task | note | directory | recurrence_rule`
 - Do not copy transient debugging details, one-off screenshots, or temporary implementation experiments into this file.
 
 ## Verification
+
+Run `npm run check:cross-platform` before a Mac release. Change the workspace schema version and shared preference keys in `contracts/kernel/v1/schema.json`, regenerate with `npm run generate:kernel-contracts`, and commit the TypeScript, Go, and Swift outputs together.
 
 - Every reproducible defect fix must add or extend an automated regression test that fails for the original defect and passes with the fix. New behavior must receive coverage at the narrowest effective layer: pure logic in unit/contract tests, storage and IPC behavior in integration tests, and user interaction or cross-process behavior in Playwright E2E tests. If automation is genuinely impractical, document the reason and the exact manual verification performed in the handoff.
 - Run the smallest relevant regression set during iteration. Run the broader release suite before packaging; successful routine test execution does not require an AI agent.

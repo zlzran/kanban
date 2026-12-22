@@ -23,6 +23,15 @@ test('an unversioned workspace is normalized and recorded as the v1 baseline onc
   }
 })
 
+test('a version marker cannot hide a missing shared block column', () => {
+  const database = new DatabaseSync(':memory:')
+  try {
+    migrateSchema(database, ensureSchema)
+    database.exec('ALTER TABLE note_blocks RENAME COLUMN memo TO missing_memo')
+    assert.throws(() => migrateSchema(database, ensureSchema), /memo/)
+  } finally { database.close() }
+})
+
 test('a workspace from a newer schema is rejected before it is mutated', () => {
   const database = new DatabaseSync(':memory:')
   try {

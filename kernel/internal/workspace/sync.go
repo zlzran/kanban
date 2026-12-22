@@ -162,7 +162,7 @@ func (repository *Repository) PendingSyncOperations(limit int) ([]SyncOperation,
 		limit = 500
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	rows, err := repository.db.Query(`SELECT operation_id,entity_type,entity_id,operation,payload_json,base_revision,entity_version,COALESCE(device_id,''),retry_count FROM sync_outbox WHERE synced_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at<=?) ORDER BY created_at,CASE entity_type WHEN 'project' THEN 0 WHEN 'board' THEN 1 WHEN 'card' THEN 2 WHEN 'reminder_settings' THEN 3 WHEN 'card_relation' THEN 4 WHEN 'note_document' THEN 5 WHEN 'note_block' THEN 6 ELSE 7 END,operation_id LIMIT ?`, now, limit)
+	rows, err := repository.db.Query(`SELECT operation_id,entity_type,entity_id,operation,payload_json,base_revision,entity_version,COALESCE(device_id,''),retry_count FROM sync_outbox WHERE synced_at IS NULL AND `+publishableSQL+` AND (next_attempt_at IS NULL OR next_attempt_at<=?) ORDER BY created_at,CASE entity_type WHEN 'project' THEN 0 WHEN 'board' THEN 1 WHEN 'card' THEN 2 WHEN 'reminder_settings' THEN 3 WHEN 'card_relation' THEN 4 WHEN 'note_document' THEN 5 WHEN 'note_block' THEN 6 ELSE 7 END,operation_id LIMIT ?`, now, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -341,6 +341,13 @@ func (repository *Repository) ApplyStagedCoreSync(limit int) (SyncApplyResult, e
 	}
 	defer tx.Rollback()
 	for _, item := range items {
+		if item.entityType == "app_state" && !sharesPreference(item.entityID) {
+			if _, err = tx.Exec("UPDATE sync_inbox SET applied_at=?,apply_error=NULL WHERE change_id=?", time.Now().UTC().Format(time.RFC3339Nano), item.changeID); err != nil {
+				return result, err
+			}
+			result.Applied++
+			continue
+		}
 		// Older clients emitted the synthetic global-focus target as a card patch.
 		// It is not a persisted card and therefore must not remain in the dependency
 		// retry queue forever.
@@ -351,8 +358,16 @@ func (repository *Repository) ApplyStagedCoreSync(limit int) (SyncApplyResult, e
 			result.Applied++
 			continue
 		}
+		// A malformed block can fail after replacing indexes. Quarantine only
+		// that change and keep previously applied entities in this batch.
+		if _, err = tx.Exec("SAVEPOINT remote_entity"); err != nil {
+			return result, err
+		}
 		change, conflict, applyErr := applyCoreRemoteChange(tx, item.changeID, item.revision, item.entityType, item.entityID, item.operation, item.payloadJSON, item.deviceID, item.changedAt)
 		if applyErr != nil {
+			if _, err = tx.Exec("ROLLBACK TO remote_entity; RELEASE remote_entity"); err != nil {
+				return result, err
+			}
 			if errors.Is(applyErr, errSyncDependency) {
 				if _, err = tx.Exec(`UPDATE sync_inbox SET apply_error=? WHERE change_id=?`, "dependency_pending", item.changeID); err != nil {
 					return result, err
@@ -364,6 +379,9 @@ func (repository *Repository) ApplyStagedCoreSync(limit int) (SyncApplyResult, e
 			}
 			result.Conflicts++
 			continue
+		}
+		if _, err = tx.Exec("RELEASE remote_entity"); err != nil {
+			return result, err
 		}
 		if _, err = tx.Exec(`UPDATE sync_inbox SET applied_at=?,apply_error=NULL WHERE change_id=?`, time.Now().UTC().Format(time.RFC3339Nano), item.changeID); err != nil {
 			return result, err

@@ -4,8 +4,70 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestRejectDifferentWorkspaceVersionBeforeKernelWrites(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "future.sqlite")
+	createNoteFixture(t, filename)
+	db, err := sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("INSERT OR REPLACE INTO metadata(key,value) VALUES('schema_version',?)", workspaceSchemaVersion+1); err != nil {
+		t.Fatal(err)
+	}
+	if repo, err := OpenReadWrite(filename); err == nil {
+		repo.Close()
+		t.Fatal("opened a newer workspace")
+	}
+	var count int
+	if err = db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name='kernel_events'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("schema modified: %d %v", count, err)
+	}
+}
+
+func TestNoteMetadataRespectsDesktopLimits(t *testing.T) {
+	for _, invalid := range []any{nil, "text", map[string]any{"aliases": []any{" "}}, map[string]any{"name": strings.Repeat("🌳", 61)}, map[string]any{"memo": strings.Repeat("文", 1001)}} {
+		if validNoteMetadata(map[string]any{"metadata": invalid}) {
+			t.Fatalf("invalid metadata accepted: %v", invalid)
+		}
+	}
+	if !validNoteMetadata(map[string]any{"metadata": map[string]any{"name": strings.Repeat("🌳", 60)}}) {
+		t.Fatal("valid Unicode name rejected")
+	}
+}
+
+func TestInlineImageSurvivesNoteRoundTrip(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "images.sqlite")
+	createNoteFixture(t, filename)
+	repo, err := OpenReadWrite(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	image := map[string]any{"type": "image", "id": "img", "props": map[string]any{"src": "assets/a.png", "alt": "图", "width": float64(220)}, "metadata": map[string]any{"name": "截图", "aliases": []any{"示例"}, "memo": "备注"}}
+	block := map[string]any{"id": "p", "type": "paragraph", "metadata": map[string]any{"name": "正文"}, "content": []any{map[string]any{"type": "text", "text": "A"}, image}}
+	doc := map[string]any{"version": float64(1), "documentId": "note-1", "blocks": []any{block}}
+	if _, err = repo.SaveNoteDocument("img-save", "note-1", 0, doc); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := repo.LoadNoteDocument("note-1")
+	if err != nil || loaded.MarkdownProjection != "A![图](assets/a.png)" || loaded.PlainTextProjection != "A图" {
+		t.Fatalf("%+v %v", loaded, err)
+	}
+	var name, aliases, memo, parent string
+	err = repo.db.QueryRow("SELECT i.block_name,i.aliases_json,i.memo,p.block_name FROM note_blocks i JOIN note_blocks p ON p.block_id=i.parent_block_id WHERE i.block_id='img' AND i.sort=1 AND i.text_preview='图'").Scan(&name, &aliases, &memo, &parent)
+	if err != nil || name != "截图" || aliases != `["示例"]` || memo != "备注" || parent != "正文" {
+		t.Fatalf("bad index: %v %s %s %s %s", err, name, aliases, memo, parent)
+	}
+	image["id"] = "p"
+	if _, err = repo.SaveNoteDocument("dup", "note-1", 1, doc); !errors.Is(err, ErrInvalidTaskCard) {
+		t.Fatalf("duplicate id: %v", err)
+	}
+}
 
 func TestSaveNoteDocumentOwnsProjectionIndexesReferencesAndSync(t *testing.T) {
 	filename := filepath.Join(t.TempDir(), "notes.sqlite")
@@ -81,7 +143,7 @@ func createNoteFixture(t *testing.T, filename string) {
 	CREATE TABLE note_documents(note_id TEXT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,format TEXT NOT NULL DEFAULT 'blocks_v1',schema_version INTEGER NOT NULL DEFAULT 1,document_json TEXT NOT NULL,markdown_projection TEXT NOT NULL DEFAULT '',plain_text_projection TEXT NOT NULL DEFAULT '',revision INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,record_version INTEGER NOT NULL DEFAULT 1,sync_revision INTEGER NOT NULL DEFAULT 0,last_modified_device_id TEXT);
 	INSERT INTO note_documents(note_id,format,schema_version,document_json,markdown_projection,plain_text_projection,revision,updated_at) VALUES('note-1','blocks_v1',1,'{"version":1,"documentId":"note-1","blocks":[]}','','',0,'2026-10-01T00:00:00Z');
 	CREATE TABLE note_block_sync(block_id TEXT PRIMARY KEY,note_id TEXT NOT NULL REFERENCES note_documents(note_id) ON DELETE CASCADE,parent_block_id TEXT,block_type TEXT NOT NULL,sort REAL NOT NULL DEFAULT 0,block_json TEXT NOT NULL,deleted_at TEXT,updated_at TEXT NOT NULL,record_version INTEGER NOT NULL DEFAULT 1,sync_revision INTEGER NOT NULL DEFAULT 0,last_modified_device_id TEXT);
-	CREATE TABLE note_blocks(block_id TEXT PRIMARY KEY,note_id TEXT NOT NULL REFERENCES note_documents(note_id) ON DELETE CASCADE,parent_block_id TEXT,block_type TEXT NOT NULL,sort REAL NOT NULL DEFAULT 0,text_preview TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
+	CREATE TABLE note_blocks(block_id TEXT PRIMARY KEY,note_id TEXT NOT NULL REFERENCES note_documents(note_id) ON DELETE CASCADE,parent_block_id TEXT,block_type TEXT NOT NULL,sort REAL NOT NULL DEFAULT 0,text_preview TEXT NOT NULL DEFAULT '',block_name TEXT NOT NULL DEFAULT '',aliases_json TEXT NOT NULL DEFAULT '[]',memo TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
 	CREATE TABLE entity_references(source_type TEXT NOT NULL,source_id TEXT NOT NULL,source_note_id TEXT,target_type TEXT NOT NULL,target_id TEXT NOT NULL,reference_kind TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(source_type,source_id,target_type,target_id,reference_kind));
 	INSERT INTO metadata(key,value) VALUES('replica_id','replica-note');`)
 	if err != nil {

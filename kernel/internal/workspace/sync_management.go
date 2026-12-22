@@ -39,7 +39,7 @@ func (repository *Repository) LoadSyncStatus() (SyncStatusSummary, error) {
 	queries := []struct {
 		sql    string
 		target *int64
-	}{{`SELECT COUNT(*) FROM sync_outbox WHERE synced_at IS NULL`, &value.PendingUploadCount}, {`SELECT COUNT(*) FROM sync_inbox WHERE applied_at IS NULL`, &value.DownloadedPendingCount}, {`SELECT COUNT(*) FROM sync_conflicts WHERE resolved_at IS NULL`, &value.UnresolvedConflictCount}, {`SELECT COUNT(*) FROM sync_outbox WHERE synced_at IS NULL AND retry_count>0`, &value.RetryingCount}}
+	}{{`SELECT COUNT(*) FROM sync_outbox WHERE synced_at IS NULL AND ` + publishableSQL + ``, &value.PendingUploadCount}, {`SELECT COUNT(*) FROM sync_inbox WHERE applied_at IS NULL`, &value.DownloadedPendingCount}, {`SELECT COUNT(*) FROM sync_conflicts WHERE resolved_at IS NULL`, &value.UnresolvedConflictCount}, {`SELECT COUNT(*) FROM sync_outbox WHERE synced_at IS NULL AND ` + publishableSQL + ` AND retry_count>0`, &value.RetryingCount}}
 	for _, query := range queries {
 		if err := repository.db.QueryRow(query.sql).Scan(query.target); err != nil {
 			return value, err
@@ -48,7 +48,7 @@ func (repository *Repository) LoadSyncStatus() (SyncStatusSummary, error) {
 	_ = repository.db.QueryRow(`SELECT value FROM metadata WHERE key='sync_provider'`).Scan(&provider)
 	_ = repository.db.QueryRow(`SELECT value FROM metadata WHERE key='sync_runtime_error'`).Scan(&runtimeError)
 	_ = repository.db.QueryRow(`SELECT value FROM metadata WHERE key='sync_last_checked_at'`).Scan(&lastChecked)
-	_ = repository.db.QueryRow(`SELECT last_error FROM sync_outbox WHERE synced_at IS NULL AND last_error IS NOT NULL ORDER BY created_at DESC LIMIT 1`).Scan(&outboxError)
+	_ = repository.db.QueryRow(`SELECT last_error FROM sync_outbox WHERE synced_at IS NULL AND ` + publishableSQL + ` AND last_error IS NOT NULL ORDER BY created_at DESC LIMIT 1`).Scan(&outboxError)
 	value.Configured = provider.Valid && provider.String != ""
 	if outboxError.Valid {
 		value.LastError = &outboxError.String

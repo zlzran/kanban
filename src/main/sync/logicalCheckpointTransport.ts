@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
-import type { DatabaseSync } from 'node:sqlite'
-import { backup } from 'node:sqlite'
+import { backup, DatabaseSync } from 'node:sqlite'
+import { prepareBootstrapCopy, publishableSQL } from '../storage/sharedPreferences'
 import { mkdtemp, open, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -100,7 +100,7 @@ export class LogicalCheckpointTransport implements SyncTransport {
       this.nextEligibilityCheck = Date.now() + 60 * 60_000
       return null
     }
-    if (this.target.prepare('SELECT 1 FROM sync_outbox WHERE synced_at IS NULL LIMIT 1').get()
+    if (this.target.prepare(`SELECT 1 FROM sync_outbox WHERE synced_at IS NULL AND ${publishableSQL} LIMIT 1`).get()
       || this.target.prepare('SELECT 1 FROM sync_inbox WHERE applied_at IS NULL LIMIT 1').get()
       || !this.target.prepare("SELECT 1 FROM metadata WHERE key='sync_baseline_complete'").get()) return null
     const through = await this.readSequenceVector(identity.workspaceId)
@@ -123,17 +123,12 @@ export class LogicalCheckpointTransport implements SyncTransport {
     await this.objects.put(`${workspacePrefix(identity.workspaceId)}/checkpoints/latest.json`,
       encodeJson({ version: 1, workspaceId: identity.workspaceId, checkpointId: state.checkpointId,
         manifestKey, completedAt }))
-    this.target.exec('BEGIN IMMEDIATE')
-    try {
-      this.target.prepare('DELETE FROM metadata WHERE key=?').run(BUILD_KEY)
-      this.target.prepare(`INSERT INTO metadata(key,value) VALUES (?,?)
-        ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(LAST_KEY, completedAt)
-      this.target.exec('COMMIT')
-    } catch (error) {
-      try { this.target.exec('ROLLBACK') } catch { /* already closed */ }
-      throw error
-    }
+    // Retries need a fresh checkpoint id because uploaded chunks are immutable.
+    // Never postpone the next attempt for a week after a failed bootstrap.
+    this.target.prepare('DELETE FROM metadata WHERE key=?').run(BUILD_KEY)
     await this.publishBootstrap(identity, state, completedAt)
+    this.target.prepare(`INSERT INTO metadata(key,value) VALUES (?,?)
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(LAST_KEY, completedAt)
     this.nextEligibilityCheck = Date.now() + PERIOD_MS
   }
 
@@ -143,6 +138,11 @@ export class LogicalCheckpointTransport implements SyncTransport {
     const path = join(tmpdir(), `yishankanban-bootstrap-${process.pid}-${randomBytes(8).toString('hex')}.sqlite`)
     try {
       await backup(this.target, path)
+      const copy = new DatabaseSync(path)
+      try {
+        copy.exec('PRAGMA journal_mode=DELETE')
+        prepareBootstrapCopy(copy)
+      } finally { copy.close() }
       const bytes = await readFile(path)
       const chunkCount = Math.ceil(bytes.byteLength / BOOTSTRAP_CHUNK_BYTES)
       for (let index = 0; index < chunkCount; index += 1) {

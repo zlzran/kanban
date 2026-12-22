@@ -105,7 +105,17 @@ for (const [name, definition] of Object.entries(definitions)) {
 swift += 'public struct KernelSuccess<Value: Codable & Sendable>: Codable, Sendable { public let ok: Bool; public let data: Value }\n'
 swift += 'public struct KernelFailure: Codable, Sendable { public let ok: Bool; public let error: KernelError }\n'
 
+const version = schema['x-workspace-version']
+const keys = schema['x-shared-preferences']
+if (!Number.isSafeInteger(version) || version <= 0 || !Array.isArray(keys) || !keys.length ||
+    keys.some(key => typeof key !== 'string' || !/^[a-z_]+$/.test(key)) || new Set(keys).size !== keys.length) {
+  throw new Error('Invalid workspace policy')
+}
+ts += `\nexport const workspaceSchemaVersion = ${version}\nexport const sharedPreferenceKeys = ${JSON.stringify(keys)} as const\n`
+swift += `\npublic enum WorkspacePolicy {\n  public static let schemaVersion = ${version}\n  public static let sharedPreferences = ${JSON.stringify(keys)}\n}\n`
+const go = generatedNotice + `package workspace\n\nconst workspaceSchemaVersion = ${version}\nconst sharedPreferenceKeys = "${keys.join(',')}"\n`
 const outputs = new Map([
+  [path.join(root, 'kernel/internal/workspace/policy_generated.go'), go],
   [path.join(root, 'src/application/kernel/generated/v1.ts'), ts],
   [path.join(root, 'native/ios/YishanKanbanKernelContract/Sources/YishanKanbanKernelContract/KernelV1.generated.swift'), swift]
 ])

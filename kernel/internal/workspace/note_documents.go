@@ -5,10 +5,33 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
+	"regexp"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+var versionImageURL = regexp.MustCompile(`(?i)yishankanban-attachment://image/([a-f0-9]{64}\.(png|jpg|gif|webp|avif))`)
+
+func noteVersionAssets(document, markdown string) string {
+	names := []string{}
+	seen := map[string]bool{}
+	for _, source := range []string{document, markdown} {
+		for _, match := range versionImageURL.FindAllStringSubmatch(source, -1) {
+			name := strings.ToLower(match[1])
+			if !seen[name] {
+				seen[name] = true
+				names = append(names, name)
+			}
+		}
+	}
+	sort.Strings(names)
+	encoded, _ := json.Marshal(names)
+	return string(encoded)
+}
 
 type NoteDocument struct {
 	NoteID              string         `json:"noteId"`
@@ -103,13 +126,14 @@ func (repository *Repository) SaveNoteDocument(commandID, noteID string, expecte
 			shouldCapture = true
 		}
 	}
-	if shouldCapture {
+	if shouldCapture && len(current.Document) > 0 {
 		format, schemaVersion, previousJSON, previousMarkdown, previousPlain, previousRevision := current.Format, current.SchemaVersion,
 			nullableDocumentJSON(current.Document), current.MarkdownProjection, current.PlainTextProjection, current.Revision
-		contentHash := format + ":" + previousMarkdown
+		raw, _ := previousJSON.(string)
+		contentHash := format + ":" + raw + ":" + previousMarkdown
 		if _, err = tx.Exec(`INSERT INTO note_versions(id,note_id,format,schema_version,document_json,markdown,plain_text,
-			source_revision,kind,name,pinned,content_hash,created_at) VALUES(?,?,?,?,?,?,?,?, 'automatic',NULL,0,?,?)`,
-			uuid.NewString(), noteID, format, schemaVersion, previousJSON, previousMarkdown, previousPlain, previousRevision, contentHash, now); err != nil {
+			source_revision,kind,name,pinned,content_hash,asset_manifest_json,created_at) VALUES(?,?,?,?,?,?,?,?, 'automatic',NULL,0,?,?,?)`,
+			uuid.NewString(), noteID, format, schemaVersion, previousJSON, previousMarkdown, previousPlain, previousRevision, contentHash, noteVersionAssets(raw, previousMarkdown), now); err != nil {
 			return NoteDocumentMutationResult{}, err
 		}
 		if _, err = tx.Exec(`DELETE FROM note_versions WHERE pinned=0 AND created_at<?`, time.Now().UTC().Add(-30*24*time.Hour).Format(time.RFC3339Nano)); err != nil {
@@ -137,8 +161,13 @@ func (repository *Repository) SaveNoteDocument(commandID, noteID string, expecte
 		live[row.ID] = true
 		encoded, _ := json.Marshal(row.Block)
 		previous, found := existing[row.ID]
+		sameContent := found && previous.JSON == string(encoded)
+		if found && !sameContent {
+			var prior map[string]any
+			sameContent = json.Unmarshal([]byte(previous.JSON), &prior) == nil && reflect.DeepEqual(prior, row.Block)
+		}
 		if found && stringPointerEqual(previous.ParentID, row.ParentID) && previous.Type == row.Block["type"] &&
-			previous.Sort == row.Sort && previous.JSON == string(encoded) && previous.DeletedAt == nil {
+			previous.Sort == row.Sort && sameContent && previous.DeletedAt == nil {
 			continue
 		}
 		if _, err = tx.Exec(`INSERT INTO note_block_sync(block_id,note_id,parent_block_id,block_type,sort,block_json,deleted_at,
@@ -167,7 +196,7 @@ func (repository *Repository) SaveNoteDocument(commandID, noteID string, expecte
 			if previous.Sort != row.Sort {
 				payload["sort"] = row.Sort
 			}
-			if previous.JSON != string(encoded) {
+			if !sameContent {
 				payload["block"] = row.Block
 			}
 			if previous.DeletedAt != nil {

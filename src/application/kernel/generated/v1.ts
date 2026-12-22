@@ -616,3 +616,6 @@ export interface CardPageRequest { "kanbanId": string; "cursor": CardPageCursor 
 
 export interface InboxCardPageRequest { "cursor": CardPageCursor | null; "limit": number; "statuses": ("waiting" | "staged" | "in_progress" | "done" | "abandoned")[]; "cardTypes": ("task" | "note" | "directory" | "recurrence_rule")[]; "now": string }
 
+
+export const workspaceSchemaVersion = 2
+export const sharedPreferenceKeys = ["inbox_settings","important_settings","focus_settings","schedule_settings","note_task_destination","assignment_destinations","page_filter_settings","tag_view_settings"] as const

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/google/uuid"
 )
@@ -48,10 +49,21 @@ func flattenSyncedNoteDocument(noteID string, document map[string]any) ([]synced
 				return ErrInvalidTaskCard
 			}
 			id, _ := block["id"].(string)
-			if !validSyncedNoteBlock(id, block) || ids[id] {
+			if !validSyncedNoteBlock(id, block) || ids[id] || len(ids) >= 100000 {
 				return ErrInvalidTaskCard
 			}
 			ids[id] = true
+			content, _ := block["content"].([]any)
+			for _, rawInline := range content {
+				inline, _ := rawInline.(map[string]any)
+				if inline["type"] == "image" {
+					key, _ := inline["id"].(string)
+					if ids[key] || len(ids) >= 100000 {
+						return ErrInvalidTaskCard
+					}
+					ids[key] = true
+				}
+			}
 			own := cloneJSONMap(block)
 			delete(own, "children")
 			rows = append(rows, syncedNoteBlockRow{ID: id, ParentID: parentID, Sort: float64(index), Block: own})
@@ -232,12 +244,27 @@ func rebuildSyncedNoteIndexes(tx *sql.Tx, noteID string, document map[string]any
 	if _, err := tx.Exec(`DELETE FROM note_blocks WHERE note_id=?`, noteID); err != nil {
 		return err
 	}
-	insertBlock, err := tx.Prepare(`INSERT INTO note_blocks(block_id,note_id,parent_block_id,block_type,sort,text_preview,updated_at)
-		VALUES(?,?,?,?,?,?,?)`)
+	insertBlock, err := tx.Prepare(`INSERT INTO note_blocks(block_id,note_id,parent_block_id,block_type,sort,text_preview,updated_at,block_name,aliases_json,memo)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
 	defer insertBlock.Close()
+	indexBlock := func(block map[string]any, parent *string, sort int, preview string) error {
+		meta, _ := block["metadata"].(map[string]any)
+		name, _ := meta["name"].(string)
+		memo, _ := meta["memo"].(string)
+		aliases := meta["aliases"]
+		if aliases == nil {
+			aliases = []string{}
+		}
+		encoded, err := json.Marshal(aliases)
+		if err != nil {
+			return err
+		}
+		_, err = insertBlock.Exec(block["id"], noteID, nullableStringValue(parent), block["type"], sort, preview, changedAt, name, string(encoded), memo)
+		return err
+	}
 	insertReference, err := tx.Prepare(`INSERT OR IGNORE INTO entity_references
 		(source_type,source_id,source_note_id,target_type,target_id,reference_kind,created_at) VALUES('note_block',?,?,?,?,?,?)`)
 	if err != nil {
@@ -253,10 +280,19 @@ func rebuildSyncedNoteIndexes(tx *sql.Tx, noteID string, document map[string]any
 				return ErrInvalidTaskCard
 			}
 			id, _ := block["id"].(string)
-			blockType, _ := block["type"].(string)
-			if _, err := insertBlock.Exec(id, noteID, nullableStringValue(parentID), blockType, index,
-				truncateRunes(noteBlockText(block), 500), changedAt); err != nil {
+			if err := indexBlock(block, parentID, index, truncateRunes(noteBlockText(block), 500)); err != nil {
 				return err
+			}
+			content, _ := block["content"].([]any)
+			for position, value := range content {
+				inline, _ := value.(map[string]any)
+				if inline["type"] == "image" {
+					props, _ := inline["props"].(map[string]any)
+					alt, _ := props["alt"].(string)
+					if err := indexBlock(inline, &id, position, alt); err != nil {
+						return err
+					}
+				}
 			}
 			for _, reference := range noteBlockReferences(block) {
 				if _, err := insertReference.Exec(id, noteID, reference[0], reference[1], reference[2], changedAt); err != nil {
@@ -378,6 +414,12 @@ func projectNoteInline(raw any) (string, string) {
 		}
 		typeName, _ := inline["type"].(string)
 		switch typeName {
+		case "image":
+			props, _ := inline["props"].(map[string]any)
+			src, _ := props["src"].(string)
+			alt, _ := props["alt"].(string)
+			markdown.WriteString("![" + escapeMarkdown(alt) + "](" + src + ")")
+			plain.WriteString(alt)
 		case "line_break":
 			markdown.WriteString("  \n")
 			plain.WriteString("\n")
@@ -478,9 +520,48 @@ func noteBlockReferences(block map[string]any) [][3]string {
 	return result
 }
 
+// JS String.length counts UTF-16 code units, including surrogate pairs.
+func validNoteField(value any, limit int, required bool) bool {
+	text, ok := value.(string)
+	if !ok {
+		return false
+	}
+	text = strings.TrimSpace(text)
+	return (!required || text != "") && len(utf16.Encode([]rune(text))) <= limit
+}
+
+func validNoteMetadata(node map[string]any) bool {
+	raw, exists := node["metadata"]
+	if !exists {
+		return true
+	}
+	meta, ok := raw.(map[string]any)
+	if !ok {
+		return false
+	}
+	if value, exists := meta["name"]; exists && !validNoteField(value, 120, false) {
+		return false
+	}
+	if value, exists := meta["memo"]; exists && !validNoteField(value, 1000, false) {
+		return false
+	}
+	if value, exists := meta["aliases"]; exists {
+		aliases, ok := value.([]any)
+		if !ok || len(aliases) > 20 {
+			return false
+		}
+		for _, alias := range aliases {
+			if !validNoteField(alias, 120, true) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func validSyncedNoteBlock(id string, block map[string]any) bool {
 	typeName, ok := block["type"].(string)
-	if !ok || !validNoteBlockTypes[typeName] || id == "" || len(id) > 200 {
+	if !ok || !validNoteBlockTypes[typeName] || strings.TrimSpace(id) == "" || len(utf16.Encode([]rune(id))) > 200 || !validNoteMetadata(block) {
 		return false
 	}
 	if raw, exists := block["content"]; exists {
@@ -494,6 +575,15 @@ func validSyncedNoteBlock(id string, block map[string]any) bool {
 				return false
 			}
 			kind, _ := inline["type"].(string)
+			if kind == "image" {
+				key, _ := inline["id"].(string)
+				props, _ := inline["props"].(map[string]any)
+				src, _ := props["src"].(string)
+				if strings.TrimSpace(key) == "" || len(utf16.Encode([]rune(key))) > 200 || src == "" || !validNoteMetadata(inline) {
+					return false
+				}
+				continue
+			}
 			if kind != "text" && kind != "entity_reference" && kind != "line_break" && kind != "math_inline" {
 				return false
 			}

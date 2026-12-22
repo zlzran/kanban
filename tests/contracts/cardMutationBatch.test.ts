@@ -7,6 +7,10 @@ import { migrateSchema } from '../../src/main/storage/migrations/runner'
 import { applyCardMutationBatch, applyWorkspaceMutationBatch, createCards, loadRecentNoteReferences, patchCard, saveNoteBlockDocument, saveRecentNoteReferences } from '../../src/main/storage/writer'
 import { searchNoteReferenceTargets } from '../../src/main/storage/reader'
 import { cardFixture } from './cardFixture'
+import { prepareBootstrapCopy } from '../../src/main/storage/sharedPreferences'
+import { loadSyncEntityRows } from '../../src/main/storage/syncBaseline'
+import { applyStagedRemoteChanges } from '../../src/main/storage/remoteSyncApply'
+import { patchAppSetting } from '../../src/main/storage/writer'
 
 function batchDatabase(): DatabaseSync {
   const database = new DatabaseSync(':memory:')
@@ -21,6 +25,54 @@ function batchDatabase(): DatabaseSync {
   setDatabase(database)
   return database
 }
+
+test('card creation derives SQLite and sync mirrors from the authoritative type', () => {
+  const database = batchDatabase()
+  try {
+    createCards([cardFixture({ id: 'typed-note', boardId: 'kanban-1', cardType: 'note',
+      kind: 'task', contentMode: 'standard', repeatEnabled: true, isDirectory: true, content: '' })])
+    const row = database.prepare(`SELECT kind,content_mode,repeat_enabled,is_directory FROM cards
+      JOIN note_documents ON note_id=cards.id WHERE cards.id='typed-note'`).get()
+    assert.deepEqual({ ...row }, { kind: 'note', content_mode: 'note', repeat_enabled: 0, is_directory: 0 })
+    const envelope = database.prepare("SELECT payload_json FROM sync_outbox WHERE entity_type='card' AND entity_id='typed-note'").get()
+    const payload = JSON.parse(String(envelope?.payload_json))
+    assert.deepEqual([payload.kind, payload.contentMode, payload.repeatEnabled, payload.isDirectory], ['note', 'note', false, false])
+  } finally { setDatabase(null); database.close() }
+})
+
+test('failed remote writes roll back only the rejected entity', () => {
+  const db = batchDatabase()
+  try {
+    db.exec(`CREATE TRIGGER fail_remote AFTER UPDATE OF title ON cards BEGIN SELECT RAISE(FAIL, 'fixture'); END;
+      INSERT INTO sync_inbox(change_id,revision,entity_type,entity_id,operation,payload_json,changed_at)
+      VALUES('bad',1,'card','card-1','patch','{"title":"Partial"}',datetime('now')),
+            ('good',2,'app_state','schedule_settings','patch','{"patch":{"hour":9}}',datetime('now'))`)
+    const result = applyStagedRemoteChanges(db, 10)
+    assert.equal(result.conflicts, 1)
+    assert.equal(result.applied, 1)
+    assert.equal(db.prepare("SELECT title FROM cards WHERE id='card-1'").get()?.title, 'Original')
+    assert.ok(db.prepare("SELECT 1 FROM app_state WHERE key='schedule_settings'").get())
+  } finally { setDatabase(null); db.close() }
+})
+
+test('device preferences stay local through patch, pull, baseline and bootstrap', () => {
+  const db = batchDatabase()
+  try {
+    patchAppSetting('shortcuts', { open: 'cmd+k' })
+    patchAppSetting('schedule_settings', { defaultStartTime: '09:00' })
+    assert.deepEqual(db.prepare("SELECT entity_id FROM sync_outbox WHERE entity_type='app_state'").all()
+      .map(row => row.entity_id), ['schedule_settings'])
+    db.exec(`INSERT INTO sync_inbox(change_id,revision,entity_type,entity_id,operation,payload_json,changed_at)
+      VALUES('remote',1,'app_state','shortcuts','patch','{"patch":{"open":"other"}}',datetime('now'))`)
+    applyStagedRemoteChanges(db, 10)
+    assert.equal(db.prepare("SELECT value_json FROM app_state WHERE key='shortcuts'").get()?.value_json, '{"open":"cmd+k"}')
+    const page = loadSyncEntityRows(db, { phase: 'app_state', lastId: '' })
+    assert.deepEqual(page.rows.map(r => r.entityId), ['schedule_settings'])
+    prepareBootstrapCopy(db)
+    assert.deepEqual(db.prepare('SELECT key FROM app_state').all().map(row => row.key), ['schedule_settings'])
+    assert.equal(db.prepare('SELECT 1 FROM sync_outbox').get(), undefined)
+  } finally { setDatabase(null); db.close() }
+})
 
 test('recent note references persist as a bounded workspace app-state record', () => {
   const database = batchDatabase()

@@ -1,3 +1,4 @@
+import { sharesPreference, publishableSQL } from './sharedPreferences'
 import type { DatabaseSync } from 'node:sqlite'
 
 export type SyncEntityType = 'project' | 'board' | 'card' | 'reminder_settings' | 'card_relation' | 'note_document' | 'note_block' | 'tag' | 'habit' | 'habit_checkin' | 'app_state' | 'focus_record'
@@ -45,6 +46,7 @@ export function setSyncOutboxWakeHandler(handler: (() => void) | null): void {
  */
 export function enqueueSyncChange(target: DatabaseSync, entityType: SyncEntityType, entityId: string,
   operation: SyncOperationType, payload: Record<string, unknown>): void {
+  if (entityType === 'app_state' && !sharesPreference(entityId)) return
   const descriptor = TABLES[entityType]
   const checkinParts = entityType === 'habit_checkin' ? splitHabitCheckinId(entityId) : null
   const row = (checkinParts
@@ -86,6 +88,7 @@ export function loadPendingSyncOperations(target: DatabaseSync, limit = 100): Pe
   const rows = target.prepare(`SELECT operation_id, entity_type, entity_id, operation, payload_json,
       base_revision, entity_version, device_id, retry_count FROM sync_outbox
     WHERE synced_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+      AND ${publishableSQL}
     ORDER BY created_at,
       CASE entity_type WHEN 'project' THEN 0 WHEN 'board' THEN 1 WHEN 'card' THEN 2
         WHEN 'reminder_settings' THEN 3 WHEN 'card_relation' THEN 4 WHEN 'note_document' THEN 5 WHEN 'note_block' THEN 6 ELSE 7 END,

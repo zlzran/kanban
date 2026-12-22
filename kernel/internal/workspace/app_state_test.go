@@ -36,6 +36,13 @@ func TestLoadAppStateReturnsPatchedValueAndSafeEmptyDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer repository.Close()
+	if _, err = repository.PatchAppState("shortcuts", map[string]any{"open": "cmd+k"}); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err = repository.db.QueryRow("SELECT COUNT(*) FROM sync_outbox WHERE entity_id='shortcuts'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("local setting enqueued: %d %v", count, err)
+	}
 
 	empty, err := repository.LoadAppState("schedule_settings")
 	if err != nil || len(empty) != 0 {
@@ -47,6 +54,10 @@ func TestLoadAppStateReturnsPatchedValueAndSafeEmptyDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	value, err := repository.LoadAppState("schedule_settings")
+	pending, pendingErr := repository.PendingSyncOperations(10)
+	if pendingErr != nil || len(pending) != 1 || pending[0].EntityID != "schedule_settings" {
+		t.Fatalf("unexpected preferences: %#v %v", pending, pendingErr)
+	}
 	if err != nil || value["defaultStartTime"] != "09:15" || value["repeatHourlyDurationMinutes"] != float64(45) {
 		t.Fatalf("unexpected settings %#v %v", value, err)
 	}

@@ -27,9 +27,15 @@ test('a blank third bullet saves and survives reopening the note', async ({ main
   const items = page.locator('.note-block-prosemirror li')
   await expect(items).toHaveCount(2)
   await items.last().locator('p').click()
-  await page.keyboard.press('Meta+ArrowRight')
+  await items.last().locator('p').evaluate(p => {
+    window.getSelection()?.collapse(p.firstChild, p.textContent?.length || 0)
+  })
+  await expect.poll(() => items.last().evaluate(item => {
+    const selection = window.getSelection()
+    return selection && item.contains(selection.anchorNode) ? selection.anchorOffset : -1
+  })).toBe(3)
   await page.keyboard.press('Enter')
-  await expect(items).toHaveCount(3)
+  await expect(items).toHaveText(['第一条', '第二条', ''])
   await expect.poll(() => page.evaluate(async () =>
     (await window.api.loadNoteDocument('list-note')).document.blocks[0]?.children?.length
   )).toBe(3)

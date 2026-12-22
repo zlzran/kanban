@@ -17,7 +17,7 @@ export function recurrenceInstanceIdOf(card: Pick<BoardCard, 'triggerAt' | 'dueA
   return `${year}${month}${day}${hours}${minutes}`
 }
 
-export function cardTypeOf(card: BoardCard): CardType {
+export function cardTypeOf(card: Pick<BoardCard, 'cardType' | 'kind' | 'repeatEnabled' | 'isDirectory'>): CardType {
   if (card.cardType) return card.cardType
   if (card.repeatEnabled) return 'recurrence_rule'
   if (card.isDirectory) return 'directory'

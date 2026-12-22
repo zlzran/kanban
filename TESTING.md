@@ -1,5 +1,15 @@
 # YishanKanban testing
 
+## Mac and iOS compatibility
+
+Use `npm run check:cross-platform` for the Mac release baseline. Both `dist:mac` and `dist:mas` run this check before packaging. It uses disposable databases and an in-memory object store. It does not publish an app or connect to a production bucket.
+
+The workspace version and shared settings live in `contracts/kernel/v1/schema.json`. Run `npm run generate:kernel-contracts` after changes. Verify Mac → Kernel → Mac saves in `tests/kernel-compat/writeCompatibility.ts`. Test bootstrap recovery separately in `tests/contracts/crossPlatformBootstrap.test.ts`.
+
+After building Electron and the desktop Kernel, repeat the note Playwright tests with `YISHANKANBAN_KERNEL_WRITES=1`. This exercises the optional development path. The packaged Mac app still uses desktop storage. Compound note saves that create tasks must stay in one desktop transaction until the shared command accepts the tasks too.
+
+For changes to Go mobile code, rebuild with `npm run build:kernel:ios` and run `npm run check:kernel:ios:integration`. These steps check the local framework without distributing an iOS app.
+
 ## Electron end-to-end tests
 
 The Playwright suite launches the real built Electron application in a hidden background window. Every test receives a new temporary Electron `userData` directory, and the fixture verifies that the app is using that directory before the test can interact with it. The directory is removed after the test, so E2E runs do not read or modify the normal YishanKanban workspace registry.

@@ -554,7 +554,10 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     return result
   })
   ipcMain.handle('notes:save-block-document', async (_event, noteId: unknown, input: unknown) => {
-    if (capabilities.kernelWriter && typeof noteId === 'string' && input && typeof input === 'object') {
+    // The current Kernel request contains only a document. Keep task creation
+    // and its first binding in the same SQLite transaction.
+    if (capabilities.kernelWriter && typeof noteId === 'string' && input && typeof input === 'object'
+      && !('createdBoundTasks' in input)) {
       try {
         const before = new Set(storage.loadBoundTaskIdsForNote(noteId))
         const result = await capabilities.kernelWriter.saveNoteBlockDocument(noteId, input as import('../../shared/types').SaveNoteBlockDocumentInput)
@@ -882,19 +885,6 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     if (result.canceled || !result.filePath) return false
     await storage.exportCurrentWorkspace(result.filePath)
     return true
-  })
-  ipcMain.handle('workspace:list-snapshots', () => storage.listWorkspaceSnapshots())
-  ipcMain.handle('workspace:create-snapshot', (_event, name: unknown) => {
-    if (name !== undefined && typeof name !== 'string') throw new TypeError('Invalid workspace snapshot name')
-    return storage.createWorkspaceSnapshot(name)
-  })
-  ipcMain.handle('workspace:restore-snapshot', async (_event, id: unknown) => {
-    if (typeof id !== 'string') throw new TypeError('Invalid workspace snapshot id')
-    capabilities.suspendSyncTransport()
-    try {
-      const state = await storage.restoreWorkspaceSnapshot(id)
-      return { info: storage.getDatabaseInfo(), state }
-    } finally { rebindSyncInBackground() }
   })
 
   ipcMain.handle('database:reveal', () => {

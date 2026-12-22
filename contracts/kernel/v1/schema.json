@@ -4,6 +4,11 @@
   "title": "YishanKanban Kernel protocol v1",
   "type": "object",
   "x-protocol-version": 1,
+  "x-workspace-version": 2,
+  "x-shared-preferences": [
+    "inbox_settings", "important_settings", "focus_settings", "schedule_settings",
+    "note_task_destination", "assignment_destinations", "page_filter_settings", "tag_view_settings"
+  ],
   "x-operations": [
     { "id": "health", "method": "GET", "path": "/v1/health", "mobile": "health" },
     { "id": "listProjects", "method": "GET", "path": "/v1/projects", "mobile": "projects.list" },

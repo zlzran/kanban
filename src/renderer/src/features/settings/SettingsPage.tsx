@@ -2,7 +2,7 @@ import { formatLocalized, localize, localizeGeneratedName } from '../../contexts
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { acceleratorFromEvent, canonicalShortcut, formatIndexedShortcut, formatShortcut, indexedShortcutMatches, normalizeIndexedShortcut } from '../../utils/shortcuts'
-import type { ActiveWorkspaceCounts, DataManagementItem, DataManagementLocateTarget, DataManagementRecord, PermanentDeletionImpact, ReminderSystemStatus, RemoteSyncWorkspace, SyncConflictItem, SyncConnectionInfo, SyncProviderType, SyncStatusSummary, WorkspaceSnapshotInfo, WorkspaceSyncSetting } from '../../../../shared/types'
+import type { ActiveWorkspaceCounts, DataManagementItem, DataManagementLocateTarget, DataManagementRecord, PermanentDeletionImpact, ReminderSystemStatus, RemoteSyncWorkspace, SyncConflictItem, SyncConnectionInfo, SyncProviderType, SyncStatusSummary, WorkspaceSyncSetting } from '../../../../shared/types'
 import { DEFAULT_SHORTCUTS, DEFAULT_THEME_PALETTE } from '../../../../shared/constants'
 import { normalizeThemePalette } from '../../../../shared/normalizers'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
@@ -393,8 +393,6 @@ export function SettingsPage({ workspaceSummary, workspaceSummaryHidden, workspa
   const [databaseInfo, setDatabaseInfo] = useState<DatabaseInfo | null>(null)
   const [databaseError, setDatabaseError] = useState('')
   const [backupExporting, setBackupExporting] = useState(false)
-  const [workspaceSnapshots, setWorkspaceSnapshots] = useState<WorkspaceSnapshotInfo[]>([])
-  const [snapshotBusy, setSnapshotBusy] = useState(false)
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState('')
   const [newWorkspaceName, setNewWorkspaceName] = useState('')
   const [newWorkspacePath, setNewWorkspacePath] = useState('')
@@ -671,11 +669,6 @@ export function SettingsPage({ workspaceSummary, workspaceSummaryHidden, workspa
   }, [databaseInfo?.workspaceId])
 
   useEffect(() => {
-    if (activeTab !== 'data' || !databaseInfo?.workspaceId) return
-    void refreshWorkspaceSnapshots()
-  }, [activeTab, databaseInfo?.workspaceId])
-
-  useEffect(() => {
     const switchSettingsTab = (event: KeyboardEvent): void => {
       const target = event.target
       const editingText = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
@@ -877,40 +870,6 @@ export function SettingsPage({ workspaceSummary, workspaceSummaryHidden, workspa
     } finally {
       setBackupExporting(false)
     }
-  }
-
-  async function refreshWorkspaceSnapshots(): Promise<void> {
-    try { setWorkspaceSnapshots(await window.api.listWorkspaceSnapshots()) }
-    catch (error) { console.error('Failed to load workspace snapshots', error); setWorkspaceSnapshots([]) }
-  }
-
-  async function createSnapshot(): Promise<void> {
-    setSnapshotBusy(true)
-    try {
-      await workspaceRepository.flushPendingWrites()
-      await window.api.createWorkspaceSnapshot()
-      await refreshWorkspaceSnapshots()
-      onShowNotice(localize('工作区快照已创建', 'Workspace snapshot created'))
-    } catch (error) {
-      console.error('Failed to create workspace snapshot', error)
-      onShowNotice(localize('无法创建工作区快照，请重试', 'Could not create the workspace snapshot. Try again.'))
-    } finally { setSnapshotBusy(false) }
-  }
-
-  async function restoreSnapshot(snapshot: WorkspaceSnapshotInfo): Promise<void> {
-    if (!window.confirm(formatLocalized('确认恢复“{name}”？当前状态会先自动保存为保护快照。',
-      'Restore “{name}”? The current state will first be saved as a protection snapshot.', { name: snapshot.name }))) return
-    setSnapshotBusy(true)
-    try {
-      await workspaceRepository.flushPendingWrites()
-      await window.api.restoreWorkspaceSnapshot(snapshot.id)
-      await switchDatabase(() => onUseDefault(databaseInfo?.workspaceId))
-      await refreshWorkspaceSnapshots()
-      onShowNotice(localize('工作区快照已恢复', 'Workspace snapshot restored'))
-    } catch (error) {
-      console.error('Failed to restore workspace snapshot', error)
-      onShowNotice(localize('快照恢复失败，当前工作区未被替换', 'Snapshot restore failed. The current workspace was not replaced.'))
-    } finally { setSnapshotBusy(false) }
   }
 
   async function runPurchase(action: 'buy' | 'restore'): Promise<void> {
@@ -1134,19 +1093,6 @@ export function SettingsPage({ workspaceSummary, workspaceSummaryHidden, workspa
             {databaseError && <span className="database-error">{databaseError}</span>}
           </div>
         </div>
-        <section className="workspace-snapshots" aria-label={localize('工作区快照', 'Workspace snapshots')}>
-          <header><div><strong>{localize('工作区快照', 'Workspace snapshots')}</strong>
-            <span>{localize('快照包含数据库和笔记实际引用的图片，可在原空间内恢复。', 'Snapshots contain the database and note images actually referenced by it, and can be restored in place.')}</span></div>
-            <button type="button" className="primary" disabled={switching || snapshotBusy || !databaseInfo}
-              onClick={() => void createSnapshot()}>{snapshotBusy ? localize('正在处理…', 'Working…') : localize('创建快照', 'Create snapshot')}</button></header>
-          <div className="workspace-snapshot-list">
-            {workspaceSnapshots.map((snapshot) => <div className="workspace-snapshot-row" key={snapshot.id}>
-              <div><strong>{snapshot.name}</strong><span>{new Date(snapshot.createdAt).toLocaleString()} · {snapshot.assetCount} {localize('个图片资源', 'image resources')}</span></div>
-              <button type="button" disabled={switching || snapshotBusy} onClick={() => void restoreSnapshot(snapshot)}>{localize('恢复', 'Restore')}</button>
-            </div>)}
-            {!workspaceSnapshots.length && <span className="data-management-empty">{localize('还没有工作区快照', 'No workspace snapshots yet')}</span>}
-          </div>
-        </section>
         {newWorkspaceAnchor && createPortal(<aside className="workspace-create-popover app-floating-menu" style={{
           top: Math.min(window.innerHeight - (workspaceDialogMode === 'create' ? 205 : 150), newWorkspaceAnchor.bottom + 7),
           left: Math.max(8, Math.min(window.innerWidth - 288, newWorkspaceAnchor.right - 280))

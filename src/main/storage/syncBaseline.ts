@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { SyncEntityType } from '../../application/sync/types'
 import { flattenNoteBlockDocument, parseNoteBlockDocument } from '../../shared/utils/noteBlocks'
 import { enqueueSyncChange } from './syncOutbox'
+import { sharedPreferenceKeysSQL } from './sharedPreferences'
 
 export type SyncEntityPhase = 'project' | 'tag' | 'board' | 'card' | 'reminder_settings' | 'card_relation' | 'habit' | 'habit_checkin' | 'note_document' | 'note_block' | 'app_state' | 'focus_record'
 export interface SyncEntityCursor { phase: SyncEntityPhase; lastId: string }
@@ -35,7 +36,7 @@ export function seedNextSyncBaselinePage(target: DatabaseSync, limitValue = 50):
   const cursor = readCursor(target)
   const descriptor = TABLES[cursor.phase]
   const rows = target.prepare(`SELECT * FROM ${descriptor.table} WHERE ${descriptor.key} > ?
-      ${cursor.phase === 'app_state' ? "AND key NOT IN ('focus','navigation','visit_history')" : ''}
+      ${cursor.phase === 'app_state' ? `AND key IN (${sharedPreferenceKeysSQL})` : ''}
       ORDER BY ${descriptor.key} LIMIT ?`)
     .all(cursor.lastId, limit) as Array<Record<string, unknown>>
   target.exec('BEGIN IMMEDIATE')
@@ -82,7 +83,7 @@ export function loadSyncEntityRows(target: DatabaseSync, cursor: SyncEntityCurso
   const limit = Math.min(200, Math.max(1, Math.floor(limitValue)))
   const descriptor = TABLES[cursor.phase]
   const records = target.prepare(`SELECT * FROM ${descriptor.table} WHERE ${descriptor.key} > ?
-      ${cursor.phase === 'app_state' ? "AND key NOT IN ('focus','navigation','visit_history')" : ''}
+      ${cursor.phase === 'app_state' ? `AND key IN (${sharedPreferenceKeysSQL})` : ''}
       ORDER BY ${descriptor.key} LIMIT ?`).all(cursor.lastId, limit) as Array<Record<string, unknown>>
   if (cursor.phase === 'note_document') ensureBlockRowsForDocuments(target, records)
   const rows = records.map((row) => ({ entityType: cursor.phase as SyncEntityType,

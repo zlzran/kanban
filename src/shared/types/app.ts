@@ -205,15 +205,6 @@ export interface DatabaseSwitchResult {
   state: BoardState
 }
 
-export interface WorkspaceSnapshotInfo {
-  id: string
-  name: string
-  createdAt: string
-  databaseSha256: string
-  databaseBytes: number
-  assetCount: number
-}
-
 export interface SystemInfo {
   appVersion: string
   electronVersion: string
@@ -388,9 +379,6 @@ export interface ElectronApi {
   deleteWorkspace: (id: string) => Promise<DatabaseSwitchResult>
   importWorkspace: () => Promise<DatabaseSwitchResult | null>
   exportWorkspaceBackup: () => Promise<boolean>
-  listWorkspaceSnapshots: () => Promise<WorkspaceSnapshotInfo[]>
-  createWorkspaceSnapshot: (name?: string) => Promise<WorkspaceSnapshotInfo>
-  restoreWorkspaceSnapshot: (id: string) => Promise<DatabaseSwitchResult>
   revealDatabase: () => Promise<boolean>
   getPurchaseStatus: () => Promise<PurchaseStatus>
   purchasePro: () => Promise<PurchaseStatus>

@@ -78,6 +78,15 @@ func open(filename string, writable bool) (*Repository, error) {
 func (repository *Repository) Writable() bool { return repository != nil && repository.writable }
 
 func (repository *Repository) ensureKernelSchema() error {
+	// The desktop migrator owns versioned databases. Check before any DDL.
+	var declared int
+	errVersion := repository.db.QueryRow("SELECT value FROM metadata WHERE key='schema_version'").Scan(&declared)
+	if errVersion != nil && !errors.Is(errVersion, sql.ErrNoRows) {
+		return ErrInvalidWorkspace
+	}
+	if errVersion == nil && declared != workspaceSchemaVersion {
+		return ErrInvalidWorkspace
+	}
 	if err := repository.ensureCardCompatibilityColumns(); err != nil {
 		return err
 	}
@@ -96,7 +105,7 @@ func (repository *Repository) ensureKernelSchema() error {
 		id TEXT PRIMARY KEY,note_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,format TEXT NOT NULL,
 		schema_version INTEGER NOT NULL DEFAULT 1,document_json TEXT,markdown TEXT NOT NULL DEFAULT '',
 		plain_text TEXT NOT NULL DEFAULT '',source_revision INTEGER NOT NULL DEFAULT 0,kind TEXT NOT NULL,name TEXT,
-		pinned INTEGER NOT NULL DEFAULT 0,content_hash TEXT NOT NULL,created_at TEXT NOT NULL);
+		pinned INTEGER NOT NULL DEFAULT 0,content_hash TEXT NOT NULL,asset_manifest_json TEXT NOT NULL DEFAULT '[]',created_at TEXT NOT NULL);
 		CREATE INDEX IF NOT EXISTS idx_note_versions_note_created ON note_versions(note_id,created_at DESC,id DESC);
 		CREATE TABLE IF NOT EXISTS reminders (
 			id TEXT PRIMARY KEY,card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,

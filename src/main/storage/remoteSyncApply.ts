@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { sharesPreference } from './sharedPreferences'
 import type { DatabaseSync } from 'node:sqlite'
 import type { SyncEntityChange, SyncEntityType, SyncOperationType } from '../../application/sync/types'
 import { buildNoteBlockDocumentFromRows, indexNoteBlockDocument, parseNoteBlockDocument, projectNoteBlockDocument } from '../../shared/utils/noteBlocks'
@@ -745,7 +746,14 @@ export function applyStagedRemoteChanges(target: DatabaseSync, limit: number): {
   target.exec('BEGIN IMMEDIATE')
   try {
     for (const row of rows) {
+      target.exec('SAVEPOINT remote_entity')
       try {
+        if (row.entity_type === 'app_state' && !sharesPreference(row.entity_id)) {
+          target.prepare('UPDATE sync_inbox SET applied_at=?, apply_error=NULL WHERE change_id=?')
+            .run(new Date().toISOString(), row.change_id)
+          applied += 1
+          continue
+        }
         // Older clients emitted the synthetic global-focus target as a card patch.
         // It can never resolve to a real card, so retaining it as a dependency
         // retry would keep the workspace in a permanent "syncing" state.
@@ -764,6 +772,7 @@ export function applyStagedRemoteChanges(target: DatabaseSync, limit: number): {
         changes.push(context)
         if (result.conflict) conflicts += 1
       } catch (error) {
+        target.exec('ROLLBACK TO remote_entity')
         // Dependency ordering can legitimately place a card before its kanban;
         // retain that inbox row for the next bounded pass. Malformed payloads
         // are quarantined so one bad server row cannot block later changes.
@@ -773,6 +782,8 @@ export function applyStagedRemoteChanges(target: DatabaseSync, limit: number): {
             ? [error.message, row.change_id]
             : [new Date().toISOString(), error instanceof Error ? error.message : 'Remote change failed', row.change_id]))
         conflicts += 1
+      } finally {
+        target.exec('RELEASE remote_entity')
       }
     }
     target.exec('COMMIT')

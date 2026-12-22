@@ -67,9 +67,15 @@ func (repository *Repository) SearchReferenceTargets(query string, limit int) ([
 	var rows *sql.Rows
 	var err error
 	if len([]rune(query)) >= 3 {
-		rows, err = repository.db.Query(`SELECT f.block_id,f.note_id,f.text_preview,c.title FROM note_blocks_fts f JOIN cards c ON c.id=f.note_id WHERE note_blocks_fts MATCH ? AND c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.note_archived_at IS NULL ORDER BY rank LIMIT ?`, `"`+strings.ReplaceAll(query, `"`, `""`)+`"`, blockLimit)
+		rows, err = repository.db.Query(`SELECT f.block_id,f.note_id,b.text_preview,COALESCE(NULLIF(b.block_name,''),c.title) FROM note_blocks_fts f JOIN note_blocks b ON b.block_id=f.block_id JOIN cards c ON c.id=f.note_id WHERE note_blocks_fts MATCH ? AND c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.note_archived_at IS NULL ORDER BY rank LIMIT ?`, `"`+strings.ReplaceAll(query, `"`, `""`)+`"`, blockLimit)
 	} else {
-		rows, err = repository.db.Query(`SELECT b.block_id,b.note_id,b.text_preview,c.title FROM note_blocks b JOIN cards c ON c.id=b.note_id WHERE b.text_preview LIKE ? ESCAPE '\' AND c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.note_archived_at IS NULL ORDER BY c.updated_at DESC,b.note_id,b.sort LIMIT ?`, `%`+escapeSearchLike(query)+`%`, blockLimit)
+		pattern := "%" + escapeSearchLike(query) + "%"
+		rows, err = repository.db.Query(`SELECT b.block_id,b.note_id,b.text_preview,COALESCE(NULLIF(b.block_name,''),c.title)
+			FROM note_blocks b JOIN cards c ON c.id=b.note_id
+			WHERE (b.text_preview LIKE ? ESCAPE '\' OR b.block_name LIKE ? ESCAPE '\'
+			 OR b.aliases_json LIKE ? ESCAPE '\' OR b.memo LIKE ? ESCAPE '\')
+			AND c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.note_archived_at IS NULL
+			ORDER BY c.updated_at DESC,b.note_id,b.sort LIMIT ?`, pattern, pattern, pattern, pattern, blockLimit)
 	}
 	if err != nil {
 		return nil, err

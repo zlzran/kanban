@@ -4,20 +4,33 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
 var ErrInvalidAppState = errors.New("invalid app state patch")
 
-var syncableAppStateKeys = map[string]bool{
+var supportedAppStateKeys = map[string]bool{
 	"display_settings": true, "inbox_settings": true, "important_settings": true,
 	"board_display_settings": true, "theme_settings": true, "shortcuts": true,
 	"focus_settings": true, "schedule_settings": true, "note_task_destination": true,
 	"assignment_destinations": true, "page_filter_settings": true, "tag_view_settings": true,
 }
 
+var sharedKeys = strings.Split(sharedPreferenceKeys, ",")
+var publishableSQL = "(entity_type <> 'app_state' OR entity_id IN ('" + strings.Join(sharedKeys, "','") + "'))"
+
+func sharesPreference(key string) bool {
+	for _, allowed := range sharedKeys {
+		if key == allowed {
+			return true
+		}
+	}
+	return false
+}
+
 func (repository *Repository) LoadAppState(key string) (map[string]any, error) {
-	if !syncableAppStateKeys[key] {
+	if !supportedAppStateKeys[key] {
 		return nil, ErrInvalidAppState
 	}
 	var raw string
@@ -36,7 +49,7 @@ func (repository *Repository) LoadAppState(key string) (map[string]any, error) {
 }
 
 func (repository *Repository) PatchAppState(key string, patch map[string]any) (bool, error) {
-	if !repository.writable || !syncableAppStateKeys[key] || patch == nil {
+	if !repository.writable || !supportedAppStateKeys[key] || patch == nil {
 		return false, ErrInvalidAppState
 	}
 	for name := range patch {
@@ -87,8 +100,10 @@ func (repository *Repository) PatchAppState(key string, patch map[string]any) (b
 		version = 1
 	}
 	payload := map[string]any{"patch": effective, "updatedAt": now}
-	if err = enqueueGenericSync(tx, "app_state", key, "patch", payload, revision, version); err != nil {
-		return false, err
+	if sharesPreference(key) {
+		if err = enqueueGenericSync(tx, "app_state", key, "patch", payload, revision, version); err != nil {
+			return false, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return false, err

@@ -1,5 +1,7 @@
 // Entity-scoped SQLite writers. No function in this module replaces a workspace.
 import { currentDatabase } from './connection'
+import { isDeepStrictEqual } from 'node:util'
+import { cardTypeOf } from '../../shared/utils/cardModel'
 import type { CardRow, StoredCard, StoredFocus, StoredState } from './types'
 import { mainLocalize } from '../system/localize'
 import { INBOX_BOARD_ID, INBOX_BOARD_TITLE, PROJECT_INBOX_BOARD_PREFIX, isPersistedAppView, isProjectInboxBoardId } from '../../shared/constants'
@@ -44,10 +46,6 @@ export function cardHasActiveSourceNote(cardIdValue: unknown): boolean {
 }
 
 type StructuralCardRow = { board_id: string; card_type: string; kind: string; repeat_enabled: number }
-
-function storedCardType(card: Pick<StoredCard, 'cardType' | 'kind' | 'repeatEnabled' | 'isDirectory'>): string {
-  return card.cardType || (card.repeatEnabled ? 'recurrence_rule' : card.isDirectory ? 'directory' : card.kind === 'note' ? 'note' : 'task')
-}
 
 function acceptsStructuralChild(parent: StructuralCardRow, childType: string, generatedInstance = false): boolean {
   if (parent.card_type === 'directory') return true
@@ -394,9 +392,12 @@ export function saveNoteBlockDocument(noteId: unknown, value: unknown): StoredNo
     for (const row of flattenNoteBlockDocument(document)) {
       const blockJson = JSON.stringify(row.block)
       const previous = previousById.get(row.block.id)
+      // Go sorts object keys. A serialization-only difference is not an edit.
+      const contentChanged = !previous || (previous.block_json !== blockJson
+        && !isDeepStrictEqual(JSON.parse(previous.block_json), JSON.parse(blockJson)))
       liveIds.add(row.block.id)
       if (previous && previous.parent_block_id === row.parentBlockId && previous.block_type === row.block.type
-        && Number(previous.sort) === row.sort && previous.block_json === blockJson && previous.deleted_at === null) continue
+        && Number(previous.sort) === row.sort && !contentChanged && previous.deleted_at === null) continue
       upsertSyncBlock.run(row.block.id, noteId, row.parentBlockId, row.block.type, row.sort, blockJson, updatedAt, replica?.value || null)
       const syncPayload: Record<string, unknown> = previous ? { updatedAt } : {
         noteId, parentBlockId: row.parentBlockId, blockType: row.block.type, sort: row.sort,
@@ -406,7 +407,7 @@ export function saveNoteBlockDocument(noteId: unknown, value: unknown): StoredNo
         if (previous.parent_block_id !== row.parentBlockId) syncPayload.parentBlockId = row.parentBlockId
         if (previous.block_type !== row.block.type) syncPayload.blockType = row.block.type
         if (Number(previous.sort) !== row.sort) syncPayload.sort = row.sort
-        if (previous.block_json !== blockJson) syncPayload.block = row.block
+        if (contentChanged) syncPayload.block = row.block
         if (previous.deleted_at !== null) syncPayload.deletedAt = null
       }
       enqueueSyncChange(target, 'note_block', row.block.id, previous ? 'patch' : 'upsert', syncPayload)
@@ -849,9 +850,15 @@ export function createCards(value: unknown): boolean {
       }
       ensureInboxBoard.run(boardId, projectId, INBOX_BOARD_TITLE, now, now)
     }
-    for (const card of cards) {
-      const kind = card.kind === 'note' ? 'note' : 'task'
-      const cardType = storedCardType(card)
+    for (const input of cards) {
+      const cardType = cardTypeOf(input)
+      const kind = cardType === 'note' ? 'note' : 'task'
+      // Persist and enqueue the same mirrors, even when an input flag is stale.
+      const card: StoredCard = {
+        ...input, cardType, kind, contentMode: kind === 'note' ? 'note' : 'standard',
+        repeatEnabled: cardType === 'recurrence_rule',
+        isDirectory: cardType === 'directory' || cardType === 'recurrence_rule'
+      }
       if (cardExists.get(card.id)) {
         throw new Error(mainLocalize('不能用新增操作覆盖已有卡片', 'A create operation cannot replace an existing card.'))
       }

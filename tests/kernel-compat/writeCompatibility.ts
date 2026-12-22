@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { DatabaseSync } from 'node:sqlite'
+import { loadNoteDocument } from '../../src/main/storage/reader'
+import { saveNoteBlockDocument } from '../../src/main/storage/writer'
+import { parseNoteBlockDocument, projectNoteBlockDocument } from '../../src/shared/utils/noteBlocks'
 import { closeStorage, openDatabase, setDatabase } from '../../src/main/storage/connection'
 import { createBoard, createProject, createTag, patchBoard, patchProject, patchTag } from '../../src/main/storage/writer'
 
@@ -177,6 +180,56 @@ async function main(): Promise<void> {
   assert.equal(patchedKanban.status, 200)
   assert.deepEqual(kanbanRow(kernelPath), kanbanRow(electronPath))
   assert.deepEqual(kanbanOutbox(kernelPath), kanbanOutbox(electronPath))
+
+  const mac = openDatabase(kernelPath)
+  setDatabase(mac)
+  mac.exec(`INSERT INTO cards(id,board_id,title,kind,card_type,status,execution_status,sort,created_at,updated_at)
+    VALUES('note-a','kanban-1','Note','note','note','in_progress','in_progress',1,datetime('now'),datetime('now'))`)
+  const imageName = 'a'.repeat(64) + '.png'
+  const document = parseNoteBlockDocument({ version: 1, documentId: 'note-a', blocks: [
+    { id: 'p', type: 'paragraph', metadata: { name: '正文' }, content: [
+      { type: 'text', text: 'Mac' },
+      { type: 'image', id: 'img', props: { src: 'yishankanban-attachment://image/' + imageName, alt: '截图', width: 280 },
+        metadata: { name: '示例', aliases: ['别名', 'illustration'], memo: '备注' } }
+    ] },
+    { id: 'untouched', type: 'paragraph', content: [{ type: 'text', text: 'untouched' }] }
+  ] })
+  const saved = saveNoteBlockDocument('note-a', { document, ...projectNoteBlockDocument(document) })
+  const versions = () => mac.prepare("SELECT block_id,record_version FROM note_block_sync WHERE note_id='note-a' ORDER BY block_id").all()
+  const before = versions()
+  const url = `http://${address}/v1/notes/note-a/document`
+  const read = await fetch(url, { headers })
+  assert.equal(read.status, 200)
+  const edited = (await read.json()).data.document
+  assert.deepEqual(edited, JSON.parse(JSON.stringify(document)))
+  edited.blocks[0].content[0].text = 'Kernel'
+  const response = await fetch(url, { method: 'PUT', headers, body: JSON.stringify({
+    commandId: 'image-edit', expectedRevision: saved.revision, document: edited
+  }) })
+  assert.equal(response.status, 200, await response.text())
+  const loaded = loadNoteDocument('note-a')
+  assert.deepEqual(versions()[1], before[1], 'unchanged Mac block must not be rewritten by Kernel')
+  const after = versions()
+  saveNoteBlockDocument('note-a', { document: loaded.document, expectedRevision: loaded.revision,
+    ...projectNoteBlockDocument(loaded.document) })
+  assert.deepEqual(versions(), after, 'Mac must not rewrite blocks solely because Go sorted JSON keys')
+  const version = mac.prepare("SELECT asset_manifest_json FROM note_versions WHERE note_id='note-a' AND source_revision=?").get(saved.revision)
+  assert.deepEqual(JSON.parse(String(version?.asset_manifest_json)), [imageName])
+  assert.deepEqual(loaded.document, parseNoteBlockDocument(edited))
+  assert.equal(loaded.markdownProjection, projectNoteBlockDocument(edited).markdownProjection)
+  assert.equal(loaded.plainTextProjection, projectNoteBlockDocument(edited).plainTextProjection)
+  assert.ok(mac.prepare("SELECT 1 FROM note_blocks WHERE block_id='img' AND memo='备注' AND block_name='示例'").get())
+  for (const query of ['别名', 'illustration', '备注']) {
+    const search = await fetch(`http://${address}/v1/references/targets/query`, {
+      method: 'POST', headers, body: JSON.stringify({ query, limit: 10 })
+    })
+    assert.equal(search.status, 200)
+    const [hit] = (await search.json()).data
+    assert.equal(hit.targetId, 'img')
+    assert.equal(hit.title, '示例')
+    assert.equal(hit.preview, '截图')
+  }
+  closeStorage()
 
   child.kill('SIGTERM')
   await new Promise<void>((resolveExit) => child?.once('exit', () => resolveExit()))

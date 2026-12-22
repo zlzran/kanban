@@ -1,6 +1,7 @@
 import type { LocalSyncStore } from '../../application/ports/SyncTransport'
 import type { SyncIdentity, SyncOperation, SyncPullResult } from '../../application/sync/types'
 import type { DatabaseSync } from 'node:sqlite'
+import { publishableSQL } from './sharedPreferences'
 import { currentDatabase } from './connection'
 import { acknowledgeSyncOperation, deferSyncOperation, loadPendingSyncOperations } from './syncOutbox'
 import { applyStagedRemoteChanges } from './remoteSyncApply'
@@ -18,7 +19,7 @@ export function createSqliteSyncStore(target: DatabaseSync = currentDatabase()):
   },
   async pending(limit): Promise<SyncOperation[]> {
     for (let turn = 0; turn < 8; turn += 1) {
-      const count = (target.prepare('SELECT COUNT(*) count FROM sync_outbox WHERE synced_at IS NULL')
+      const count = (target.prepare(`SELECT COUNT(*) count FROM sync_outbox WHERE synced_at IS NULL AND ${publishableSQL}`)
         .get() as { count: number }).count
       if (count >= limit || !seedNextSyncBaselinePage(target, limit - count)) break
     }

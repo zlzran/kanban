@@ -1,22 +1,23 @@
 import type { SyncConflictPage, SyncStatusSummary } from '../../shared/types'
 import type { SyncEntityChange } from '../../application/sync/types'
+import { publishableSQL } from './sharedPreferences'
 import { currentDatabase } from './connection'
 import { resolveRemoteConflict } from './remoteSyncApply'
 
 export function loadSyncStatus(): SyncStatusSummary {
   const target = currentDatabase()
   const count = (sql: string): number => Number((target.prepare(sql).get() as { count: number }).count) || 0
-  const error = target.prepare(`SELECT last_error FROM sync_outbox WHERE synced_at IS NULL AND last_error IS NOT NULL
+  const error = target.prepare(`SELECT last_error FROM sync_outbox WHERE synced_at IS NULL AND ${publishableSQL} AND last_error IS NOT NULL
     ORDER BY created_at DESC LIMIT 1`).get() as { last_error?: string } | undefined
   const provider = target.prepare("SELECT value FROM metadata WHERE key='sync_provider'").get() as { value?: string } | undefined
   const runtimeError = target.prepare("SELECT value FROM metadata WHERE key='sync_runtime_error'").get() as { value?: string } | undefined
   const lastChecked = target.prepare("SELECT value FROM metadata WHERE key='sync_last_checked_at'").get() as { value?: string } | undefined
   return {
     configured: Boolean(provider?.value),
-    pendingUploadCount: count('SELECT COUNT(*) count FROM sync_outbox WHERE synced_at IS NULL'),
+    pendingUploadCount: count(`SELECT COUNT(*) count FROM sync_outbox WHERE synced_at IS NULL AND ${publishableSQL}`),
     downloadedPendingCount: count('SELECT COUNT(*) count FROM sync_inbox WHERE applied_at IS NULL'),
     unresolvedConflictCount: count('SELECT COUNT(*) count FROM sync_conflicts WHERE resolved_at IS NULL'),
-    retryingCount: count('SELECT COUNT(*) count FROM sync_outbox WHERE synced_at IS NULL AND retry_count > 0'),
+    retryingCount: count(`SELECT COUNT(*) count FROM sync_outbox WHERE synced_at IS NULL AND ${publishableSQL} AND retry_count > 0`),
     lastError: error?.last_error || runtimeError?.value || null,
     lastCheckedAt: lastChecked?.value || null
   }

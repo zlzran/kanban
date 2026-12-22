@@ -2,13 +2,21 @@ import type { DatabaseSync } from 'node:sqlite'
 import { mainLocalize } from '../../system/localize'
 import type { SchemaMigration, SchemaMigrationResult } from './types'
 import { noteBlockMetadataMigration } from './002NoteBlockMetadata'
+import { ensureNoteVersionSchema } from '../schema'
+import { workspaceSchemaVersion } from '../../../application/kernel/generated/v1'
 
 /** Version 1 freezes the complete schema produced by the historical
  * ensureSchema implementation. Every future structural change must be a new
  * entry in MIGRATIONS instead of another conditional ALTER in schema.ts. */
-export const CURRENT_SCHEMA_VERSION = 2
+export const CURRENT_SCHEMA_VERSION = workspaceSchemaVersion
 
-const MIGRATIONS: readonly SchemaMigration[] = [noteBlockMetadataMigration]
+const MIGRATIONS: readonly SchemaMigration[] = [{
+  ...noteBlockMetadataMigration,
+  migrate(database) {
+    ensureNoteVersionSchema(database)
+    noteBlockMetadataMigration.migrate(database)
+  }
+}]
 
 export class WorkspaceSchemaTooNewError extends Error {
   readonly databaseVersion: number
@@ -137,5 +145,8 @@ export function migrateSchema(database: DatabaseSync, applyLegacyBaseline: (data
     throw new Error(`No migration path from schema ${currentVersion} to ${CURRENT_SCHEMA_VERSION}`)
   }
   verifyCurrentBaseline(database)
+  // Validate the actual cross-platform columns even if the version was already recorded.
+  noteBlockMetadataMigration.verify(database)
+  database.prepare('SELECT asset_manifest_json FROM note_versions LIMIT 0').all()
   return { fromVersion, toVersion: currentVersion, appliedVersions, legacyBaselineApplied }
 }
