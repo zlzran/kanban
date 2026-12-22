@@ -10,6 +10,8 @@ const reader = require('../.contract-test-dist/src/main/storage/reader')
 const { buildHistoryMutationBatch } = require('../.contract-test-dist/src/renderer/src/domain/historyPersistence')
 const { cardFixture } = require('../.contract-test-dist/tests/contracts/cardFixture')
 const { workspaceRepository, resetWorkspaceWriteCache } = require('../.contract-test-dist/src/renderer/src/platform/electronWorkspaceRepository')
+const writer = require('../.contract-test-dist/src/main/storage/writer')
+const { execFileSync } = require('node:child_process')
 const samples = 30
 async function measure(fn) {
   const ms = []
@@ -63,6 +65,41 @@ async function run(size) {
       resetWorkspaceWriteCache()
       results['positions'+count] = await measure(() => workspaceRepository.applyCardMutationBatch({patches:[],creates:[],positions}))
     }
+    // Add realistic lifecycle, recurrence, and bound-note rows only after
+    // measuring the fixed baseline distribution.
+    const fixture = (id, fields = {}) => cardFixture({id,boardId:'b0', ...fields})
+    writer.createCards([
+      fixture('note',{kind:'note',cardType:'note',contentMode:'note'}),
+      fixture('rule',{cardType:'recurrence_rule',repeatEnabled:true}),
+      fixture('archived',{status:'archived',lifecycleStatus:'archived'}),
+      fixture('deleted',{status:'deleted',lifecycleStatus:'deleted'})
+    ])
+    writer.createCards([fixture('instance',{parentId:'rule',generatedByRuleId:'rule',repeatInstance:true})])
+    writer.saveNoteBlockDocument('note',{
+      document:{version:1,documentId:'note',blocks:[{id:'list',type:'task_list',children:[{
+        id:'todo',type:'task_list_item',props:{checked:false,boundTaskId:'bound'},
+        children:[{id:'text',type:'paragraph',text:'Bound task'}]
+      }]}]},
+      markdownProjection:'- [ ] Bound task',plainTextProjection:'Bound task',expectedRevision:0,
+      createdBoundTasks:[fixture('bound',{sourceNoteId:'note',sourceNoteBlockId:'todo'})]
+    })
+    const initial = reader.loadInitialBoardState()
+    results.initialRows = initial.boards.reduce((n,b) => n + b.cards.length,0)
+    assert.ok(results.initialRows > 0 && results.initialRows <= 150)
+    results.initialQuery = await measure(() => reader.loadInitialBoardState())
+    const cold = []
+    for (let i=0; i<3; i++) {
+      const start = performance.now()
+      execFileSync(process.execPath,[__filename,'--read-only',join(dir,'test.sqlite')])
+      cold.push(+(performance.now()-start).toFixed(2))
+    }
+    results.newProcess = cold
+    let seq = 0
+    results.sqlEdit = await measure(() => writer.patchCard('c0',{title:'edit'+(++seq)}))
+    results.sqlMove = await measure(() => writer.saveCardPositions([
+      {id:'c0', boardId:(++seq%2) ? 'b0':'b1000',parentId:null,sort:seq}
+    ]))
+    results.rssMiB = Math.round(process.memoryUsage().rss/1048576)
     console.log(JSON.stringify(results))
   } finally {
     setDatabase(null)
@@ -70,4 +107,9 @@ async function run(size) {
     rmSync(dir,{recursive:true,force:true})
   }
 }
-;(async () => { for (const size of [10000,50000,100000]) await run(size) })().catch(error => {console.error(error);process.exitCode=1})
+if (process.argv[2] === '--read-only') {
+  const db = new DatabaseSync(process.argv[3],{readOnly:true})
+  setDatabase(db)
+  reader.loadInitialBoardState()
+  db.close()
+} else (async () => { for (const size of [10000,50000,100000]) await run(size) })().catch(error => {console.error(error);process.exitCode=1})

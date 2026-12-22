@@ -1438,24 +1438,18 @@ export function saveCardPositions(value: unknown): boolean {
       if (previous.board_id !== position.boardId) {
         // Descendants may not be resident after hierarchy paging. Move their
         // persisted ownership with the parent without requiring a renderer snapshot.
-        const descendants = target.prepare(`WITH RECURSIVE descendants(id, path) AS (
-            SELECT id, ',' || id || ',' FROM cards WHERE parent_id = ?
-            UNION ALL SELECT child.id, descendants.path || child.id || ',' FROM cards child JOIN descendants ON child.parent_id = descendants.id
-            WHERE instr(descendants.path, ',' || child.id || ',') = 0)
-          SELECT cards.id FROM cards JOIN descendants ON descendants.id = cards.id
-          WHERE cards.board_id <> ?`).all(position.id, position.boardId) as Array<{ id: string }>
-        if (!descendants.length) continue
-        target.prepare(`
-          WITH RECURSIVE descendants(id, path) AS (
-            SELECT id, ',' || id || ',' FROM cards WHERE parent_id = ?
-            UNION ALL
-            SELECT child.id, descendants.path || child.id || ','
-            FROM cards child JOIN descendants ON child.parent_id = descendants.id
-            WHERE instr(descendants.path, ',' || child.id || ',') = 0
+        // Match by primary key instead of joining the entire cards index.
+        // UNION de-duplicates ids even if legacy data has a parent cycle.
+        const descendants = target.prepare(`
+          WITH RECURSIVE descendants(id) AS (
+            SELECT id FROM cards WHERE parent_id = ?
+            UNION
+            SELECT child.id FROM cards child JOIN descendants ON child.parent_id = descendants.id
           )
           UPDATE cards SET board_id = ?, updated_at = ?, record_version = record_version + 1
           WHERE id IN (SELECT id FROM descendants) AND board_id <> ?
-        `).run(position.id, position.boardId, updatedAt, position.boardId)
+          RETURNING id
+        `).all(position.id, position.boardId, updatedAt, position.boardId) as Array<{ id: string }>
         for (const descendant of descendants) enqueueSyncChange(target, 'card', descendant.id, 'patch', { boardId: position.boardId, updatedAt })
       }
     }
