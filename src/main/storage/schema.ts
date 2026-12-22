@@ -883,6 +883,8 @@ export function ensureSchema(target: DatabaseSync): void {
   target.exec('CREATE INDEX IF NOT EXISTS idx_cards_board_parent_lifecycle_sort ON cards(board_id, parent_id, lifecycle_status, sort, id)')
   target.exec('CREATE INDEX IF NOT EXISTS idx_boards_project_status_sort ON boards(project_id, status, sort, id)')
   target.exec('CREATE INDEX IF NOT EXISTS idx_cards_parent ON cards(parent_id)')
+  target.exec(`CREATE INDEX IF NOT EXISTS idx_cards_notes_by_board ON cards(board_id, id)
+    WHERE card_type = 'note' OR kind = 'note'`)
   target.exec('CREATE INDEX IF NOT EXISTS idx_cards_updated ON cards(updated_at)')
   target.exec('CREATE INDEX IF NOT EXISTS idx_cards_generated_by_rule ON cards(generated_by_rule_id)')
   target.exec(`CREATE INDEX IF NOT EXISTS idx_cards_active_page_filter ON cards(board_id, parent_id, card_type, status, sort, id)

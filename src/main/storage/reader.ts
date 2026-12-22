@@ -967,8 +967,10 @@ export function loadNoteTaskGroups(boardIdValue: unknown, nowValue: unknown): No
   return (currentDatabase().prepare(`
     WITH RECURSIVE bound_roots AS (
       SELECT task.id AS root_id, task.id, task.source_note_id AS note_id
-      FROM cards task JOIN cards note ON note.id = task.source_note_id
-      WHERE note.board_id = ? AND task.source_note_missing = 0
+      FROM cards note INDEXED BY idx_cards_notes_by_board
+      CROSS JOIN cards task ON task.source_note_id = note.id
+      WHERE note.board_id = ? AND (note.card_type = 'note' OR note.kind = 'note')
+        AND task.source_note_missing = 0
         AND task.deleted_at IS NULL AND task.lifecycle_status = 'normal'
         AND task.status <> 'deleted' AND task.note_archived_at IS NULL
         AND note.deleted_at IS NULL AND note.lifecycle_status = 'normal'
@@ -990,15 +992,14 @@ export function loadNoteTaskGroups(boardIdValue: unknown, nowValue: unknown): No
         AND instr(branch.path, ',' || child.id || ',') = 0
     )
     SELECT note.id AS note_id, note.board_id, note.title, note.title_auto_generated,
-      COUNT(DISTINCT roots.root_id) AS direct_child_count,
+      COUNT(DISTINCT branch.root_id) AS direct_child_count,
       COUNT(DISTINCT branch.id) AS descendant_count,
       COUNT(DISTINCT CASE WHEN entity.status = 'done' THEN branch.id END) AS completed_count,
       COUNT(DISTINCT CASE WHEN entity.status NOT IN ('done','abandoned','deleted')
         AND entity.due_at IS NOT NULL AND entity.due_at < ? THEN branch.id END) AS overdue_count
-    FROM cards note
-    JOIN bound_roots roots ON roots.note_id = note.id
-    JOIN branch ON branch.note_id = note.id
-    JOIN cards entity ON entity.id = branch.id
+    FROM branch
+    CROSS JOIN cards note ON note.id = branch.note_id
+    CROSS JOIN cards entity ON entity.id = branch.id
     GROUP BY note.id, note.board_id, note.title, note.title_auto_generated, note.sort
     HAVING COUNT(DISTINCT CASE WHEN entity.status NOT IN ('done','abandoned','deleted') THEN branch.id END) > 0
     ORDER BY note.sort, note.id

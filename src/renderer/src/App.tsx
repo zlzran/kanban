@@ -14,6 +14,7 @@ import { focusBannerTargetTitle, formatFocusBannerHeading } from '../../shared/u
 import { useAppBootstrap } from './hooks/useAppBootstrap'
 import { useAutosave } from './hooks/useAutosave'
 import { useBoardsViewport } from './hooks/useBoardsViewport'
+import { affectsAggregates } from './domain/aggregateInvalidation'
 import { useWorkspaceIndexes } from './hooks/useWorkspaceIndexes'
 import { useFocusTimer } from './hooks/useFocusTimer'
 import { useHoverTooltip, type HoverTooltip } from './hooks/useHoverTooltip'
@@ -889,7 +890,7 @@ function App(): React.JSX.Element {
   const visibleVisitHistory = useMemo(() => visitHistory.filter((entry) => !entry.projectId || projectsById.has(entry.projectId)), [projectsById, visitHistory])
   useEffect(() => {
     const refreshCommittedAggregates = (event: Event): void => {
-      const changes = (event as CustomEvent<import('../../shared/types').RemoteEntityChange[]>).detail || []
+      const changes = ((event as CustomEvent<import('../../shared/types').RemoteEntityChange[]>).detail || []).filter(affectsAggregates)
       if (changes.some((change) => change.entityType === 'project' || change.entityType === 'board'
         || change.entityType === 'card' || change.entityType === 'habit' || change.entityType === 'tag')) {
         setWorkspaceSummaryVersion((version) => version + 1)

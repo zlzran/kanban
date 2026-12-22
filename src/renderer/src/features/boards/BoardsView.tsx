@@ -4,6 +4,7 @@ import { BoardColumn } from './BoardComponents'
 import { OverflowIcon } from '../../components/icons/AppIcons'
 import type { Tag } from '../../../../shared/types'
 import { isProjectInboxBoardId } from '../../../../shared/constants'
+import { affectsAggregates } from '../../domain/aggregateInvalidation'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
 import { usePagedCardExecutionFacts } from '../../hooks/usePagedCardExecutionFacts'
 import { boardPageLoadResetKey } from '../../../../shared/utils/cardPageQuery'
@@ -121,7 +122,7 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
       const visibleIds = new Set(boardStatisticsKey ? boardStatisticsKey.split('|') : [])
       const changes = (event as CustomEvent<import('../../../../shared/types').RemoteEntityChange[]>).detail || []
       if (changes.some((change) => change.entityType === 'board' && visibleIds.has(change.entityId)
-        || change.entityType === 'card' && (!change.boardId || visibleIds.has(change.boardId))
+        || change.entityType === 'card' && affectsAggregates(change) && (!change.boardId || visibleIds.has(change.boardId))
         || change.entityType === 'focus_record')) setBoardStatisticsVersion((version) => version + 1)
     }
     window.addEventListener('yishankanban:entities-changed', refreshStatistics)
