@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import type { ElectronApi } from '../../src/shared/types'
+import { workspaceRepository as repo, resetWorkspaceWriteCache, captureWorkspaceGuard } from '../../src/renderer/src/platform/electronWorkspaceRepository'
+import { cardFixture } from './cardFixture'
+
+function deferred() {
+  let release!: () => void
+  const promise = new Promise<void>(resolve => { release = resolve })
+  return { promise, release }
+}
+
+test('patch, move, batch and delete wait only for overlapping entities', async () => {
+  const previous = globalThis.window
+  const events: string[] = []
+  const patch = deferred()
+  const move = deferred()
+  const card = (id: string, recordVersion: number) => cardFixture({ id, recordVersion })
+  globalThis.window = Object.assign(new EventTarget(), { api: {
+    patchCard: async (id: string, _: unknown, version: number) => {
+      events.push(id + version)
+      if (id === 'a' && version === 1) await patch.promise
+      return { status: 'applied', card: card(id, version+1) }
+    },
+    saveCardPositions: async () => { events.push('move'); await move.promise; return true },
+    loadCardEntities: async () => [card('a',3), card('b',2)],
+    applyCardMutationBatch: async () => {
+      events.push('batch')
+      return {cards:[card('b',3), card('c',2)], deletedIds:[], sourceNoteRevisions:[]}
+    },
+    deleteCards: async () => { events.push('delete'); return true }
+  } as unknown as ElectronApi }) as unknown as Window & typeof globalThis
+  try {
+    resetWorkspaceWriteCache()
+    const first = repo.patchCard('a',{title:'first'},1)
+    const positions = repo.saveCardPositions(['a','b'].map(id => ({id,boardId:'k',parentId:null,sort:1})))
+    const batch = repo.applyCardMutationBatch({creates:[],patches:['b','c'].map(cardId => ({cardId,patch:{flagged:true}}))})
+    const last = repo.patchCard('a',{title:'last'},1)
+    const deletion = repo.deleteCards(['b'])
+    await repo.patchCard('z',{title:'free'},1)
+    const early = [...events]
+    patch.release()
+    await first
+    move.release()
+    await Promise.all([positions,batch,last,deletion])
+    await repo.flushPendingWrites()
+    assert.deepEqual(early,['a1','z1'])
+    assert.ok(events.indexOf('move') < events.indexOf('batch'))
+    assert.ok(events.indexOf('batch') < events.indexOf('delete'))
+    assert.ok(events.includes('a3'))
+    const old = captureWorkspaceGuard()
+    resetWorkspaceWriteCache()
+    resetWorkspaceWriteCache()
+    assert.equal(old(),false)
+  } finally {
+    resetWorkspaceWriteCache()
+    globalThis.window = previous
+  }
+})
+
+test('a conflict cannot clear a failed field or authorize the next stale write', async () => {
+  const previous = globalThis.window
+  const versions: number[] = []
+  globalThis.window = Object.assign(new EventTarget(), { api: {
+    patchCard: async (id: string, _: unknown, version: number) => {
+      versions.push(version)
+      return { status: version === 5 ? 'applied' : 'conflict', card: cardFixture({ id, recordVersion: 5 }) }
+    }
+  } as unknown as ElectronApi }) as unknown as Window & typeof globalThis
+  try {
+    resetWorkspaceWriteCache()
+    await Promise.all([repo.patchCard('a',{title:'x'},2),repo.patchCard('a',{title:'y'},2)])
+    await assert.rejects(repo.flushPendingWrites())
+    await repo.patchCard('a',{title:'confirmed'},5)
+    await repo.flushPendingWrites()
+    assert.deepEqual(versions,[2,2,5])
+  } finally {
+    resetWorkspaceWriteCache()
+    globalThis.window = previous
+  }
+})

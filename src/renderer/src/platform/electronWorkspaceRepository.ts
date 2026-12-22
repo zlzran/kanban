@@ -52,25 +52,69 @@ function publishCommittedCards(cards: BoardCard[], generation = workspaceGenerat
   window.dispatchEvent(new CustomEvent<BoardCard[]>('yishankanban:card-entities-refreshed', { detail: cards }))
 }
 
+// Reserve all affected ids together. A subsequent edit waits for the new
+// version, but the optional refresh is not part of the durable write barrier.
+function enqueueStructuralWrite(ids: string[], kind: 'positions' | 'delete-cards', write: () => Promise<boolean>): Promise<boolean> {
+  const generation = workspaceGeneration
+  const keys = [...new Set(ids)].sort()
+  const previous = keys.map(id => cardWriteTails.get(id)).filter(Boolean)
+  const committed = trackWrite(Promise.allSettled(previous).then(() =>
+    generation === workspaceGeneration ? write() : false), kind + ':' + keys.join(','))
+  if (!keys.length) return committed
+  const refreshed = committed.then(async saved => {
+    if (!saved || generation !== workspaceGeneration) return
+    if (kind === 'delete-cards') {
+      for (const id of keys) {
+        latestWrittenCards.delete(id)
+      }
+      return
+    }
+    for (let i = 0; i < keys.length && generation === workspaceGeneration; i += 500) {
+      try {
+        const cards = await window.api.loadCardEntities(keys.slice(i, i + 500))
+        for (const card of cards) rememberCommittedCard(card, generation)
+        publishCommittedCards(cards, generation)
+      } catch (error) {
+        console.error('刷新卡片位置缓存失败', error)
+      }
+    }
+  })
+  for (const id of keys) {
+    const tail = refreshed.then(() => generation === workspaceGeneration ? latestWrittenCards.get(id) : undefined)
+    cardWriteTails.set(id, tail)
+    void tail.finally(() => {
+      if (cardWriteTails.get(id) === tail) cardWriteTails.delete(id)
+    }).catch(() => undefined)
+  }
+  return committed
+}
+
 function enqueueCardWrite<T>(
   cardId: string,
   write: (latest: BoardCard | undefined) => Promise<T>,
   cardFromResult: (result: T) => BoardCard,
-  fields: string[]
+  fields: string[],
+  applied: (result: T) => boolean = () => true
 ): Promise<T> {
   const generation = workspaceGeneration
   const previous = cardWriteTails.get(cardId)
   const operation = previous
     ? previous.catch(() => undefined).then((latest) => write(latest))
     : write(latestWrittenCards.get(cardId))
-  const tracked = writeBarrier.trackFields(operation, `card:${cardId}`, fields)
+  // A conflict returns the remote entity for reconciliation. It is not a
+  // successful save and must not authorize a queued edit of that revision.
+  const verified = operation.then(result => {
+    if (!applied(result)) throw new Error('Uncommitted card fields')
+    return result
+  })
+  const tracked = writeBarrier.trackFields(verified, `card:${cardId}`, fields)
   const tail = tracked.then((result) => generation === workspaceGeneration
     ? rememberCommittedCard(cardFromResult(result)) : cardFromResult(result))
   cardWriteTails.set(cardId, tail)
   void tail.finally(() => {
     if (cardWriteTails.get(cardId) === tail) cardWriteTails.delete(cardId)
   }).catch(() => undefined)
-  return tracked.then((result) => {
+  return operation.then((result) => {
     publishCommittedCards([cardFromResult(result)], generation)
     return result
   })
@@ -106,8 +150,13 @@ function enqueueCardBatchWrite<T extends CardMutationBatchResult>(
   ])]
   const previous = cardIds.map((id) => cardWriteTails.get(id)).filter((tail): tail is Promise<BoardCard | undefined> => Boolean(tail))
   const operation = Promise.all(previous.map((tail) => tail.catch(() => undefined)))
-    .then(write)
-  const tracked = trackWrite(operation, `${keyPrefix}:${cardIds.sort().join(',')}`)
+    .then(() => {
+      if (generation !== workspaceGeneration) throw new Error('Workspace changed')
+      return write()
+    })
+  const tracked = trackWrite(operation, JSON.stringify([keyPrefix, cardIds.sort(),
+    batch.patches.map(item => [item.cardId, Object.keys(item.patch).sort()]),
+    batch.creates.map(card => card.id), batch.deletes, batch.positions?.map(item => item.id)]))
   for (const cardId of cardIds) {
     const tail = tracked.then((result) => {
       if (generation !== workspaceGeneration) return undefined
@@ -124,6 +173,7 @@ function enqueueCardBatchWrite<T extends CardMutationBatchResult>(
     }).catch(() => undefined)
   }
   return tracked.then((result) => {
+    if (generation !== workspaceGeneration) return result
     publishCommittedCards(result.cards, generation)
     for (const item of result.sourceNoteRevisions) {
       window.dispatchEvent(new CustomEvent('yishankanban:source-note-synced', { detail: {
@@ -237,6 +287,7 @@ export const workspaceRepository: WorkspaceRepository = {
       }).catch(() => undefined)
     }
     return created.then((result) => {
+      if (generation !== workspaceGeneration) return result
       for (const card of cards) if (card.cardType === 'note' || card.kind === 'note') {
         window.dispatchEvent(new CustomEvent('yishankanban:note-editor-mode-changed', { detail: { noteId: card.id } }))
       }
@@ -245,42 +296,31 @@ export const workspaceRepository: WorkspaceRepository = {
   },
   applyCardMutationBatch: enqueueCardMutationBatch,
   applyWorkspaceMutationBatch: (batch) => enqueueCardBatchWrite<WorkspaceMutationBatchResult>(
-    batch.cards, () => window.api.applyWorkspaceMutationBatch(batch), 'workspace-batch'
+    batch.cards, () => window.api.applyWorkspaceMutationBatch(batch),
+    JSON.stringify(['workspace-batch', batch.boards?.map(item => item.boardId), batch.projects?.map(item => item.projectId),
+      batch.tags?.map(item => item.tagId), batch.appStates?.map(item => item.key), batch.permanentDeletes,
+      batch.boardCreates?.map(item => item.id), batch.projectCreates?.map(item => item.id),
+      batch.tagCreates?.map(item => item.id), batch.projectLifecycles?.map(item => item.projectId)])
   ),
-  patchCard: (cardId, patch, expectedVersion) => enqueueCardWrite(cardId,
-    (latest) => window.api.patchCard(cardId, patch, latest?.recordVersion || expectedVersion),
-    (result) => result.card, Object.keys(patch)).then((result) => {
-      if (result.sourceNoteRevision !== undefined && result.card.sourceNoteId) {
+  patchCard: (cardId, patch, expectedVersion) => {
+    const active = captureWorkspaceGuard()
+    return enqueueCardWrite(cardId,
+      (latest) => window.api.patchCard(cardId, patch, Math.max(latest?.recordVersion ?? 0, expectedVersion ?? 0) || undefined),
+      (result) => result.card, Object.keys(patch), result => result.status !== 'conflict').then((result) => {
+      if (active() && result.sourceNoteRevision !== undefined && result.card.sourceNoteId) {
         window.dispatchEvent(new CustomEvent('yishankanban:source-note-synced', { detail: {
           noteId: result.card.sourceNoteId, revision: result.sourceNoteRevision
         } }))
       }
       return result
-    }),
-  deleteCards: (cardIds) => trackWrite(window.api.deleteCards(cardIds), `delete-cards:${[...cardIds].sort().join(',')}`),
+    })
+  },
+  deleteCards: (cardIds) => enqueueStructuralWrite(cardIds, 'delete-cards', () => window.api.deleteCards(cardIds)),
   recordFocusCredit: (record) => trackWrite(window.api.recordFocusCredit(record), `focus-credit:${record.id}`),
   searchFocusAllocationTargets: (query, projectIds, limit, boardId, offset) => window.api.searchFocusAllocationTargets(query, projectIds, limit, boardId, offset),
   assignGlobalFocusRecord: (recordId, targetType, targetId) => trackWrite(window.api.assignGlobalFocusRecord(recordId, targetType, targetId), `focus-assignment:${recordId}`),
-  saveCardPositions: (positions) => trackWrite((async () => {
-    const generation = workspaceGeneration
-    const saved = await window.api.saveCardPositions(positions)
-    if (!saved || !positions.length) return saved
-    // Position changes can alter derived execution state for the moved card,
-    // its descendants, and sequential siblings without changing their stored
-    // status. Publish the authoritative moved entities so bounded query
-    // surfaces invalidate execution-context and placement caches immediately.
-    const cardIds = [...new Set(positions.map((position) => position.id))]
-    // Refreshing cached projections is supplementary to the committed write.
-    // A transient read failure must never turn a successful reorder into a
-    // user-facing save failure. The scoped invalidation above is sufficient
-    // to make execution contexts reload; authoritative entities follow when
-    // this narrow read succeeds.
-    void window.api.loadCardEntities(cardIds).then((cards) => {
-      cards.forEach((card) => rememberCommittedCard(card, generation))
-      publishCommittedCards(cards, generation)
-    }).catch((error) => console.error('刷新卡片位置缓存失败', error))
-    return saved
-  })(), `positions:${positions.map((position) => position.id).sort().join(',')}`),
+  saveCardPositions: (positions) => enqueueStructuralWrite(positions.map(item => item.id), 'positions',
+    () => window.api.saveCardPositions(positions)),
   saveNavigation: (lastProjectId, lastView) => trackWrite(window.api.saveNavigation(lastProjectId, lastView), 'navigation'),
   patchViewSettings: (settings) => trackFieldWrite(window.api.patchViewSettings(settings), `views`, settings),
   patchPageFocusTarget: (pageKey, target) => trackWrite(window.api.patchPageFocusTarget(pageKey, target), `page-focus:${pageKey}`),
