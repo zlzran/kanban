@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import type { BoardState } from '../../src/shared/types'
+import { committedEdits, nextFrame } from '../../src/renderer/src/domain/historyFrames'
+import { remoteOwners } from '../../src/renderer/src/domain/remoteOwners'
 import type { Board, BoardCard, CardTag, Project } from '../../src/shared/types'
 import { DEFAULT_FILTER } from '../../src/shared/constants'
 import {
@@ -176,4 +179,37 @@ test('undo a move retains an intervening edit without recreating or deleting the
   assert.deepEqual(batch.cards.creates,[])
   assert.equal(batch.cards.deletes,undefined)
   assert.equal(batch.cards.positions?.[0].boardId,'one')
+})
+
+test('a single render can commit edits on either side of hydration without undoing the page', () => {
+  const card = cardFixture({ id: 'first', boardId: 'kanban', title: 'a', recordVersion: 7 })
+  const second = cardFixture({ id: 'page', boardId: 'kanban' })
+  const snapshot = (title: string, version: number) => ({
+    ...state({ boards: [board([{ ...card, title }, ...(version ? [second] : [])])] }),
+    deferredHydrationVersion: version
+  } as BoardState)
+  const initial = { state: snapshot('a', 0) }
+  const edited = nextFrame(initial, snapshot('b', 0))
+  const loaded = nextFrame(edited, snapshot('b', 1))
+  const final = nextFrame(loaded, snapshot('c', 1))
+  const edits = committedEdits(initial, final)
+  assert.equal(edits.length, 2)
+  for (const [index, { before, after }] of edits.entries()) {
+    const undo = buildHistoryMutationBatch(after, before)
+    assert.deepEqual(undo.cards.patches, [{ cardId: 'first', patch: { title: ['a', 'b'][index] }, expectedVersion: 7 }])
+    assert.deepEqual(undo.cards, buildHistoryMutationBatch(snapshot(['b', 'c'][index], 0), snapshot(['a', 'b'][index], 0)).cards)
+  }
+  assert.deepEqual(committedEdits(final, nextFrame(final, snapshot('remote', 2))), [])
+  assert.deepEqual(committedEdits(initial, nextFrame({ state: null }, snapshot('other', 3))), [])
+})
+
+test('remote refresh pages reuse unchanged arrays and drop obsolete owners after a move or removal', () => {
+  let reads = 0
+  const unrelated = board([{ ...cardFixture({}), get id() { reads++; return 'other' } }], 'other')
+  const lookup = remoteOwners(['moving', 'missing'])
+  const moving = cardFixture({ id: 'moving' })
+  assert.equal(lookup([unrelated, board([moving], 'a')]).get('moving'), 'a')
+  assert.equal(lookup([board([moving], 'b'), unrelated, board([], 'a')]).get('moving'), 'b')
+  assert.equal(lookup([unrelated]).has('moving'), false)
+  assert.equal(reads, 1)
 })

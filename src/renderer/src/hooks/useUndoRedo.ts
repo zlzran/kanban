@@ -17,6 +17,7 @@ import {
   shouldShowOperationNotice,
   takeUndoSnapshot
 } from '../domain/history'
+import { committedEdits, type HistoryFrame } from '../domain/historyFrames'
 import { classifyCardArrayChange } from '../domain/cardArrayChange'
 import { captureWorkspaceGuard, workspaceRepository } from '../platform/electronWorkspaceRepository'
 import {
@@ -26,7 +27,7 @@ import {
 } from '../domain/historyPersistence'
 
 export interface UseUndoRedoParams {
-  state: BoardState | null
+  frame: HistoryFrame
   setState: React.Dispatch<React.SetStateAction<BoardState | null>>
   setBoardDisplaySelections: React.Dispatch<React.SetStateAction<Record<string, BoardParentDisplay>>>
   uid: () => string
@@ -53,11 +54,12 @@ const OPERATION_COMPLETION_NOTICES_ENABLED = false
 
 // eslint-disable-next-line max-lines-per-function
 export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
-  const { state, setState, setBoardDisplaySelections, uid } = params
+  const { frame, setState, setBoardDisplaySelections, uid } = params
+  const state = frame.state
 
   const undoStackRef = useRef<ReversibleOperation[]>([])
   const redoStackRef = useRef<ReversibleOperation[]>([])
-  const previousHistoryStateRef = useRef<BoardState | null>(null)
+  const previousFrame = useRef<HistoryFrame | null>(null)
   const currentStateRef = useRef<BoardState | null>(state)
   currentStateRef.current = state
   const historyPersistencePendingRef = useRef(false)
@@ -180,50 +182,49 @@ export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
   // keyboard event. A passive effect leaves a small window where the new value
   // is visible but Command+Z still targets the preceding operation.
   useLayoutEffect(() => {
-    const previous = previousHistoryStateRef.current
-    previousHistoryStateRef.current = state
-    if (!previous || !state) return
-    // Loading or evicting a SQLite page changes only the resident data window.
-    // It is not a user operation and must never become an undo snapshot.
+    const prior = previousFrame.current
+    previousFrame.current = frame
+    const edits = committedEdits(prior, frame)
     if (historyModeRef.current) {
       historyModeRef.current = null
       return
     }
-    if (previous.deferredHydrationVersion !== state.deferredHydrationVersion) return
-    const inverse = takeUndoSnapshot(previous)
-    const forward = takeUndoSnapshot(state)
-    if (sameUndoSnapshot(inverse, forward)) return
-    // Ignore renderer-only changes (for example note Markdown projections and
-    // authoritative record-version refreshes) that produce no reversible
-    // SQLite mutation. This also keeps navigation out of operation history.
-    if (!historyMutationBatchHasChanges(buildHistoryMutationBatch(inverse, forward))) return
-    // Completed-operation banners are disabled, so eagerly deriving a
-    // human-readable description would only rescan the whole workspace.
-    // Keep it lazy until those banners are enabled again.
-    let description = OPERATION_COMPLETION_NOTICES_ENABLED ? describeOperation(inverse, forward) : ''
-    const metadataCardIds: string[] = []
-    const previousBoardsById = new Map(previous.boards.map((board) => [board.id, board]))
-    for (const board of state.boards) {
-      const previousCards = previousBoardsById.get(board.id)?.cards
-      if (!previousCards || previousCards === board.cards) continue
-      const change = classifyCardArrayChange(previousCards, board.cards)
-      if (change.kind === 'single-card') metadataCardIds.push(change.cardId)
+    for (const { before: previous, after: state } of edits) {
+      const inverse = takeUndoSnapshot(previous)
+      const forward = takeUndoSnapshot(state)
+      if (sameUndoSnapshot(inverse, forward)) continue
+      // Ignore renderer-only changes (for example note Markdown projections and
+      // authoritative record-version refreshes) that produce no reversible
+      // SQLite mutation. This also keeps navigation out of operation history.
+      if (!historyMutationBatchHasChanges(buildHistoryMutationBatch(inverse, forward))) continue
+      // Completed-operation banners are disabled, so eagerly deriving a
+      // human-readable description would only rescan the whole workspace.
+      // Keep it lazy until those banners are enabled again.
+      let description = OPERATION_COMPLETION_NOTICES_ENABLED ? describeOperation(inverse, forward) : ''
+      const metadataCardIds: string[] = []
+      const previousBoardsById = new Map(previous.boards.map((board) => [board.id, board]))
+      for (const board of state.boards) {
+        const previousCards = previousBoardsById.get(board.id)?.cards
+        if (!previousCards || previousCards === board.cards) continue
+        const change = classifyCardArrayChange(previousCards, board.cards)
+        if (change.kind === 'single-card') metadataCardIds.push(change.cardId)
+      }
+      const mergeKey = `${state.deferredHydrationVersion}:${operationMergeKey(inverse, forward, metadataCardIds)}`
+      const createdAt = Date.now()
+      const last = undoStackRef.current.at(-1)
+      if (!historyPersistencePendingRef.current && last && last.mergeKey === mergeKey && createdAt - last.createdAt < HISTORY_MERGE_WINDOW_MS) {
+        last.forward = forward
+        last.createdAt = createdAt
+        last.description = OPERATION_COMPLETION_NOTICES_ENABLED ? describeOperation(last.inverse, forward) : ''
+        description = last.description
+      } else {
+        undoStackRef.current.push({ id: uid(), description, mergeKey, forward, inverse, createdAt })
+        if (undoStackRef.current.length > HISTORY_LIMIT) undoStackRef.current.shift()
+      }
+      redoStackRef.current = []
+      if (OPERATION_COMPLETION_NOTICES_ENABLED && shouldShowOperationNotice(inverse, forward)) showHistoryNotice(description)
     }
-    const mergeKey = operationMergeKey(inverse, forward, metadataCardIds)
-    const createdAt = Date.now()
-    const last = undoStackRef.current.at(-1)
-    if (!historyPersistencePendingRef.current && last && last.mergeKey === mergeKey && createdAt - last.createdAt < HISTORY_MERGE_WINDOW_MS) {
-      last.forward = forward
-      last.createdAt = createdAt
-      last.description = OPERATION_COMPLETION_NOTICES_ENABLED ? describeOperation(last.inverse, forward) : ''
-      description = last.description
-    } else {
-      undoStackRef.current.push({ id: uid(), description, mergeKey, forward, inverse, createdAt })
-      if (undoStackRef.current.length > HISTORY_LIMIT) undoStackRef.current.shift()
-    }
-    redoStackRef.current = []
-    if (OPERATION_COMPLETION_NOTICES_ENABLED && shouldShowOperationNotice(inverse, forward)) showHistoryNotice(description)
-  }, [showHistoryNotice, state, uid])
+  }, [showHistoryNotice, frame, uid])
 
   return {
     undo,

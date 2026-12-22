@@ -1,3 +1,4 @@
+import { nextFrame, type HistoryFrame } from './domain/historyFrames'
 import { activateLanguage, formatLocalized, localize, localizeGeneratedName } from './contexts/LanguageContext'
 import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { cardExecutionPresentation, cardFilterStatus, cardStartBlockersFromExecutionContext, dateTimeInputValue, defaultRepeatStartValue } from './domain/cardLifecycle'
@@ -64,7 +65,11 @@ const SettingsView = lazy(() => import('./layouts/SettingsAndStats'))
 const StatisticsView = lazy(() => import('./layouts/SettingsAndStats').then((module) => ({ default: module.StatisticsView })))
 
 function App(): React.JSX.Element {
-  const [state, setState] = useState<BoardState | null>(null)
+  const [frame, setFrame] = useState<HistoryFrame>({ state: null })
+  const state = frame.state
+  const setState = useCallback<React.Dispatch<React.SetStateAction<BoardState | null>>>((update) => {
+    setFrame(parent => nextFrame(parent, typeof update === 'function' ? update(parent.state) : update))
+  }, [])
   const stateRef = useRef<BoardState | null>(null)
   stateRef.current = state
   // Bumped on every bootstrap effect mount so the in-flight workspace load can
@@ -300,7 +305,7 @@ function App(): React.JSX.Element {
     showImportantNotice,
     importantNotice,
     markSnapshotIgnoredNext
-  } = useUndoRedo({ state, setState, setBoardDisplaySelections, uid })
+  } = useUndoRedo({ frame, setState, setBoardDisplaySelections, uid })
 
   const residentOwnersRef = useRef<ReadonlyMap<string, string>>(new Map())
   useAppBootstrap({

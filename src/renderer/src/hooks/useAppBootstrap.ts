@@ -5,6 +5,7 @@
 import { useEffect } from 'react'
 import { DEFAULT_CUSTOM_BOARD_LAYOUT, type Board, type BoardState, type RemoteEntityChange } from '../../../shared/types'
 import { INBOX_BOARD_ID, INBOX_BOARD_TITLE, INBOX_FILTER } from '../../../shared/constants'
+import { remoteOwners } from '../domain/remoteOwners'
 import { mergeCommittedCards } from '../domain/mergeCommittedCards'
 import { captureWorkspaceGuard, workspaceRepository } from '../platform/electronWorkspaceRepository'
 
@@ -169,6 +170,7 @@ export function useAppBootstrap(params: UseAppBootstrapParams): void {
     const refreshCards = [...new Set(changes.filter((change) => change.entityType === 'card' && change.operation !== 'delete')
       .map((change) => change.entityId))]
     if (refreshCards.length) void (async () => {
+      const fallback = remoteOwners(refreshCards)
       for (let offset = 0; offset < refreshCards.length && isCurrentWorkspace(); offset += 500) {
         const loaded = await workspaceRepository.loadCardEntities(refreshCards.slice(offset, offset + 500))
         if (!isCurrentWorkspace()) return
@@ -177,15 +179,8 @@ export function useAppBootstrap(params: UseAppBootstrapParams): void {
         setState(current => {
           if (!current || !isCurrentWorkspace()) return current
           const owners = residentOwnersRef.current
-          // Global pages may index only a subset. Locate any missing owners
-          // in one pass, retaining only ids from this page.
-          const missing = new Set(loaded.filter(card => !owners.has(card.id)).map(card => card.id))
-          const found = new Map<string, string>()
-          if (missing.size) for (const board of current.boards) {
-            for (const card of board.cards) if (missing.delete(card.id)) found.set(card.id, board.id)
-            if (!missing.size) break
-          }
-          const boards = mergeCommittedCards(current.boards, loaded, [], id => owners.get(id) ?? found.get(id), true)
+          const sources = loaded.some(card => !owners.has(card.id)) ? fallback(current.boards) : owners
+          const boards = mergeCommittedCards(current.boards, loaded, [], id => sources.get(id), true)
           return boards === current.boards ? current : {
             ...current, boards, deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1
           }
