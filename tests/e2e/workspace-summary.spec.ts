@@ -25,6 +25,7 @@ test('workspace totals are complete and refresh when switching workspaces', asyn
   await mainPage.getByRole('button', { name: '新建空间' }).click()
   await mainPage.getByPlaceholder('输入空间名称').fill('空白统计空间')
   await mainPage.getByRole('button', { name: '创建', exact: true }).click()
+  await expect(workspaceSelect).toBeHidden()
   await mainPage.getByRole('button', { name: '设置' }).click()
   await expect(totals).toContainText(/0 个项目.*0 个看板.*0 张卡片/)
 

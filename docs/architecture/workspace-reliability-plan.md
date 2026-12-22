@@ -1,6 +1,6 @@
 # 移山看板数据一致性、异步并发与增量计算执行计划
 
-状态为待执行。上一轮局部修复作为基线保留。本计划按依赖顺序拆成六个可独立验证的改动，每个改动单独提交。先解决可能写错数据的问题，再扩大性能优化范围。
+本轮主要路径已实施，未勾选项仍有覆盖缺口。详见[实测和剩余风险](workspace-reliability-results.md)。上一轮局部修复作为基线保留。本计划按依赖顺序拆成六个可独立验证的改动，每个改动单独提交。先解决可能写错数据的问题，再扩大性能优化范围。
 
 ## 完成标准
 
@@ -30,7 +30,7 @@
 
 ## 02　堵住旧状态覆盖与跨工作区回写
 
-- [ ] 优先检查 boardAppOperations.ts 中等待保存后直接发布 nextState 或 persistedState 的路径，包括看板高度、批量卡片变更和永久删除。改成基于最新状态合并已提交字段，保留期间产生的编辑、分页和导航。
+- [x] 优先检查 boardAppOperations.ts 中等待保存后直接发布 nextState 或 persistedState 的路径，包括看板高度、批量卡片变更和永久删除。改成基于最新状态合并已提交字段，保留期间产生的编辑、分页和导航。
 - [ ] 复用 captureWorkspaceGuard，在发起操作时捕获工作区，校验事件发布、缓存更新和延迟状态更新。对同一工作区内的筛选、分页与搜索使用各自的请求代次，旧页不得覆盖新查询。
 - [ ] 验证切换前提交草稿、等待已提交写入、切换生效和缓存重置的顺序。覆盖切换取消、失败、等待期间新写入和 A→B→A，不能只比较工作区 ID。
 
@@ -46,7 +46,7 @@
 
 ## 04　让撤销与重做只作用于本次变更
 
-- [ ] 在 history.ts、historyPersistence.ts、useUndoRedo.ts 中先为标题、正文、状态与标签记录操作前后值及变更字段。撤销时基于最新实体生成逆向补丁，重做使用正向补丁。保留同卡未涉及字段和最新版本。
+- [x] 在 history.ts、historyPersistence.ts、useUndoRedo.ts 中先为标题、正文、状态与标签记录操作前后值及变更字段。撤销时基于最新实体生成逆向补丁，重做使用正向补丁。保留同卡未涉及字段和最新版本。
 - [ ] 再处理新增、移动、父子关系和批量操作。保留原有事务边界、历史合并、不可逆删除规则及未加载后代处理。只在提交成功后推进历史栈，期间的新编辑不能丢失。
 - [ ] 验证分页、远程刷新、导航和用户编辑在同一轮更新发生时的历史归属。历史操作与远程修改碰到同一字段时，先验证现有冲突机制。若缺少产品规则，单独提交决策，禁止静默覆盖。
 
@@ -54,7 +54,7 @@
 
 ## 05　按实际变更范围优化计算
 
-- [ ] 先优化 enqueueCardBatchWrite。对返回卡片与已删除 ID 每批各建立一次索引，替换逐卡 find 和 includes。验证空批次、部分返回和删除结果。
+- [x] 先优化 enqueueCardBatchWrite。对返回卡片与已删除 ID 每批各建立一次索引，替换逐卡 find 和 includes。验证空批次、部分返回和删除结果。
 - [ ] 再优化 useAppBootstrap 的远程刷新。复用共享索引，按来源和目标看板分组，每个受影响数组最多重建一次。覆盖跨看板移动、过期版本、周期实例和未加载卡片。保持原有排序与可见性。
 - [ ] 检查历史结果应用、执行阻塞计算、分页追加和隐藏页面。记录实体读取数、数组重建数和 React 提交次数。仅为有测量证据的热点修改实现。统计总数继续来自 SQLite 聚合或持久化元数据。
 
@@ -89,10 +89,12 @@ npm run check:architecture
 npm run typecheck
 npm run check:i18n
 npx electron-vite build
-npx playwright test tests/e2e/undo-redo.spec.ts tests/e2e/local-execution-and-close.spec.ts tests/e2e/project-switch-stability.spec.ts
+npx playwright test --timeout=60000 tests/e2e/workspace-write-isolation.spec.ts tests/e2e/undo-redo.spec.ts tests/e2e/local-execution-and-close.spec.ts tests/e2e/project-switch-stability.spec.ts tests/e2e/workspace-summary.spec.ts tests/e2e/note-task-binding-action.spec.ts tests/e2e/note-modal-refresh.spec.ts tests/e2e/now-repeat.spec.ts tests/e2e/execution-recovery.spec.ts
+node scripts/benchmark-workspace.cjs
+YISHAN_SCALE=1 npx playwright test tests/e2e/workspace-scale.spec.ts
 git diff --check
 ```
 
 - [ ] 新增 E2E 也加入验证命令。最终交付附上各场景结果、三档基准对照、未解决风险和受影响文件。打包前运行完整发布检查。
-- [ ] 每次只迁移一类写入或一种操作。对新旧逻辑可做只读结果对照，禁止双写。若出现漏写、误删、跨库污染或关闭误确认，立即停止扩大范围，隔离故障路径并保留复现。
-- [ ] 回退仅针对对应代码改动，保留已通过的安全修复和无关工作区修改。不得用重置用户数据库或覆盖用户文件的方式回退。已提交错误数据须单独评估恢复方案。
+- [x] 每次只迁移一类写入或一种操作。对新旧逻辑可做只读结果对照，禁止双写。若出现漏写、误删、跨库污染或关闭误确认，立即停止扩大范围，隔离故障路径并保留复现。
+- [x] 回退仅针对对应代码改动，保留已通过的安全修复和无关工作区修改。不得用重置用户数据库或覆盖用户文件的方式回退。已提交错误数据须单独评估恢复方案。

@@ -30,6 +30,7 @@ test('failed execution checks retain cards and recover through retry', async ({ 
   await mainPage.getByRole('button', { name: '今天', exact: true }).click()
   const card = mainPage.locator('.now-card').filter({ hasText: '读取失败也保留此任务' })
   await expect(card).toBeVisible()
+  await card.getByRole('button', { name: '加入今天' }).click()
   await expect(card.getByRole('button', { name: '执行条件加载失败，点击重试' })).toBeVisible()
   await expect(card.getByRole('button', { name: '开始任务推进' })).toBeDisabled()
   await mainPage.screenshot({ path: test.info().outputPath('execution-error.png') })
