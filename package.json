@@ -7,6 +7,11 @@
   "license": "MIT",
   "private": true,
   "scripts": {
+    "worktree:create": "node scripts/worktree.mjs create",
+    "worktree:list": "node scripts/worktree.mjs list",
+    "worktree:check": "node scripts/worktree.mjs check",
+    "worktree:merge": "node scripts/worktree.mjs merge",
+    "worktree:clean": "node scripts/worktree.mjs clean",
     "prepare:dev-name": "node scripts/prepare-electron-dev-name.mjs",
     "dev": "npm run prepare:dev-name && electron-vite dev",
     "dev:kernel-write": "npm run dev:kernel-writes",

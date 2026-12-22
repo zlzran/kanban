@@ -272,6 +272,10 @@ The authoritative model is `cardType: task | note | directory | recurrence_rule`
 
 ## Working in this repository
 
+- Keep main for integration and daily use. For parallel tasks, first run `npm run worktree:list` and use one linked checkout per task. From clean main run `npm run worktree:create -- <name>` and open the printed sibling directory in its own Codex window. Never edit another window's files or switch its branch. Existing linked checkouts may need the isolation changes merged before launching.
+- Develop and commit only the assigned changes on `codex/<name>`. Run `npm run dev` inside that checkout. Use disposable data only. Never open personal databases or configure production sync in development. Keep dependencies, build outputs and test files independent.
+- Run feature-specific tests and `npm run worktree:check` before handoff. Only the integration window may run `npm run worktree:merge -- <name>` after approval. Integrate one branch at a time. Inspect conflicts in the retained integration checkout. Never force cleanup or push without authorization. After closing its apps and confirming no local files are needed, `npm run worktree:clean -- <name>` removes a clean merged checkout and retains its branch and device profile.
+
 - The worktree is often intentionally dirty. Preserve unrelated user changes and do not reset or revert broad areas.
 - Use `rg` for code search and `apply_patch` for edits.
 - Reuse existing shared components and operation functions before creating parallel implementations. Add small mode flags for view-specific differences.

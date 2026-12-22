@@ -1,7 +1,8 @@
 // App entry: lifecycle orchestration. No ipcMain.handle calls, no SQL, no
 // direct window construction — those live in ipc/, storage/, windows/*, and
 // system/* modules. This file wires them together.
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
@@ -109,6 +110,18 @@ function stopKernelRecurrenceScheduler(): void {
   kernelRecurrenceMinuteTimer = null
 }
 
+// Set both Chromium and application storage before acquiring the instance lock.
+// A separate parent also prevents discovery of the user's legacy Vistask index.
+const checkout = join(__dirname, '../..')
+if (!app.isPackaged && statSync(join(checkout, '.git'), { throwIfNoEntry: false })?.isFile()
+  && !(process.env.YISHANKANBAN_E2E === '1' && app.commandLine.hasSwitch('user-data-dir'))) {
+  const key = createHash('sha256').update(checkout).digest('hex').slice(0, 16)
+  const profile = join(app.getPath('appData'), 'Cardex-Worktrees', key, 'profile')
+  mkdirSync(profile, { recursive: true })
+  app.setPath('userData', profile)
+  app.setPath('sessionData', profile)
+  app.setAppLogsPath(join(profile, 'logs'))
+}
 const hasSingleInstanceLock = app.requestSingleInstanceLock()
 if (!hasSingleInstanceLock) app.quit()
 
