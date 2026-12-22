@@ -58,6 +58,34 @@ test('patch, move, batch and delete wait only for overlapping entities', async (
   }
 })
 
+test('only the same editor can advance a queued draft after a successful save', async () => {
+  const previous = globalThis.window
+  let revision = 4
+  const attempts: number[] = []
+  globalThis.window = Object.assign(new EventTarget(), { api: {
+    saveNoteBlockDocument: async (noteId: string, input: { expectedRevision: number }) => {
+      attempts.push(input.expectedRevision)
+      if (input.expectedRevision !== revision) throw Error('conflict')
+      return {noteId, revision:++revision, card:cardFixture({id:noteId,recordVersion:revision})}
+    }
+  } as unknown as ElectronApi }) as unknown as Window & typeof globalThis
+  try {
+    resetWorkspaceWriteCache()
+    const first = {}, duplicate = {}
+    const draft = { document:{version:1 as const,documentId:'n',blocks:[]}, markdownProjection:'', plainTextProjection:'', expectedRevision:4 }
+    const save = repo.saveNoteBlockDocument
+    await Promise.all([save('n',draft,first),save('n',draft,first)])
+    await assert.rejects(save('n',draft,duplicate))
+    await assert.rejects(repo.flushPendingWrites())
+    await save('n',{...draft,expectedRevision:6},duplicate)
+    await repo.flushPendingWrites()
+    assert.deepEqual(attempts,[4,5,4,6])
+  } finally {
+    resetWorkspaceWriteCache()
+    globalThis.window = previous
+  }
+})
+
 test('batch completion reads each result a bounded number of times', async () => {
   const previous = globalThis.window
   let reads = 0

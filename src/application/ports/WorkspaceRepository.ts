@@ -91,7 +91,7 @@ export interface WorkspaceRepository {
     kind?: CardReference['kind']): Promise<boolean>
   removeCardReference(cardId: string, targetType: 'note' | 'note_block' | 'card', targetId: string,
     kind?: CardReference['kind']): Promise<boolean>
-  saveNoteBlockDocument(noteId: string, input: SaveNoteBlockDocumentInput): Promise<StoredNoteDocument>
+  saveNoteBlockDocument(noteId: string, input: SaveNoteBlockDocumentInput, editorSession?: object): Promise<StoredNoteDocument>
   flushNoteBlockDocument(noteId: string, input: SaveNoteBlockDocumentInput): boolean
   saveProjectLifecycle(projectId: string, archivedAt: string | null, deletedAt: string | null): Promise<boolean>
   createCards(cards: BoardCard[]): Promise<boolean>

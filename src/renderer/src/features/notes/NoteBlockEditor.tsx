@@ -626,6 +626,10 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         } : {})
       }, source.recordVersion).then((result) => {
         boundTaskCardsRef.current.set(taskId, result.card)
+        if (result.status === 'conflict') {
+          setSaveState('error')
+          return
+        }
         if (statusMutation && pendingBoundTaskStatusMutationsRef.current.get(taskId) === statusMutation) {
           pendingBoundTaskStatusMutationsRef.current.delete(taskId)
         }
@@ -707,7 +711,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       // non-empty todos never depend on Enter or blur to create their task.
       synchronizeBoundTasksRef.current(updatedEditor)
       const saveInput = buildSaveInput(updatedEditor)
-      void workspaceRepository.saveNoteBlockDocument(noteId, saveInput).then((saved) => {
+      void workspaceRepository.saveNoteBlockDocument(noteId, saveInput, revisionRef).then((saved) => {
         acknowledgeCreatedBoundTasks(saveInput)
         revisionRef.current = saved.revision
         // An earlier save can finish while the IME is still composing the
@@ -791,7 +795,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     setSaveState('saving')
     try {
       const saveInput = buildSaveInput(currentEditor)
-      const saved = await workspaceRepository.saveNoteBlockDocument(noteId, saveInput)
+      const saved = await workspaceRepository.saveNoteBlockDocument(noteId, saveInput, revisionRef)
       acknowledgeCreatedBoundTasks(saveInput)
       revisionRef.current = saved.revision
       if (editVersion === editVersionRef.current) {
@@ -1878,7 +1882,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       setSaveState('saving')
       const editVersion = editVersionRef.current
       const saveInput = buildSaveInput(editor)
-      void workspaceRepository.saveNoteBlockDocument(noteId, saveInput).then((saved) => {
+      void workspaceRepository.saveNoteBlockDocument(noteId, saveInput, revisionRef).then((saved) => {
         acknowledgeCreatedBoundTasks(saveInput)
         revisionRef.current = saved.revision
         if (editVersion === editVersionRef.current) {
@@ -1895,7 +1899,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       if (!dirtyRef.current) return
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
-      const saveInput = buildSaveInput(editor, false)
+      const saveInput = buildSaveInput(editor)
       if (workspaceRepository.flushNoteBlockDocument(noteId, saveInput)) {
         acknowledgeCreatedBoundTasks(saveInput)
         dirtyRef.current = false

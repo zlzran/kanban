@@ -120,20 +120,35 @@ function enqueueCardWrite<T>(
   })
 }
 
-function enqueueNoteDocumentWrite(noteId: string, input: SaveNoteBlockDocumentInput): Promise<StoredNoteDocument> {
+// A duplicate editor's successful save cannot advance a dirty draft.
+const editorRevisions = new WeakMap<object, { generation: number; noteId: string; revision: number }>()
+
+function enqueueNoteDocumentWrite(noteId: string, input: SaveNoteBlockDocumentInput, editorSession?: object): Promise<StoredNoteDocument> {
+  const generation = workspaceGeneration
   const previous = noteWriteTails.get(noteId)
-  const operation = previous
-    ? previous.catch(() => undefined).then((latest) => window.api.saveNoteBlockDocument(noteId, {
-      ...input,
-      ...(latest ? { expectedRevision: latest.revision } : {})
-    }))
-    : window.api.saveNoteBlockDocument(noteId, input)
+  const previousCardWrite = cardWriteTails.get(noteId)
+  const ready = Promise.all([
+    previous?.catch(() => undefined),
+    previousCardWrite?.catch(() => undefined)
+  ])
+  const operation = ready.then(([latest]) => {
+    if (generation !== workspaceGeneration) throw new Error('Workspace changed')
+    const own = editorSession && editorRevisions.get(editorSession)
+    const committed = editorSession
+      ? own && own.noteId === noteId && own.generation === generation ? own.revision : undefined
+      : latest?.revision
+    const expectedRevision = committed === undefined ? input.expectedRevision : Math.max(committed, input.expectedRevision ?? 0)
+    return window.api.saveNoteBlockDocument(noteId, { ...input, expectedRevision })
+  })
   const tracked = trackWrite(operation, `note:${noteId}`)
   noteWriteTails.set(noteId, tracked)
   void tracked.finally(() => {
     if (noteWriteTails.get(noteId) === tracked) noteWriteTails.delete(noteId)
   }).catch(() => undefined)
-  return tracked
+  return tracked.then(saved => {
+    if (generation === workspaceGeneration && editorSession) editorRevisions.set(editorSession, { generation, noteId, revision: saved.revision })
+    return saved
+  })
 }
 
 function enqueueCardBatchWrite<T extends CardMutationBatchResult>(
@@ -270,7 +285,7 @@ export const workspaceRepository: WorkspaceRepository = {
   resolveReferenceTarget: (targetType, targetId) => window.api.resolveReferenceTarget(targetType, targetId),
   addCardReference: (cardId, targetType, targetId, kind) => trackWrite(window.api.addCardReference(cardId, targetType, targetId, kind), `add-reference:${cardId}:${targetType}:${targetId}`),
   removeCardReference: (cardId, targetType, targetId, kind) => trackWrite(window.api.removeCardReference(cardId, targetType, targetId, kind), `remove-reference:${cardId}:${targetType}:${targetId}`),
-  saveNoteBlockDocument: (noteId, input) => enqueueNoteDocumentWrite(noteId, input),
+  saveNoteBlockDocument: enqueueNoteDocumentWrite,
   flushNoteBlockDocument: (noteId, input) => window.api.flushNoteBlockDocument(noteId, input),
   saveProjectLifecycle: (projectId, archivedAt, deletedAt) => trackWrite(window.api.saveProjectLifecycle(projectId, archivedAt, deletedAt), `project-lifecycle:${projectId}`),
   createCards: (cards) => {
