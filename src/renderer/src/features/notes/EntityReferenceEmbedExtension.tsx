@@ -1,16 +1,19 @@
 import { mergeAttributes, Node } from '@tiptap/core'
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReferenceTargetLocation } from '../../../../shared/types'
 import { localize } from '../../contexts/LanguageContext'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
 import { navigateToReference } from './referenceNavigation'
+import { NoteReferencePicker } from './NoteReferencePicker'
 
-function EntityReferenceEmbedView({ node, selected }: NodeViewProps): React.JSX.Element {
+function EntityReferenceEmbedView({ node, selected, updateAttributes, deleteNode }: NodeViewProps): React.JSX.Element {
   const targetType = node.attrs.targetType as 'note' | 'note_block' | 'card'
   const targetId = String(node.attrs.targetId || '')
   const [location, setLocation] = useState<ReferenceTargetLocation | null>(null)
   const [loaded, setLoaded] = useState(false)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const [repairAnchor, setRepairAnchor] = useState<DOMRect | null>(null)
   const load = useCallback(() => {
     void workspaceRepository.resolveReferenceTarget(targetType, targetId).then((value) => {
       setLocation(value)
@@ -38,7 +41,7 @@ function EntityReferenceEmbedView({ node, selected }: NodeViewProps): React.JSX.
     return () => window.removeEventListener('yishankanban:entities-changed', refreshTarget)
   }, [load, location?.cardId, targetId, targetType])
 
-  return <NodeViewWrapper className={`note-reference-embed${selected ? ' selected' : ''}`} data-id={node.attrs.id || undefined} data-target-type={targetType} data-target-id={targetId}>
+  return <NodeViewWrapper ref={rootRef} className={`note-reference-embed${selected ? ' selected' : ''}`} data-id={node.attrs.id || undefined} data-target-type={targetType} data-target-id={targetId}>
     <button type="button" onClick={() => navigateToReference({ targetType, targetId })}
       aria-label={localize('打开引用来源', 'Open reference source')}>
       <header><span>↗</span><small>{targetType === 'note_block' ? localize('嵌入内容块', 'Embedded block')
@@ -46,8 +49,19 @@ function EntityReferenceEmbedView({ node, selected }: NodeViewProps): React.JSX.
       {!loaded && <p>{localize('正在加载…', 'Loading…')}</p>}
       {loaded && !location && <p>{localize('引用目标不可用', 'Reference unavailable')}</p>}
       {location && <><strong>{location.title || localize('未命名', 'Untitled')}</strong>
+        {location.path && <small className="note-reference-preview-path">{location.path}</small>}
         <p>{location.content || localize('暂无内容', 'No content')}</p></>}
     </button>
+    {loaded && !location && <div className="note-reference-embed-repair">
+      <button type="button" onClick={() => { const rect = rootRef.current?.getBoundingClientRect(); if (rect) setRepairAnchor(rect) }}>
+        {localize('重新绑定…', 'Rebind…')}
+      </button>
+      <button type="button" className="danger" onClick={deleteNode}>{localize('移除引用', 'Remove reference')}</button>
+    </div>}
+    {repairAnchor && <NoteReferencePicker anchor={repairAnchor} onClose={() => setRepairAnchor(null)} onSelect={(target) => {
+      updateAttributes({ targetType: target.targetType, targetId: target.targetId, label: target.preview || target.title })
+      setRepairAnchor(null)
+    }} />}
   </NodeViewWrapper>
 }
 

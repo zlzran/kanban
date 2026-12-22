@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import type { NoteVersion, NoteVersionKind, NoteVersionPage, StoredNoteDocument } from '../../shared/types'
 import { parseNoteBlockDocument } from '../../shared/utils/noteBlocks'
-import { currentDatabase } from './connection'
+import { currentDatabase, databasePath } from './connection'
 import { loadNoteDocument } from './reader'
 import { saveNoteBlockDocument } from './writer'
 import { ensureNoteVersionSchema } from './schema'
@@ -12,6 +14,19 @@ function hashVersion(format: string, document: string | null, markdown: string):
   return createHash('sha256').update(format).update('\0').update(document || '').update('\0').update(markdown).digest('hex')
 }
 
+function versionAssetNames(documentJson: string, markdown: string): string[] {
+  const names = new Set<string>()
+  for (const match of `${documentJson}\n${markdown}`.matchAll(/yishankanban-attachment:\/\/image\/([a-f0-9]{64}\.(?:png|jpg|gif|webp|avif))/gi)) {
+    names.add(match[1].toLowerCase())
+  }
+  return [...names].sort()
+}
+
+function missingVersionAssetNames(names: string[]): string[] {
+  const root = join(dirname(databasePath), 'assets', 'images')
+  return names.filter((name) => !existsSync(join(root, name)))
+}
+
 export function captureCurrentNoteVersion(noteIdValue: unknown, kind: NoteVersionKind, nameValue?: unknown): NoteVersion {
   if (typeof noteIdValue !== 'string' || !noteIdValue) throw new TypeError('Invalid note id')
   const noteId = noteIdValue
@@ -19,6 +34,7 @@ export function captureCurrentNoteVersion(noteIdValue: unknown, kind: NoteVersio
   const source = loadNoteDocument(noteId)
   const documentJson = JSON.stringify(source.document)
   const contentHash = hashVersion(source.format, documentJson, source.markdownProjection)
+  const assetNames = versionAssetNames(documentJson, source.markdownProjection)
   const target = currentDatabase()
   ensureNoteVersionSchema(target)
   const latest = target.prepare(`SELECT * FROM note_versions WHERE note_id=? AND content_hash=?
@@ -27,14 +43,16 @@ export function captureCurrentNoteVersion(noteIdValue: unknown, kind: NoteVersio
   const version: NoteVersion = {
     id: randomUUID(), noteId, format: source.format, schemaVersion: source.schemaVersion,
     document: source.document, markdown: source.markdownProjection, plainText: source.plainTextProjection,
-    sourceRevision: source.revision, kind, name, pinned: kind !== 'automatic', createdAt: new Date().toISOString()
+    sourceRevision: source.revision, kind, name, pinned: kind !== 'automatic', assetNames,
+    missingAssetNames: missingVersionAssetNames(assetNames), createdAt: new Date().toISOString()
   }
   target.exec('BEGIN IMMEDIATE')
   try {
     target.prepare(`INSERT INTO note_versions(id,note_id,format,schema_version,document_json,markdown,plain_text,
-      source_revision,kind,name,pinned,content_hash,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      source_revision,kind,name,pinned,content_hash,asset_manifest_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
       version.id, noteId, version.format, version.schemaVersion, documentJson, version.markdown, version.plainText,
-      version.sourceRevision, version.kind, version.name, version.pinned ? 1 : 0, contentHash, version.createdAt)
+      version.sourceRevision, version.kind, version.name, version.pinned ? 1 : 0, contentHash,
+      JSON.stringify(assetNames), version.createdAt)
     target.prepare("DELETE FROM note_versions WHERE pinned=0 AND created_at < ?")
       .run(new Date(Date.now() - 30 * 24 * 60 * 60_000).toISOString())
     target.exec('COMMIT')
@@ -102,11 +120,17 @@ function versionFromRow(row: Record<string, unknown>): NoteVersion {
     throw new Error('Unsupported note version format')
   }
   const document = parseNoteBlockDocument(JSON.parse(row.document_json) as unknown)
+  let assetNames: string[] = []
+  try {
+    const parsed = JSON.parse(typeof row.asset_manifest_json === 'string' ? row.asset_manifest_json : '[]') as unknown
+    if (Array.isArray(parsed)) assetNames = parsed.filter((name): name is string => typeof name === 'string')
+  } catch { /* Older or damaged manifests are treated as empty, not as document loss. */ }
   return {
     id: String(row.id), noteId: String(row.note_id), format: 'blocks_v1',
     schemaVersion: Number(row.schema_version) || 1, document, markdown: String(row.markdown || ''),
     plainText: String(row.plain_text || ''), sourceRevision: Number(row.source_revision) || 0,
     kind: row.kind === 'manual' || row.kind === 'protection' ? row.kind : 'automatic',
-    name: typeof row.name === 'string' ? row.name : null, pinned: Number(row.pinned) === 1, createdAt: String(row.created_at)
+    name: typeof row.name === 'string' ? row.name : null, pinned: Number(row.pinned) === 1,
+    assetNames, missingAssetNames: missingVersionAssetNames(assetNames), createdAt: String(row.created_at)
   }
 }

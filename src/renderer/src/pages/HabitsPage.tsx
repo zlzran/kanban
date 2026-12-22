@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { CheckOutlined, DownOutlined, PlusOutlined } from '@ant-design/icons'
+import { CheckOutlined, DownOutlined, PlusOutlined } from '../components/icons/Glyph'
 import { createPortal } from 'react-dom'
 import type { HabitCheckin, HabitInput, HabitKind, HabitPage, HabitStatisticsRange, HabitWithStats, Project } from '../../../shared/types'
 import { formatLocalized, localize, localizeGeneratedName } from '../contexts/LanguageContext'
@@ -150,9 +150,10 @@ function HabitStatisticsRangeMenu({ value, onChange }: {
   </span>
 }
 
-export default function HabitsPage({ projects, selectedProjectIds, onProjectIdsChange, habitView, onHabitViewChange, habitStatisticsRange, onHabitStatisticsRangeChange }: {
+export default function HabitsPage({ projects, projectFilter, focused, onProjectIdsChange, habitView, onHabitViewChange, habitStatisticsRange, onHabitStatisticsRangeChange }: {
   projects: Project[]
-  selectedProjectIds: Set<string>
+  projectFilter: import('../domain/projectFilter').ProjectFilterScope
+  focused: boolean
   onProjectIdsChange: (value: Set<string>) => void
   habitView: 'week' | 'month'
   onHabitViewChange: (value: 'week' | 'month') => void
@@ -175,9 +176,9 @@ export default function HabitsPage({ projects, selectedProjectIds, onProjectIdsC
   const start = keyOf(days[0])
   const end = keyOf(days[days.length - 1])
   const statisticsEnd = end
-  const allProjectsSelected = projects.length > 0 && selectedProjectIds.size === projects.length
-    && projects.every((project) => selectedProjectIds.has(project.id))
-  const queryProjectIds = useMemo(() => allProjectsSelected ? [] : [...selectedProjectIds].sort(), [allProjectsSelected, selectedProjectIds])
+  const { selectedIds: selectedProjectIds, queryIds } = projectFilter
+  const allProjectsSelected = !focused && projects.length > 0 && selectedProjectIds.size === projects.length
+  const queryProjectIds = useMemo(() => allProjectsSelected ? [] : [...queryIds].sort(), [allProjectsSelected, queryIds])
   const reload = useCallback(() => {
     const generation = ++pageRequestGenerationRef.current
     setLoading(true)
@@ -195,9 +196,9 @@ export default function HabitsPage({ projects, selectedProjectIds, onProjectIdsC
     return () => window.removeEventListener('yishankanban:entities-changed', refreshCommittedHabits)
   }, [reload])
   const checkins = useMemo(() => new Map(page.checkins.map((item) => [`${item.habitId}:${item.date}`, item])), [page.checkins])
-  const visibleHabits = useMemo(() => selectedProjectIds.size && !allProjectsSelected
-    ? page.habits.filter((habit) => Boolean(habit.projectId && selectedProjectIds.has(habit.projectId)))
-    : page.habits, [allProjectsSelected, page.habits, selectedProjectIds])
+  const visibleHabits = useMemo(() => queryIds.size && !allProjectsSelected
+    ? page.habits.filter((habit) => Boolean(habit.projectId && queryIds.has(habit.projectId)))
+    : page.habits, [allProjectsSelected, page.habits, queryIds])
   const scheduled = (habit: HabitWithStats, date: Date): boolean => {
     const key = keyOf(date)
     return key >= habit.startDate && (!habit.endDate || key <= habit.endDate)
@@ -314,7 +315,8 @@ export default function HabitsPage({ projects, selectedProjectIds, onProjectIdsC
               ? <div className="habit-month-day-cell" key={key}><span className="habit-day-number">{date.getDate()}</span><button className={`habit-checkin${checkin?.completed ? ' done' : ''}${active ? '' : ' off'}`} disabled={!active || savingCheckins.has(`${habit.id}:${key}`)} onClick={() => toggleCheckin(habit, date)}><span className="habit-checkin-visual">{checkin?.completed ? <CheckOutlined /> : checkin?.value ? checkin.value : null}</span></button></div>
               : <button key={key} className={`habit-checkin${checkin?.completed ? ' done' : ''}${active ? '' : ' off'}`} disabled={!active || savingCheckins.has(`${habit.id}:${key}`)} onClick={() => toggleCheckin(habit, date)}><span className="habit-checkin-visual">{checkin?.completed ? <CheckOutlined /> : checkin?.value ? checkin.value : null}</span></button> })}</div>
           <div className="habit-stats">
-            <div className="habit-stats-summary"><strong>{formatLocalized('完成 {done}/{planned} 天', '{done}/{planned} days', { done: habit.statisticsCompletedDays, planned: habit.statisticsPlannedDays })}</strong><b>{Math.round(habit.statisticsCompletionRate * 100)}%</b></div>
+            <span className="habit-stats-days">{formatLocalized('完成 {done}/{planned} 天', '{done}/{planned} days', { done: habit.statisticsCompletedDays, planned: habit.statisticsPlannedDays })}</span>
+            <b className="habit-stats-rate">{Math.round(habit.statisticsCompletionRate * 100)}%</b>
             <div className="habit-stats-progress" role="progressbar" aria-label={localize('习惯完成率', 'Habit completion rate')}
               aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(habit.statisticsCompletionRate * 100)}>
               <i style={{ width: `${Math.max(0, Math.min(100, habit.statisticsCompletionRate * 100))}%` }} />

@@ -19,6 +19,11 @@
 .cards-load-more.loading svg { display: none; }
 .cards-load-more.loading::after { content: ''; width: 9px; height: 9px; box-sizing: border-box; border: 1.4px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: cards-load-more-spin .7s linear infinite; }
 .cards-load-more.loading.board-level::after { width: 8px; height: 8px; }
+.board-page-sentinel { flex: 0 0 1px; margin-top: calc(-1px - var(--layout-card-gap, var(--task-gap))); visibility: hidden; pointer-events: none; }
+.board-column .board-card-overflow-button.loading {
+  margin: 0; background: transparent; color: #8b8e92; opacity: 1; pointer-events: none;
+}
+.board-column .board-card-overflow-button.loading::after { width: 12px; height: 12px; border-width: 2px; }
 .cards-load-more.loading.parent-level::after { width: 7px; height: 7px; border-width: 1.2px; }
 .cards-load-more:disabled { pointer-events: none; }
 
@@ -31,17 +36,19 @@
 .subcards-list { display: grid; gap: 0; margin: 2px 0 0 9px; padding-left: 0; border-left: 0; }
 .subcards-list.repeat-children-scroll { padding-right: 3px; overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: auto; scrollbar-gutter: stable; }
 .subcards-list.repeat-children-scroll::-webkit-scrollbar { width: 6px; }
-.subcards-list.repeat-children-scroll::-webkit-scrollbar-thumb { border-radius: 999px; background: color-mix(in srgb, var(--control-primary) 25%, transparent); }
+.subcards-list.repeat-children-scroll::-webkit-scrollbar-thumb { border-radius: 999px; background: transparent; }
+.subcards-list.repeat-children-scroll[data-scrolling]::-webkit-scrollbar-thumb,
+.subcards-list.repeat-children-scroll::-webkit-scrollbar-thumb:active { background: color-mix(in srgb, var(--control-primary) 25%, transparent); }
 .subcards-list.repeat-children-scroll::-webkit-scrollbar-track { background: transparent; }
 .card-item.embedded-child { padding: 8px 3px; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .subcards-list > .card-item.embedded-child:first-child { border-top: 0; }
 .card-item.embedded-child + .card-item.embedded-child { border-top: 1px solid #e2e3e7; }
 .card-item.embedded-child:hover { border-color: transparent; background: #f1f2f4; box-shadow: none; }
 .card-item.status-done > .card-main-row .card-copy {
-  color: #94969d;
+  color: var(--text-secondary);
   text-decoration-line: line-through;
-  text-decoration-color: color-mix(in srgb, var(--control-primary) 70%, transparent);
-  text-decoration-thickness: 2px;
+  text-decoration-color: color-mix(in srgb, var(--text-secondary) 65%, transparent);
+  text-decoration-thickness: 1px;
   text-decoration-skip-ink: none;
 }
 .card-item.status-deleted { opacity: .52; }
@@ -52,7 +59,7 @@
 .status-check.execution-check-pending:not(:disabled)::before { border-color: var(--danger); }
 .card-copy > .execution-check, .now-card > .execution-check { display: block; width: auto; max-width: 100%; height: auto; padding: 3px 0; white-space: normal; text-align: left; font-size: 11px; color: var(--control-primary); }
 .card-copy > .execution-check:disabled, .now-card > .execution-check:disabled { color: var(--muted); }
-.status-check::before { content: ''; position: absolute; top: 50%; left: 50%; width: 14px; height: 14px; transform: translate(-50%, -50%); border: 1.35px solid #a9abb2; border-radius: 50%; background: #fff; transition: border-color .12s ease, background-color .12s ease; }
+.status-check::before { content: ''; position: absolute; top: 50%; left: 50%; width: 14px; height: 14px; transform: translate(-50%, -50%); border: 1px solid color-mix(in srgb, var(--text-secondary) 68%, transparent); border-radius: 50%; background: transparent; transition: border-color .12s ease, background-color .12s ease; }
 .status-check:hover,
 .status-check:focus-visible { background-color: color-mix(in srgb, var(--control-soft-hover) 72%, transparent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--control-primary) 13%, transparent); outline: none; }
 .status-check:hover::before,
@@ -182,8 +189,7 @@
 .waiting-action-badge .waiting-hourglass-icon { width: 13px; height: 13px; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1; }
 .waiting-action-badge .waiting-hourglass-icon,
 .waiting-action-badge .waiting-hourglass-icon svg { color: #d79a18 !important; }
-.waiting-action-badge .waiting-hourglass-icon svg { width: 13px; height: 13px; display: block; fill: #d79a18 !important; stroke: #d79a18 !important; stroke-width: .35px !important; }
-.waiting-action-badge .waiting-hourglass-icon svg path { fill: #d79a18 !important; stroke: #d79a18 !important; stroke-width: .35px !important; }
+.waiting-action-badge .waiting-hourglass-icon svg { width: 13px; height: 13px; display: block; }
 .waiting-status-popover { width: min(340px, calc(100vw - 16px)); max-height: min(240px, calc(100vh - 16px)); overflow-y: auto; padding: 11px 13px; border-radius: 9px; color: var(--text-primary, #3f4644); background: var(--menu-bg, #fff); box-shadow: 0 12px 32px rgba(25, 39, 35, .16); }
 .waiting-status-popover strong { display: block; margin-bottom: 8px; }
 .waiting-status-popover .waiting-reasons-label { display: block; margin-bottom: 4px; color: #b87900; font-weight: 600; }
@@ -221,22 +227,19 @@
 .card-actions { position: relative; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: end; gap: 2px; min-height: 24px; margin: 2px 0 0; overflow: visible; }
 .card-actions-left, .card-actions-right { min-width: 0; display: flex; align-items: center; gap: 2px; }
 .card-actions-left { flex-wrap: wrap; }
-.card-supplementary-actions { min-width: 0; display: flex; align-items: center; padding: 5px 8px 0; }
-.today-card-actions { width: 100%; display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
-.card-supplementary-actions .today-card-actions > .card-action-button { visibility: visible; width: auto; opacity: 1; pointer-events: auto; }
-.today-card-actions > .card-action-button span { white-space: nowrap; }
+.today-card-actions { display: contents; }
 .card-actions-right { flex: 0 0 auto; align-self: end; justify-self: end; justify-content: flex-end; white-space: nowrap; }
 .card-actions-middle { min-width: 0; display: contents; }
 .card-actions-optional { display: contents; }
 .card-actions-tag { display: inline-flex; }
 .card-actions .card-action-button, .card-actions .due-action { visibility: hidden; opacity: 0; pointer-events: none; transition: opacity .12s ease; }
-.card-item:hover > .card-actions .card-action-button, .card-item:hover > .card-actions .due-action,
+.card-item:is(:hover, :focus-visible, :where(:has(> .card-actions :focus-visible))) > .card-actions .card-action-button, .card-item:is(:hover, :focus-visible, :where(:has(> .card-actions :focus-visible))) > .card-actions .due-action,
 .card-actions .due-action.has-value, .card-actions .due-action.has-value .card-action-button,
 .card-actions .focus-action.has-value, .card-actions .card-action-button.active { visibility: visible; opacity: 1; pointer-events: auto; }
 .card-actions .due-action.compact-time-action,
 .card-actions .due-action.compact-time-action .card-action-button { visibility: hidden; opacity: 0; pointer-events: none; }
-.card-item:hover > .card-actions .due-action.compact-time-action,
-.card-item:hover > .card-actions .due-action.compact-time-action .card-action-button,
+.card-item:is(:hover, :focus-visible, :where(:has(> .card-actions :focus-visible))) > .card-actions .due-action.compact-time-action,
+.card-item:is(:hover, :focus-visible, :where(:has(> .card-actions :focus-visible))) > .card-actions .due-action.compact-time-action .card-action-button,
 .card-actions .due-action.compact-time-action:focus-within,
 .card-actions .due-action.compact-time-action:focus-within .card-action-button { visibility: visible; opacity: 1; pointer-events: auto; }
 .card-actions-right { position: relative; z-index: 8; background: transparent; }
@@ -260,7 +263,7 @@
   opacity: 0;
   pointer-events: none;
 }
-.card-item:hover > .card-actions .waiting-action-badge,
+.card-item:is(:hover, :focus-visible, :where(:has(> .card-actions :focus-visible))) > .card-actions .waiting-action-badge,
 .card-item:focus-within > .card-actions .waiting-action-badge,
 .card-actions .waiting-action-badge.active {
   visibility: visible;
@@ -314,8 +317,6 @@
 .note-task-source-popover { position: fixed; z-index: 10020; width: 340px; padding: 12px 14px; }
 .note-task-source-popover strong { display: block; color: var(--text-primary); }
 .note-task-source-popover p { margin: 7px 0 0; color: var(--text-secondary); line-height: 1.5; overflow-wrap: anywhere; }
-.card-actions .waiting-action-badge .waiting-hourglass-icon svg,
-.card-actions .waiting-action-badge .waiting-hourglass-icon svg path { fill: #d79a18 !important; stroke: #d79a18 !important; stroke-width: .35px !important; }
 .card-action-button:hover { color: #596dbc; background: #eef0f8; }
 .card-actions .waiting-action-badge:hover,
 .card-actions .waiting-action-badge.active { color: #b87900; background: color-mix(in srgb, #e4aa2d 15%, transparent); }
@@ -673,10 +674,7 @@
 .card-reminder-settings button.selected { color: #fff; background: var(--control-primary); font-weight: 650; }
 .card-reminder-settings button:disabled { opacity: .42; }
 .themed-date-time-picker { min-width: 0; }
-.themed-picker-field { width: 100%; height: 29px; display: grid; grid-template-columns: minmax(0, 1fr) 25px; align-items: center; overflow: hidden; border: 1px solid color-mix(in srgb, var(--primary) 13%, #d9dddb); border-radius: 7px; color: #4d5551; background: color-mix(in srgb, var(--primary) 3%, #f8f9f8); }
-.themed-picker-field:hover { border-color: color-mix(in srgb, var(--primary) 32%, #d4d8d6); background: color-mix(in srgb, var(--primary) 7%, white); }
-.themed-date-time-picker.open .themed-picker-field,
-.themed-picker-field:focus-within { border-color: color-mix(in srgb, var(--primary) 58%, #cdd2cf); background: #fff; box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 11%, transparent); }
+.themed-picker-field { width: 100%; height: calc(var(--control-height-md) + 1px); display: grid; grid-template-columns: minmax(0, 1fr) 25px; align-items: center; overflow: hidden; border: 1px solid; }
 .themed-picker-field > input { width: 100%; min-width: 0; height: 100%; padding: 4px 2px 4px 6px; border: 0 !important; outline: none; color: inherit; background: transparent; box-shadow: none !important; font: inherit; font-size: var(--font-tiny); font-variant-numeric: tabular-nums; }
 .themed-picker-field > input::placeholder { color: #a5aaa7; }
 .themed-picker-trigger { width: 25px; height: 27px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 5px; color: color-mix(in srgb, var(--primary) 68%, #777); background: transparent; }
@@ -684,7 +682,6 @@
 .themed-picker-trigger:hover:not(:disabled) { color: var(--control-primary-hover); background: var(--control-soft-hover); }
 .themed-picker-trigger:focus-visible { outline: 1px solid var(--control-border); outline-offset: -2px; }
 .themed-date-time-picker.disabled .themed-picker-field { opacity: .45; cursor: not-allowed; }
-.themed-date-time-picker.disabled .themed-picker-field:hover { border-color: color-mix(in srgb, var(--primary) 13%, #d9dddb); background: color-mix(in srgb, var(--primary) 3%, #f8f9f8); }
 .themed-picker-popover { position: fixed; z-index: 1100; width: 244px; padding: 9px; border: 1px solid color-mix(in srgb, var(--primary) 17%, #dde1df); border-radius: 12px; color: #505754; background: color-mix(in srgb, var(--primary) 2%, #fff); box-shadow: 0 14px 36px rgba(35,48,44,.17); }
 .themed-picker-popover > header { display: grid; grid-template-columns: 28px minmax(0, 1fr) 28px; align-items: center; gap: 5px; margin-bottom: 7px; }
 .themed-picker-popover > header strong { color: #4e5652; font-weight: 670; text-align: center; }
@@ -747,65 +744,10 @@ button.board-mode-indicator:focus-visible { outline: 2px solid var(--control-foc
 .card-management-popover .repeat-start-row { gap: 6px; margin: 0; padding: 6px; border-radius: 6px; }
 .card-management-popover .repeat-due-settings { gap: 6px; margin: 0; padding: 6px; border-radius: 6px; }
 .card-management-popover .repeat-auto-abandon-row { gap: 6px; margin: 0; padding: 6px; border-radius: 6px; }
-.card-management-popover .repeat-start-row input {
-  min-height: 28px;
-  padding: 4px 7px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  outline: none;
-  color: #515754;
-  background: #eef1ef;
-  font: inherit;
-  font-size: var(--font-control);
-}
-.card-management-popover .repeat-due-settings input[type='number'],
-.card-management-popover .repeat-due-settings select {
-  min-height: 28px;
-  padding: 4px 7px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  outline: none;
-  color: #515754;
-  background: #eef1ef;
-  font: inherit;
-  font-size: var(--font-control);
-}
-.card-management-popover .repeat-due-settings input:disabled,
-.card-management-popover .repeat-due-settings select:disabled { color: #afb4b1; background: #f3f4f3; }
-.card-management-popover .repeat-auto-abandon-row input[type='number'] {
-  width: 58px;
-  min-height: 28px;
-  padding: 4px 7px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  outline: none;
-  color: #515754;
-  background: #eef1ef;
-  font: inherit;
-  font-size: var(--font-control);
-}
+.card-management-popover .repeat-auto-abandon-row input[type='number'] { width: 58px; }
 .card-management-popover .repeat-row input[type='number'],
 .card-management-popover .repeat-row select,
-.card-management-popover .card-child-mode select {
-  width: 100%;
-  min-width: 0;
-  min-height: 28px;
-  padding: 4px 7px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  outline: none;
-  color: #515754;
-  background: #eef1ef;
-  font: inherit;
-  font-size: var(--font-control);
-}
-.card-management-popover .repeat-row input:focus,
-.card-management-popover .repeat-start-row input:focus,
-.card-management-popover .repeat-due-settings input:focus,
-.card-management-popover .repeat-due-settings select:focus,
-.card-management-popover .repeat-auto-abandon-row input:focus,
-.card-management-popover .repeat-row select:focus,
-.card-management-popover .card-child-mode select:focus { border-color: #9bcfc8; background: #fff; }
+.card-management-popover .card-child-mode select { width: 100%; min-width: 0; }
 .card-management-popover .repeat-schedule-picker { padding: 7px; border-radius: 6px; }
 .card-management-popover .card-child-mode { display: grid; gap: 4px; padding: 0 0 4px; }
 .card-management-popover .field-hint { color: #929a96; font-size: var(--font-caption); font-weight: 450; line-height: 1.4; }

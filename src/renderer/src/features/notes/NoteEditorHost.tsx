@@ -24,6 +24,7 @@ export const NoteEditorHost = memo(function NoteEditorHost(props: {
   boundTaskRootParentId?: string | null
   onCreateBoundTask?: (title: string, content: string, blockId: string, parentTaskId: string | null) => Promise<BoardCard | null>
   onMoveBoundTask?: (taskId: string, parentTaskId: string | null) => Promise<boolean>
+  onCreateReferencedNote?: (title: string) => Promise<import('../../../../shared/types').NoteReferenceTarget | null>
   onOpenVersionHistory?: () => void
 }): React.JSX.Element {
   const [document, setDocument] = useState<StoredNoteDocument | null>(null)
@@ -80,9 +81,10 @@ export const NoteEditorHost = memo(function NoteEditorHost(props: {
       : localize('正在加载笔记…', 'Loading note…')}
   </div>
 
-  if (document && Editor) return <div className="note-editor-host"><Editor key={`${props.noteId}:blocks`} noteId={props.noteId}
+  if (document && Editor) return <div className="note-editor-host"><Editor key={`${props.noteId}:blocks:${document.revision}`} noteId={props.noteId}
     autoFocusAtEnd={props.autoFocusAtEnd} boundTaskRootParentId={props.boundTaskRootParentId} onCreateBoundTask={props.onCreateBoundTask}
-    onMoveBoundTask={props.onMoveBoundTask} onOpenVersionHistory={props.onOpenVersionHistory} source={document} /></div>
+    onMoveBoundTask={props.onMoveBoundTask} onCreateReferencedNote={props.onCreateReferencedNote}
+    onOpenVersionHistory={props.onOpenVersionHistory} source={document} /></div>
 
   return <div className="note-editor-host"><span className="note-block-load-error">
     {localize('无法加载块笔记，请重试', 'Could not load the block note. Please try again.')}

@@ -1,12 +1,14 @@
 import { formatLocalized, localize, localizeCardStatus, localizeGeneratedName, useLanguage } from '../../contexts/LanguageContext'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { FileTextOutlined, FormOutlined, PushpinFilled, PushpinOutlined, TagOutlined, TagsOutlined } from '@ant-design/icons'
-import { CardActionIcon, MoreIcon, PrivacyLockIcon } from '../../components/icons/AppIcons'
+import { FileTextOutlined, FormOutlined, PushpinFilled, PushpinOutlined, TagOutlined, TagsOutlined } from '../../components/icons/Glyph'
+import { CardActionIcon, MoreIcon, PrivacyLockIcon, ViewManagementIcon } from '../../components/icons/AppIcons'
 import { formatFocusDecimal, uid, setScaledDragPreview } from '../../../../shared/utils'
 import { isPrivateProject, privateProjectLabel } from '../../../../shared/utils/projectPrivacy'
 import { CARD_FILTER_OPTIONS, NOTES_VIEW_ID, STATUS_VIEW_ID } from '../../../../shared/constants/filterOptions'
 import { formatShortcut } from '../../utils/shortcuts'
+
+const PROJECT_TAB_GAP_PX = 2
 
 export function ProjectName({ project, privateProjectIds, className }: {
   project: Project
@@ -42,6 +44,14 @@ export function ProjectBar({ projects, privateProjectIds, activeProjectId, proje
   const suppressClickRef = useRef(false)
   const [draggedProjectId, setDraggedProjectId] = useState<string | null>(null)
   const [dragTargetProjectId, setDragTargetProjectId] = useState<string | null>(null)
+  const projectTabsRef = useRef<HTMLDivElement | null>(null)
+  const projectMeasureRef = useRef<HTMLDivElement | null>(null)
+  const overflowButtonRef = useRef<HTMLButtonElement | null>(null)
+  const overflowPopoverRef = useRef<HTMLDivElement | null>(null)
+  const [visibleProjectIds, setVisibleProjectIds] = useState<string[]>(() => projects.map((project) => project.id))
+  const [overflowOpen, setOverflowOpen] = useState(false)
+  const [overflowQuery, setOverflowQuery] = useState('')
+  const [overflowPosition, setOverflowPosition] = useState({ left: 12, top: 48 })
 
   useLayoutEffect(() => {
     if (!editingProjectId || !titleInputRef.current) return
@@ -59,6 +69,78 @@ export function ProjectBar({ projects, privateProjectIds, activeProjectId, proje
     onRenameRequestHandled()
   }, [onRenameRequestHandled, projects, requestedRenameId])
 
+  useLayoutEffect(() => {
+    const container = projectTabsRef.current
+    const measure = projectMeasureRef.current
+    if (!container || !measure) return
+
+    const calculateVisibleProjects = (): void => {
+      const projectWidths = new Map<string, number>()
+      measure.querySelectorAll<HTMLElement>('[data-project-measure-id]').forEach((element) => {
+        const projectId = element.dataset.projectMeasureId
+        if (projectId) projectWidths.set(projectId, element.getBoundingClientRect().width)
+      })
+      const addWidth = measure.querySelector<HTMLElement>('[data-project-measure-add]')?.getBoundingClientRect().width ?? 26
+      const overflowWidth = measure.querySelector<HTMLElement>('[data-project-measure-overflow]')?.getBoundingClientRect().width ?? 72
+      const gap = PROJECT_TAB_GAP_PX
+      const availableWidth = container.getBoundingClientRect().width
+      const allWidth = projects.reduce((total, project) => total + (projectWidths.get(project.id) ?? 0), addWidth)
+        + Math.max(0, projects.length) * gap
+
+      let nextIds: string[]
+      if (allWidth <= availableWidth) {
+        nextIds = projects.map((project) => project.id)
+      } else {
+        const tabBudget = Math.max(0, availableWidth - addWidth - overflowWidth - gap * 2)
+        nextIds = []
+        let usedWidth = 0
+        for (const project of projects) {
+          const width = projectWidths.get(project.id) ?? 0
+          const nextWidth = usedWidth + width + (nextIds.length > 0 ? gap : 0)
+          if (nextWidth > tabBudget) break
+          nextIds.push(project.id)
+          usedWidth = nextWidth
+        }
+
+        const priorityId = editingProjectId ?? activeProjectId
+        if (priorityId && projects.some((project) => project.id === priorityId) && !nextIds.includes(priorityId)) {
+          const priorityWidth = projectWidths.get(priorityId) ?? 0
+          while (nextIds.length > 0) {
+            const candidateIds = [...nextIds.slice(0, -1), priorityId]
+            const candidateWidth = candidateIds.reduce((total, id, index) => total + (projectWidths.get(id) ?? 0) + (index > 0 ? gap : 0), 0)
+            if (candidateWidth <= tabBudget) { nextIds = candidateIds; break }
+            nextIds.pop()
+          }
+          if (nextIds.length === 0 && priorityWidth <= tabBudget) nextIds = [priorityId]
+        }
+      }
+
+      setVisibleProjectIds((current) => current.length === nextIds.length && current.every((id, index) => id === nextIds[index]) ? current : nextIds)
+    }
+
+    calculateVisibleProjects()
+    const observer = new ResizeObserver(calculateVisibleProjects)
+    observer.observe(container)
+    observer.observe(measure)
+    return () => observer.disconnect()
+  }, [activeProjectId, editingProjectId, projects])
+
+  useEffect(() => {
+    if (!overflowOpen) return
+    const closeOnOutside = (event: PointerEvent): void => {
+      const target = event.target as Node
+      if (overflowButtonRef.current?.contains(target) || overflowPopoverRef.current?.contains(target)) return
+      setOverflowOpen(false)
+    }
+    const closeOnEscape = (event: KeyboardEvent): void => { if (event.key === 'Escape') setOverflowOpen(false) }
+    document.addEventListener('pointerdown', closeOnOutside)
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutside)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [overflowOpen])
+
   function finishRename(project: Project): void {
     const title = titleDraft.trim()
     if (!title) {
@@ -73,9 +155,17 @@ export function ProjectBar({ projects, privateProjectIds, activeProjectId, proje
     onRenameComplete(project.id, true)
   }
 
+  const visibleIdSet = new Set(visibleProjectIds)
+  const visibleProjects = projects.filter((project) => visibleIdSet.has(project.id))
+  const overflowProjects = projects.filter((project) => !visibleIdSet.has(project.id))
+  const filteredOverflowProjects = projects.filter((project) => localizeGeneratedName(project.title, project.titleAutoGenerated)
+    .toLocaleLowerCase().includes(overflowQuery.trim().toLocaleLowerCase()))
+
   return <header className="project-bar page-top-region">
-    <div className="project-tabs">
-      {projects.map((project, projectIndex) => editingProjectId === project.id
+    <div ref={projectTabsRef} className="project-tabs">
+      {visibleProjects.map((project) => {
+        const projectIndex = projects.findIndex((candidate) => candidate.id === project.id)
+        return editingProjectId === project.id
         ? <div key={project.id} className="project-tab active editing" data-search-key={`project:${project.id}`}>
           <span className="project-tab-dot" style={{ backgroundColor: project.color }} />
           <input ref={titleInputRef} value={titleDraft} maxLength={40} aria-label={localize("重命名项目", "Rename project")}
@@ -134,13 +224,54 @@ export function ProjectBar({ projects, privateProjectIds, activeProjectId, proje
             if (project.id !== activeProjectId) onSelect(project.id)
           }}>
           <span className="project-tab-dot" style={{ backgroundColor: project.color }} /><ProjectName project={project} privateProjectIds={privateProjectIds} className="project-tab-title" />
-        </button>)}
+        </button>
+      })}
       {projects.length === 0 && <span className="project-empty-hint">{localize("先创建一个项目", "Create a project first")}</span>}
+      {overflowProjects.length > 0 && <button ref={overflowButtonRef} className={`project-overflow-button${overflowOpen ? ' active' : ''}`}
+        aria-expanded={overflowOpen} aria-haspopup="menu"
+        title={formatLocalized('还有 {count} 个项目', '{count} more projects', { count: overflowProjects.length })}
+        onClick={(event) => {
+          if (overflowOpen) { setOverflowOpen(false); return }
+          const rect = event.currentTarget.getBoundingClientRect()
+          setOverflowPosition({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 288)), top: rect.bottom + 6 })
+          setOverflowQuery('')
+          setOverflowOpen(true)
+        }}>
+        <span className="project-overflow-dots" aria-hidden="true">
+          {overflowProjects.slice(0, 3).map((project) => <span key={project.id} style={{ backgroundColor: project.color }} />)}
+        </span>
+        <span>+{overflowProjects.length}</span>
+      </button>}
       <button className="project-add-inline" onClick={() => {
         const projectId = onAdd()
         if (projectId) { setTitleDraft(localize('未命名项目', 'Untitled project')); setEditingProjectId(projectId) }
       }} title={localize("添加项目", "Add project")} aria-label={localize("添加项目", "Add project")}>＋</button>
+      <div ref={projectMeasureRef} className="project-tabs-measure" aria-hidden="true">
+        {projects.map((project) => <span key={project.id} className={project.id === activeProjectId ? 'project-tab-measure active' : 'project-tab-measure'} data-project-measure-id={project.id}>
+          <span className="project-tab-dot" style={{ backgroundColor: project.color }} />
+          <ProjectName project={project} privateProjectIds={privateProjectIds} className="project-tab-title" />
+        </span>)}
+        <span className="project-overflow-button project-overflow-measure" data-project-measure-overflow>
+          <span className="project-overflow-dots"><span /><span /><span /></span><span>+99</span>
+        </span>
+        <span className="project-add-inline" data-project-measure-add>＋</span>
+      </div>
     </div>
+    {overflowOpen && createPortal(<div ref={overflowPopoverRef} className="app-floating-menu project-overflow-popover" role="menu"
+      style={{ left: overflowPosition.left, top: overflowPosition.top }}>
+      <input autoFocus className="project-overflow-search" value={overflowQuery}
+        placeholder={localize('搜索项目', 'Search projects')} aria-label={localize('搜索项目', 'Search projects')}
+        onChange={(event) => setOverflowQuery(event.target.value)} />
+      <div className="project-overflow-list">
+        {filteredOverflowProjects.map((project) => <button key={project.id} role="menuitem"
+          className={project.id === activeProjectId ? 'active' : ''}
+          onClick={() => { if (project.id !== activeProjectId) onSelect(project.id); setOverflowOpen(false) }}>
+          <span className="project-tab-dot" style={{ backgroundColor: project.color }} />
+          <ProjectName project={project} privateProjectIds={privateProjectIds} />
+        </button>)}
+        {filteredOverflowProjects.length === 0 && <span className="project-overflow-empty">{localize('没有匹配的项目', 'No matching projects')}</span>}
+      </div>
+    </div>, document.body)}
   </header>
 }
 
@@ -164,7 +295,6 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
   onViewPinValidationFailure?: () => void
 }): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null)
-  const menuButtonRef = useRef<HTMLButtonElement | null>(null)
   const menuPopoverRef = useRef<HTMLDivElement | null>(null)
   const [open, setOpen] = useState(false)
   const [menuPosition, setMenuPosition] = useState({ right: 8, top: 8 })
@@ -218,17 +348,16 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
     }
   }, [open])
 
-  function toggleProjectMenu(): void {
-    if (open) { setOpen(false); setPendingAction(null); setTagViewMenuOpen(false); return }
-    const rect = menuButtonRef.current?.getBoundingClientRect()
-    if (!rect) return
+  function toggleProjectMenu(trigger: HTMLButtonElement, views: boolean): void {
+    if (open && tagViewMenuOpen === views) { setOpen(false); setPendingAction(null); setTagViewMenuOpen(false); return }
+    const rect = trigger.getBoundingClientRect()
     const estimatedHeight = 360
     setMenuPosition({
       right: Math.max(8, window.innerWidth - rect.right),
       top: rect.bottom + 6 + estimatedHeight <= window.innerHeight - 8 ? rect.bottom + 6 : Math.max(8, rect.top - estimatedHeight - 6)
     })
     setPendingAction(null)
-    setTagViewMenuOpen(false)
+    setTagViewMenuOpen(views)
     setOpen(true)
   }
 
@@ -321,7 +450,11 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
         </button>
       })}
       <div className="project-info-menu" ref={containerRef}>
-        <button ref={menuButtonRef} className={open ? 'icon-button active' : 'icon-button'} onClick={toggleProjectMenu}
+        {project && <button type="button" className={open && tagViewMenuOpen ? 'icon-button active' : 'icon-button'}
+          aria-expanded={open && tagViewMenuOpen} onClick={event => toggleProjectMenu(event.currentTarget, true)}
+          title={localize('视图管理', 'View management')} aria-label={localize('视图管理', 'View management')}><ViewManagementIcon /></button>}
+        <button type="button" className={open && !tagViewMenuOpen ? 'icon-button active' : 'icon-button'}
+          aria-expanded={open && !tagViewMenuOpen} onClick={event => toggleProjectMenu(event.currentTarget, false)}
           title={localize("项目管理", "Project management")} aria-label={localize("项目管理", "Project management")}><MoreIcon /></button>
         {open && createPortal(<div ref={menuPopoverRef} className={`project-info-popover app-floating-menu app-floating-menu-portal${tagViewMenuOpen ? ' view-management-open' : ''}`} style={{ ...menuPosition, left: 'auto' }}>
           {!project ? <span className="project-info-menu-hint">{localize("请先选择一个项目", "Select a project first")}</span>
@@ -333,10 +466,6 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
                 <button className="confirm" onClick={confirmAction}>{localize("确认", "Confirm")}</button>
               </div>
             </div> : tagViewMenuOpen ? <div className="project-view-management">
-              <button className="board-menu-action project-view-management-back" onClick={() => setTagViewMenuOpen(false)}>
-                ‹ {localize('项目管理', 'Project management')}
-              </button>
-              <div className="filter-divider" />
               {([
                 ['taskViewPinned', localize('任务视图', 'Task view')],
                 ['statusViewPinned', localize('状态视图', 'Status view')],
@@ -376,7 +505,6 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
               {projectTagViews.views.length > 0 && <div className="filter-divider" />}
               <button className="tag-view-add" onClick={() => { setOpen(false); setTagViewMenuOpen(false); setTagViewEditor(null) }}>{localize("新建标签视图", "New tag view")}</button>
             </div> : <>
-              <button className="board-menu-action" onClick={() => setTagViewMenuOpen(true)}>{localize('视图管理', 'View management')}</button>
               <label className="project-inbox-visibility-toggle">
                 <input type="checkbox" checked={projectTagViews.projectInboxVisible !== false} onChange={(event) => {
                   onTagViewChange(project.id, { ...projectTagViews, projectInboxVisible: event.target.checked })

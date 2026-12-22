@@ -52,6 +52,7 @@ export interface BoardsViewProps {
   onStatusViewWaitingMergeRepeatsChange: (value: boolean) => void
   onSetChildDisplay: (cardId: string, value: ChildDisplay) => void
   onManageBoard: (boardId: string) => void
+  onCloseBoardManagement: () => void
   onBoardDragStart: (boardId: string) => void
   onAddCard: (boardId: string, parentId?: string | null) => void
   onAddDirectory: (boardId: string, parentId?: string | null) => void
@@ -99,7 +100,7 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
     dragBoardIdRef, dragBoardTargetIdRef,
     onAutoEditTitleComplete, onAutoEditCardComplete, onBoardFilterChange,
     statusViewWaitingMergeRepeats, onStatusViewWaitingMergeRepeatsChange,
-    onSetChildDisplay, onManageBoard, onBoardDragStart, onAddCard, onAddDirectory, onBatchAddCards, onEditCard,
+    onSetChildDisplay, onManageBoard, onCloseBoardManagement, onBoardDragStart, onAddCard, onAddDirectory, onBatchAddCards, onEditCard,
     onUpdateCard, onCycleStatus, onRenameBoard, onSetBoardStatus,
     onSetBoardExecutionMode, onSetBoardProject, onSetBoardHeight,
     onBoardDragEnter, onBoardDrop, onBoardDragEnd, onToggleCollapse,
@@ -243,6 +244,7 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
           onSetExecutionMode={(executionMode) => onSetBoardExecutionMode(board.id, executionMode)}
           manageOpen={filterBoardId === board.id} projects={activeProjects}
           onManage={() => onManageBoard(board.id)}
+          onCloseManage={onCloseBoardManagement}
           onSetProject={(projectId) => onSetBoardProject(board.id, projectId)}
           onSetHeight={(height) => onSetBoardHeight(board.id, height)}
           onBoardDragStart={(boardId) => {

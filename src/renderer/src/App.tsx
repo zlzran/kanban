@@ -3,6 +3,7 @@ import { activateLanguage, formatLocalized, localize, localizeGeneratedName } fr
 import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { cardExecutionPresentation, cardFilterStatus, cardStartBlockersFromExecutionContext, dateTimeInputValue, defaultRepeatStartValue } from './domain/cardLifecycle'
 import { resolveProjectContentId } from './domain/projectNavigation'
+import { resolveProjectFilter } from './domain/projectFilter'
 import { useBoardAppOperations } from './operations/boardAppOperations'
 import type { ActiveWorkspaceCounts, BoardCardPageCursor, BoardCardPageQuery, BoardShell, CardExecutionContext, DataManagementLocateTarget, DataManagementRecord, FocusStatisticsSummary, GlobalCardPage, GlobalCardPageCursor, GlobalFocusStatistics, HabitStatisticsSummary, ProjectPrivacyState, ProjectStatusCardQuery, SearchResultType, TaskStatisticsSummary, VisitHistoryDestination } from '../../shared/types'
 import { executionContextBatches, replaceExecutionContexts } from '../../shared/utils/executionContexts'
@@ -743,6 +744,10 @@ function App(): React.JSX.Element {
     setState((current) => current ? { ...current, pageFilterSettings } : current)
     void workspaceRepository.patchPageFilterSettings(patch).catch((error) => {
       console.error('保存页面筛选失败', error)
+      const sidebarPatch = 'sidebarOrder' in patch || 'sidebarPinned' in patch
+      showImportantNotice(sidebarPatch
+        ? localize('侧边栏设置保存失败，已恢复原设置，请重试。', 'Could not save the sidebar settings. The previous settings were restored; please try again.')
+        : localize('页面设置保存失败，已恢复原设置，请重试。', 'Could not save the page settings. The previous settings were restored; please try again.'))
       const rollback: Partial<BoardState['pageFilterSettings']> = {}
       for (const key of Object.keys(patch) as Array<keyof BoardState['pageFilterSettings']>) {
         if (pageFilterSettingsRef.current[key] === pageFilterSettings[key]) {
@@ -754,7 +759,7 @@ function App(): React.JSX.Element {
       pageFilterSettingsRef.current = restored
       setState((current) => current ? { ...current, pageFilterSettings: restored } : current)
     })
-  }, [])
+  }, [showImportantNotice])
   const persistScheduleTab = useCallback((scheduleTab: BoardState['pageFilterSettings']['scheduleTab']): void => {
     scheduleTabRef.current = scheduleTab
     const pageFilterSettings = { ...pageFilterSettingsRef.current, scheduleTab }
@@ -802,17 +807,21 @@ function App(): React.JSX.Element {
   const allActiveProjects = useMemo(() => visibleProjects.filter((p) => !p.deletedAt && !p.archivedAt).sort((a, b) => a.sort - b.sort), [visibleProjects])
   const allActiveProjectIds = useMemo(() => new Set(allActiveProjects.map((project) => project.id)), [allActiveProjects])
   const storedProjectFocusIds = pageFilterSettings.projectFocusIds || DEFAULT_PAGE_FILTER_SETTINGS.projectFocusIds
-  const projectFocusIds = useMemo(() => new Set(storedProjectFocusIds.filter((id) => allActiveProjectIds.has(id))), [allActiveProjectIds, storedProjectFocusIds])
+  // Focus is workspace state, not visibility state. A focused private project can
+  // temporarily disappear while privacy is locked without making unrelated
+  // projects visible again. Only lifecycle removal invalidates a focused id.
+  const projectFocusIds = useMemo(() => new Set(storedProjectFocusIds.filter((id) => allUnfilteredActiveProjectIds.has(id))), [allUnfilteredActiveProjectIds, storedProjectFocusIds])
   const projectFocusEnabled = pageFilterSettings.projectFocusEnabled && projectFocusIds.size > 0
-  const projectFocusQueryIds = useMemo(() => projectFocusEnabled ? [...projectFocusIds].sort() : undefined, [projectFocusEnabled, projectFocusIds])
+  const visibleProjectFocusIds = useMemo(() => new Set([...projectFocusIds].filter((id) => allActiveProjectIds.has(id))), [allActiveProjectIds, projectFocusIds])
+  const projectFocusQueryIds = useMemo(() => projectFocusEnabled ? [...visibleProjectFocusIds].sort() : undefined, [projectFocusEnabled, visibleProjectFocusIds])
   const searchableProjectIds = useMemo(() => projectFocusQueryIds || visibleProjects.map((project) => project.id), [projectFocusQueryIds, visibleProjects])
   const activeProjects = useMemo(() => projectFocusEnabled
     ? allActiveProjects.filter((project) => projectFocusIds.has(project.id))
     : allActiveProjects, [allActiveProjects, projectFocusEnabled, projectFocusIds])
   const applyProjectFocus = useCallback((enabled: boolean, ids: Set<string>): void => {
-    const validIds = [...ids].filter((id) => allActiveProjectIds.has(id)).sort()
+    const validIds = [...ids].filter((id) => allUnfilteredActiveProjectIds.has(id)).sort()
     updatePageFilterSettings({ projectFocusEnabled: enabled && validIds.length > 0, projectFocusIds: validIds })
-  }, [allActiveProjectIds, updatePageFilterSettings])
+  }, [allUnfilteredActiveProjectIds, updatePageFilterSettings])
   useEffect(() => {
     if (!state) return
     const validStoredIds = storedProjectFocusIds.filter((id) => allUnfilteredActiveProjectIds.has(id))
@@ -1022,25 +1031,25 @@ function App(): React.JSX.Element {
   const overdueFlaggedOnly = pageFilterSettings.overdueFlaggedOnly
   const mergeRepeats = pageFilterSettings.mergeRepeats
   const tagFilter = pageFilterSettings.tagFilter
-  const effectiveProjectIds = useCallback((storedIds: string[]): Set<string> => {
-    const selected = new Set(storedIds.filter((id) => activeProjectIds.has(id)))
-    return selected.size || !projectFocusEnabled ? selected : new Set(activeProjectIds)
-  }, [activeProjectIds, projectFocusEnabled])
+  const effectiveProjectFilter = useCallback((storedIds: string[]) =>
+    resolveProjectFilter(storedIds, activeProjectIds, projectFocusEnabled), [activeProjectIds, projectFocusEnabled])
   const focusedFilterIds = useCallback((key: string, ordinaryIds: string[]): string[] => projectFocusEnabled
     ? pageFilterSettings.focusedProjectFilters?.[key] || []
     : ordinaryIds, [pageFilterSettings.focusedProjectFilters, projectFocusEnabled])
   const updateScopedProjectFilter = useCallback((key: string, ordinaryKey: 'calendarProjectIds' | 'scheduleProjectIds' | 'tagProjectIds' | 'importantProjectIds' | 'overdueProjectIds' | 'statisticsProjectIds' | 'habitProjectIds', ids: Set<string>): void => {
     const values = [...ids].sort()
     if (!projectFocusEnabled) { updatePageFilterSettings({ [ordinaryKey]: values }); return }
-    updatePageFilterSettings({ focusedProjectFilters: { ...(pageFilterSettings.focusedProjectFilters || {}), [key]: values } })
-  }, [pageFilterSettings.focusedProjectFilters, projectFocusEnabled, updatePageFilterSettings])
-  const calendarProjectIds = useMemo(() => effectiveProjectIds(focusedFilterIds('calendar', pageFilterSettings.calendarProjectIds)), [effectiveProjectIds, focusedFilterIds, pageFilterSettings.calendarProjectIds])
-  const scheduleProjectIds = useMemo(() => effectiveProjectIds(focusedFilterIds('schedule', pageFilterSettings.scheduleProjectIds)), [effectiveProjectIds, focusedFilterIds, pageFilterSettings.scheduleProjectIds])
-  const tagProjectIds = useMemo(() => effectiveProjectIds(focusedFilterIds('tags', pageFilterSettings.tagProjectIds)), [effectiveProjectIds, focusedFilterIds, pageFilterSettings.tagProjectIds])
-  const importantProjectIds = useMemo(() => effectiveProjectIds(focusedFilterIds('important', pageFilterSettings.importantProjectIds)), [effectiveProjectIds, focusedFilterIds, pageFilterSettings.importantProjectIds])
-  const overdueProjectIds = useMemo(() => effectiveProjectIds(focusedFilterIds('overdue', pageFilterSettings.overdueProjectIds)), [effectiveProjectIds, focusedFilterIds, pageFilterSettings.overdueProjectIds])
-  const statisticsProjectIds = useMemo(() => effectiveProjectIds(focusedFilterIds('statistics', pageFilterSettings.statisticsProjectIds)), [effectiveProjectIds, focusedFilterIds, pageFilterSettings.statisticsProjectIds])
-  const habitProjectIds = useMemo(() => effectiveProjectIds(focusedFilterIds('habits', pageFilterSettings.habitProjectIds || [])), [effectiveProjectIds, focusedFilterIds, pageFilterSettings.habitProjectIds])
+    updatePageFilterSettings({ focusedProjectFilters: { ...pageFilterSettingsRef.current.focusedProjectFilters, [key]: values } })
+  }, [projectFocusEnabled, updatePageFilterSettings])
+  const calendarProjectFilter = useMemo(() => effectiveProjectFilter(focusedFilterIds('calendar', pageFilterSettings.calendarProjectIds)), [effectiveProjectFilter, focusedFilterIds, pageFilterSettings.calendarProjectIds])
+  const scheduleProjectFilter = useMemo(() => effectiveProjectFilter(focusedFilterIds('schedule', pageFilterSettings.scheduleProjectIds)), [effectiveProjectFilter, focusedFilterIds, pageFilterSettings.scheduleProjectIds])
+  const tagProjectFilter = useMemo(() => effectiveProjectFilter(focusedFilterIds('tags', pageFilterSettings.tagProjectIds)), [effectiveProjectFilter, focusedFilterIds, pageFilterSettings.tagProjectIds])
+  const importantProjectFilter = useMemo(() => effectiveProjectFilter(focusedFilterIds('important', pageFilterSettings.importantProjectIds)), [effectiveProjectFilter, focusedFilterIds, pageFilterSettings.importantProjectIds])
+  const overdueProjectFilter = useMemo(() => effectiveProjectFilter(focusedFilterIds('overdue', pageFilterSettings.overdueProjectIds)), [effectiveProjectFilter, focusedFilterIds, pageFilterSettings.overdueProjectIds])
+  const statisticsProjectFilter = useMemo(() => effectiveProjectFilter(focusedFilterIds('statistics', pageFilterSettings.statisticsProjectIds)), [effectiveProjectFilter, focusedFilterIds, pageFilterSettings.statisticsProjectIds])
+  const habitProjectFilter = useMemo(() => effectiveProjectFilter(focusedFilterIds('habits', pageFilterSettings.habitProjectIds || [])), [effectiveProjectFilter, focusedFilterIds, pageFilterSettings.habitProjectIds])
+  const calendarProjectIds = calendarProjectFilter.selectedIds
+  const statisticsProjectIds = statisticsProjectFilter.queryIds
   const mergeGlobalCardPage = useCallback((page: GlobalCardPage, trackGlobalInjection = true, urgent = false): void => {
     for (const board of page.boards) boardProjectRef.current.set(board.id, board.projectId)
     const merge = (): void => setState((current) => {
@@ -1406,9 +1415,17 @@ function App(): React.JSX.Element {
       ? current.pageFilterSettings.childDisplaySettings[parent.id] || (parent.repeatEnabled ? REPEAT_CHILD_DEFAULT_FILTER : DEFAULT_FILTER)
       : boardId === INBOX_BOARD_ID ? current.inboxSettings
         : current.boards.find((board) => board.id === boardId)?.filter || DEFAULT_FILTER
-    const statuses = parent
-      ? childPageStatuses(filter, parent)
-      : (['waiting', 'staged', 'in_progress', 'done', 'abandoned'] as const).filter((status) => filter[status] !== false)
+    // Notes view is an outline of every active note/directory in the kanban.
+    // Task-view status filters must not make the aggregate say that notes
+    // exist while the note query returns an empty page (most visibly in the
+    // project inbox). Notes still retain their shared execution status; it is
+    // simply not a visibility dimension on this surface.
+    const allStatuses: BoardCardPageQuery['statuses'] = ['waiting', 'staged', 'in_progress', 'done', 'abandoned']
+    const statuses = isNotesViewActive
+      ? allStatuses
+      : parent
+        ? childPageStatuses(filter, parent)
+        : allStatuses.filter((status) => filter[status] !== false)
     return {
       statuses,
       cardTypes: isNotesViewActive ? ['note', 'directory'] : ['task', 'directory', 'recurrence_rule'],
@@ -1530,8 +1547,8 @@ function App(): React.JSX.Element {
   useEffect(() => {
     const generation = tagViewQueryGenerationRef.current + 1
     tagViewQueryGenerationRef.current = generation
-    setDatabaseTagViewCards([])
-    setDatabaseTagViewCursor(null)
+    setDatabaseTagViewCards((current) => current.length ? [] : current)
+    setDatabaseTagViewCursor((current) => current === null ? current : null)
     tagViewCursorRef.current = null
     tagViewLoadingRef.current = false
     if (view !== 'boards' || !contentProjectId || !activeTagViewConfig) return
@@ -1612,7 +1629,9 @@ function App(): React.JSX.Element {
       setEditingCard((current) => {
         if (!current) return current
         const latest = incoming.get(current.id)
-        return latest && (latest.recordVersion || 0) >= (current.recordVersion || 0) ? latest : current
+        // Equal-version refreshes can be the authoritative pre-write read for
+        // a structural edit. They must not erase the editor's optimistic draft.
+        return latest && (latest.recordVersion || 0) > (current.recordVersion || 0) ? latest : current
       })
     }
     window.addEventListener('yishankanban:entities-changed', refreshStatusEntities)
@@ -2500,7 +2519,7 @@ function App(): React.JSX.Element {
         message: childCount > 0
           ? formatLocalized('“{title}”将移到已删除，其 {count} 张子卡片会随之隐藏；恢复父卡片后，子卡片仍保持删除前的状态。', '“{title}” will be moved to Deleted, and its {count} child card(s) will be hidden. Restoring the parent preserves their previous states.', { title, count: childCount })
           : formatLocalized('“{title}”将移到已删除，可在设置中恢复。', '“{title}” will be moved to Deleted and can be restored in Settings.', { title }),
-        cancelLabel: localize('保留卡片', 'Keep card'),
+        cancelLabel: localize('取消', 'Cancel'),
         confirmLabel: localize('确认删除', 'Confirm deletion'),
         danger: true
       })
@@ -2727,6 +2746,9 @@ function App(): React.JSX.Element {
       })
       .map((key) => [key, nextCard[key]])) as Partial<BoardCard>
     if (!Object.keys(patch).length) return
+    // Keep controlled editor fields responsive while structural mutations read
+    // and merge the authoritative SQLite row. Revert only if persistence fails.
+    setEditingCard(nextCard)
     if (await updateCard(nextCard.id, patch, sourceCard)) {
       if (sourceCard.repeatEnabled && !nextCard.repeatEnabled) {
         setState((current) => current ? { ...current, boards: current.boards.map((board) => ({
@@ -2738,7 +2760,8 @@ function App(): React.JSX.Element {
             } : child)
         })) } : current)
       }
-      setEditingCard(nextCard)
+    } else {
+      setEditingCard((current) => current?.id === sourceCard.id ? sourceCard : current)
     }
   }
   const handleEditorEditField = (field: 'title' | 'content'): void => {
@@ -2998,6 +3021,7 @@ function App(): React.JSX.Element {
         activeTags={activeTags}
         tagViewSettings={activeProjectTagViews}
         focus={state.focus}
+        globalFocusDurationMinutes={state.focusSettings.durationMinutes}
         inAppFocusBannerEnabled={state.displaySettings.inAppFocusBannerEnabled}
         globalFocusStatistics={globalFocusStatistics}
         focusHeading={focusHeading}
@@ -3083,6 +3107,7 @@ function App(): React.JSX.Element {
             onAutoEditCardComplete={() => setInlineEditingCardId(null)}
             openBoardMenuId={filterBoardId}
             onToggleBoardMenu={(boardId) => setFilterBoardId((current) => current === boardId ? null : boardId)}
+            onCloseBoardMenu={() => setFilterBoardId(null)}
             onBatchAddNotes={(boardId) => {
               const board = state.boards.find((candidate) => candidate.id === boardId)
               if (board) setBatchAddTarget({ boardId, parentId: null, name: localizeGeneratedName(board.title, board.titleAutoGenerated), kind: 'note' })
@@ -3133,6 +3158,7 @@ function App(): React.JSX.Element {
             statusViewWaitingMergeRepeats={activeProjectTagViews?.statusViewWaitingMergeRepeats !== false}
             onStatusViewWaitingMergeRepeatsChange={handleStatusViewWaitingMergeRepeatsChange}
             onManageBoard={toggleManagedBoard}
+            onCloseBoardManagement={() => setFilterBoardId(null)}
             onBoardDragStart={beginBoardDrag}
             onAddCard={addCardToBoard} onAddDirectory={addDirectoryToBoard}
             onBatchAddCards={batchAddCardsToBoard} onAddVirtualCard={isStatusViewActive || isTagViewActive ? addCardFromVirtualBoard : undefined}
@@ -3187,7 +3213,7 @@ function App(): React.JSX.Element {
             state={state} now={now} activeProjects={activeProjects} activeTags={activeTags}
             collapsed={collapsed} dragCardId={dragCardId} dragCardTargetId={dragCardTargetId} dragCardTargetBoardId={dragCardTargetBoardId}
             inlineEditingCardId={inlineEditingCardId} inlineEditingCardField={inlineEditingCardField}
-            childDisplaySelections={childDisplaySelections} importantProjectIds={importantProjectIds}
+            childDisplaySelections={childDisplaySelections} importantProjectFilter={importantProjectFilter}
             importantFilter={state.importantSettings} onImportantFilterChange={(importantSettings) => updateFilterState((current) => ({ ...current, importantSettings }))}
             onImportantProjectIdsChange={(ids) => updateScopedProjectFilter('important', 'importantProjectIds', ids)} onAutoEditCardComplete={() => setInlineEditingCardId(null)}
             mergeRepeats={mergeRepeats.important} onMergeRepeatsChange={(important) => updatePageFilterSettings({ mergeRepeats: { ...mergeRepeats, important } })}
@@ -3223,7 +3249,7 @@ function App(): React.JSX.Element {
             inlineEditingCardId={inlineEditingCardId} inlineEditingCardField={inlineEditingCardField}
             childDisplaySelections={childDisplaySelections} overdueFilter={overdueFilter}
             calendarFilter={calendarFilter} scheduleFilter={scheduleFilter}
-            overdueProjectIds={overdueProjectIds} calendarProjectIds={calendarProjectIds} scheduleProjectIds={scheduleProjectIds}
+            overdueProjectFilter={overdueProjectFilter} calendarProjectFilter={calendarProjectFilter} scheduleProjectFilter={scheduleProjectFilter}
             calendarFlaggedOnly={calendarFlaggedOnly} scheduleFlaggedOnly={scheduleFlaggedOnly}
             overdueFlaggedOnly={overdueFlaggedOnly} mergeRepeats={mergeRepeats}
             onScheduleTabChange={persistScheduleTab} onActiveTabChange={handleScheduleActiveTabChange}
@@ -3251,7 +3277,7 @@ function App(): React.JSX.Element {
             state={state} collapsed={collapsed}
             dragCardId={dragCardId} dragCardTargetId={dragCardTargetId} dragCardTargetBoardId={dragCardTargetBoardId}
             inlineEditingCardId={inlineEditingCardId} inlineEditingCardField={inlineEditingCardField}
-            childDisplaySelections={childDisplaySelections} activeProjects={activeProjects} tagProjectIds={tagProjectIds}
+            childDisplaySelections={childDisplaySelections} activeProjects={activeProjects} tagProjectFilter={tagProjectFilter}
             tagFilter={tagFilter} onSelectTag={setSelectedTagId} onAddTag={addTag} onRenameTag={renameTag}
             onDeleteTag={deleteTag} onReorderTags={reorderTags} onTagProjectIdsChange={(ids) => updateScopedProjectFilter('tags', 'tagProjectIds', ids)}
             onTagFilterChange={(tagFilter) => updatePageFilterSettings({ tagFilter })} onAutoEditCardComplete={() => setInlineEditingCardId(null)}
@@ -3261,9 +3287,9 @@ function App(): React.JSX.Element {
           />
         )}
         {view === 'statistics' && <StatisticsView statistics={statistics} projects={activeProjects}
-          selectedProjectIds={statisticsProjectIds}
+          selectedProjectIds={statisticsProjectFilter.selectedIds}
           onProjectIdsChange={(ids) => updateScopedProjectFilter('statistics', 'statisticsProjectIds', ids)} />}
-        {view === 'habits' && <Suspense fallback={null}><HabitsPage projects={activeProjects} selectedProjectIds={habitProjectIds}
+        {view === 'habits' && <Suspense fallback={null}><HabitsPage projects={activeProjects} projectFilter={habitProjectFilter} focused={projectFocusEnabled}
           onProjectIdsChange={(ids) => updateScopedProjectFilter('habits', 'habitProjectIds', ids)}
           habitView={pageFilterSettings.habitView} onHabitViewChange={(habitView) => updatePageFilterSettings({ habitView })}
           habitStatisticsRange={pageFilterSettings.habitStatisticsRange} onHabitStatisticsRangeChange={(habitStatisticsRange) => updatePageFilterSettings({ habitStatisticsRange })} /></Suspense>}

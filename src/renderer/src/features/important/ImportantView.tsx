@@ -24,7 +24,7 @@ export interface ImportantViewProps {
   inlineEditingCardId: string | null
   inlineEditingCardField: 'title' | 'content'
   childDisplaySelections: Record<string, ChildDisplay>
-  importantProjectIds: Set<string>
+  importantProjectFilter: import('../../domain/projectFilter').ProjectFilterScope
   importantFilter: BoardFilter
   onImportantFilterChange: (value: BoardFilter) => void
   onImportantProjectIdsChange: (value: Set<string>) => void
@@ -51,7 +51,7 @@ export function ImportantView(props: ImportantViewProps): React.JSX.Element {
     hideHeader = false, now,
     activeProjects, activeTags, state, collapsed, dragCardId, dragCardTargetId,
     dragCardTargetBoardId, inlineEditingCardId, inlineEditingCardField,
-    childDisplaySelections, importantProjectIds, importantFilter,
+    childDisplaySelections, importantProjectFilter: { queryIds: importantProjectIds }, importantFilter,
     onImportantFilterChange, onImportantProjectIdsChange, mergeRepeats, onMergeRepeatsChange,
     onAutoEditCardComplete, onSetChildDisplay,
     onAddCard, onEditCard, onUpdateCard, onCycleStatus, onToggleCollapse,
@@ -140,7 +140,7 @@ export function ImportantView(props: ImportantViewProps): React.JSX.Element {
       <section className="overdue-display-bar compact">
         <div className="page-display-leading" />
         <div className="overdue-display-action">
-          <TagProjectFilter projects={activeProjects} selectedIds={importantProjectIds} onChange={onImportantProjectIdsChange} />
+          <TagProjectFilter projects={activeProjects} selectedIds={props.importantProjectFilter.selectedIds} onChange={onImportantProjectIdsChange} />
           <MergeRepeatsButton value={mergeRepeats} onChange={onMergeRepeatsChange} />
           <BoardStatusFilterAction value={importantFilter} managementOpen={false} onOpen={() => undefined} onChange={onImportantFilterChange} />
         </div>

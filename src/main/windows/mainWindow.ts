@@ -9,6 +9,7 @@ import { CloseHandshake } from '../../application/workspace/CloseHandshake'
 
 type CloseState = CloseHandshake & { timeout: ReturnType<typeof setTimeout> | null; prompting: boolean }
 const closeStates = new WeakMap<BrowserWindow, CloseState>()
+const rendererRecoveryAttempts = new WeakMap<BrowserWindow, number[]>()
 
 function shouldKeepTestWindowHidden(): boolean {
   return process.env.YISHANKANBAN_E2E === '1' && process.env.YISHANKANBAN_E2E_VISIBLE !== '1'
@@ -99,7 +100,23 @@ function createWindow(appIconPath: string): BrowserWindow {
   created.on('closed', () => {
     if (closeState.timeout) clearTimeout(closeState.timeout)
     closeStates.delete(created)
+    rendererRecoveryAttempts.delete(created)
     if (mainWindow === created) setMainWindow(null)
+  })
+  created.webContents.on('render-process-gone', (_event, details) => {
+    if (created.isDestroyed() || appQuitting || details.reason === 'clean-exit') return
+    const now = Date.now()
+    const recentAttempts = (rendererRecoveryAttempts.get(created) || []).filter((timestamp) => now - timestamp < 60_000)
+    if (recentAttempts.length >= 2) {
+      console.error(`Renderer repeatedly exited (${details.reason}); automatic recovery paused.`)
+      return
+    }
+    recentAttempts.push(now)
+    rendererRecoveryAttempts.set(created, recentAttempts)
+    console.error(`Renderer exited (${details.reason}); reloading the main window.`)
+    setTimeout(() => {
+      if (!created.isDestroyed() && !created.webContents.isDestroyed()) created.webContents.reload()
+    }, 250)
   })
   return created
 }

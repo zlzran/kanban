@@ -3,7 +3,7 @@ import { currentDatabase } from './connection'
 import type { CardRow, StoredCard, StoredFocus, StoredState } from './types'
 import { mainLocalize } from '../system/localize'
 import { INBOX_BOARD_ID, INBOX_BOARD_TITLE, PROJECT_INBOX_BOARD_PREFIX, isPersistedAppView, isProjectInboxBoardId } from '../../shared/constants'
-import type { BoardCard, BoardMutationPatch, CardMutationBatch, CardMutationBatchResult, CardMutationPatch, CardMutationResult, FocusRecord, NoteBlock, NoteBlockDocument, ProjectMutationPatch, SaveNoteBlockDocumentInput, StoredNoteDocument, TagMutationPatch, WorkspaceMutationBatch, WorkspaceMutationBatchResult } from '../../shared/types'
+import type { BoardCard, BoardMutationPatch, CardMutationBatch, CardMutationBatchResult, CardMutationPatch, CardMutationResult, FocusRecord, NoteBlock, NoteBlockDocument, NoteReferenceTarget, ProjectMutationPatch, SaveNoteBlockDocumentInput, StoredNoteDocument, TagMutationPatch, WorkspaceMutationBatch, WorkspaceMutationBatchResult } from '../../shared/types'
 import { flattenNoteBlockDocument, indexNoteBlockDocument, parseNoteBlockDocument, projectNoteBlockDocument } from '../../shared/utils/noteBlocks'
 import { storedCardFromRow } from './reader'
 import { enqueueSyncChange } from './syncOutbox'
@@ -14,6 +14,7 @@ import { ensureNoteVersionSchema } from './schema'
 
 const NOTE_BLOCK_FOLDS_PREFIX = 'note_block_folds:'
 const NOTES_OUTLINE_FOLDS_PREFIX = 'notes_outline_folds:'
+const NOTE_RECENT_REFERENCES_KEY = 'note_recent_references'
 
 function inImmediateTransaction<T>(target: ReturnType<typeof currentDatabase>, operation: () => T): T {
   if (target.isTransaction) return operation()
@@ -68,6 +69,14 @@ function loadNoteDocumentForVersion(target: ReturnType<typeof currentDatabase>, 
     format: 'blocks_v1', schemaVersion: row.schema_version || 1, documentJson: row.document_json,
     markdown: row.markdown_projection || '', plainText: row.plain_text_projection || '', revision: row.revision || 0
   }
+}
+
+function noteVersionAssetManifest(documentJson: string, markdown: string): string {
+  const names = new Set<string>()
+  for (const match of `${documentJson}\n${markdown}`.matchAll(/yishankanban-attachment:\/\/image\/([a-f0-9]{64}\.(?:png|jpg|gif|webp|avif))/gi)) {
+    names.add(match[1].toLowerCase())
+  }
+  return JSON.stringify([...names].sort())
 }
 
 function saveSyncableAppState(key: string, value: unknown): void {
@@ -171,6 +180,41 @@ export function loadNoteBlockFolds(noteId: unknown): string[] {
 export function saveNoteBlockFolds(noteId: unknown, value: unknown): boolean {
   if (typeof noteId !== 'string' || !noteId || !Array.isArray(value)) throw new TypeError('Invalid note block folds')
   saveSyncableAppState(`${NOTE_BLOCK_FOLDS_PREFIX}${noteId}`, normalizeFoldBlockIds(value))
+  return true
+}
+
+function normalizeRecentNoteReferences(value: unknown): NoteReferenceTarget[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  return value.flatMap((item): NoteReferenceTarget[] => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return []
+    const target = item as Record<string, unknown>
+    if (target.targetType !== 'note' && target.targetType !== 'note_block' && target.targetType !== 'card'
+      || typeof target.targetId !== 'string' || !target.targetId || target.targetId.length > 256) return []
+    const key = `${target.targetType}:${target.targetId}`
+    if (seen.has(key)) return []
+    seen.add(key)
+    return [{
+      targetType: target.targetType,
+      targetId: target.targetId,
+      noteId: typeof target.noteId === 'string' ? target.noteId.slice(0, 256) : null,
+      title: typeof target.title === 'string' ? target.title.slice(0, 240) : '',
+      preview: typeof target.preview === 'string' ? target.preview.slice(0, 500) : '',
+      ...(typeof target.path === 'string' && target.path ? { path: target.path.slice(0, 800) } : {})
+    }]
+  }).slice(0, 8)
+}
+
+export function loadRecentNoteReferences(): NoteReferenceTarget[] {
+  const row = currentDatabase().prepare('SELECT value_json FROM app_state WHERE key=?').get(NOTE_RECENT_REFERENCES_KEY) as {
+    value_json: string
+  } | undefined
+  try { return row ? normalizeRecentNoteReferences(JSON.parse(row.value_json) as unknown) : [] } catch { return [] }
+}
+
+export function saveRecentNoteReferences(value: unknown): boolean {
+  if (!Array.isArray(value)) throw new TypeError('Invalid recent note references')
+  saveSyncableAppState(NOTE_RECENT_REFERENCES_KEY, normalizeRecentNoteReferences(value))
   return true
 }
 
@@ -296,9 +340,10 @@ export function saveNoteBlockDocument(noteId: unknown, value: unknown): StoredNo
   if (!lastAutomatic?.created_at || Date.now() - Date.parse(lastAutomatic.created_at) >= 10 * 60_000) {
     const previous = loadNoteDocumentForVersion(target, noteId)
     if (previous) target.prepare(`INSERT INTO note_versions(id,note_id,format,schema_version,document_json,markdown,plain_text,
-      source_revision,kind,name,pinned,content_hash,created_at) VALUES(?,?,?,?,?,?,?,?, 'automatic',NULL,0,?,?)`).run(
+      source_revision,kind,name,pinned,content_hash,asset_manifest_json,created_at) VALUES(?,?,?,?,?,?,?,?, 'automatic',NULL,0,?,?,?)`).run(
       randomUUID(), noteId, previous.format, previous.schemaVersion, previous.documentJson, previous.markdown, previous.plainText,
-      previous.revision, `${previous.format}:${previous.documentJson || ''}:${previous.markdown}`, updatedAt)
+      previous.revision, `${previous.format}:${previous.documentJson || ''}:${previous.markdown}`,
+      noteVersionAssetManifest(previous.documentJson || '', previous.markdown), updatedAt)
   }
   target.exec('BEGIN IMMEDIATE')
   try {
@@ -376,9 +421,11 @@ export function saveNoteBlockDocument(noteId: unknown, value: unknown): StoredNo
     target.prepare('DELETE FROM entity_references WHERE source_note_id = ?').run(noteId)
     target.prepare('DELETE FROM note_blocks WHERE note_id = ?').run(noteId)
     const insertBlock = target.prepare(`INSERT INTO note_blocks
-      (block_id, note_id, parent_block_id, block_type, sort, text_preview, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      (block_id, note_id, parent_block_id, block_type, sort, text_preview, block_name, aliases_json, memo, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     for (const block of indexed.blocks) insertBlock.run(
-      block.blockId, noteId, block.parentBlockId, block.blockType, block.sort, block.textPreview, updatedAt
+      block.blockId, noteId, block.parentBlockId, block.blockType, block.sort, block.textPreview,
+      block.name, JSON.stringify(block.aliases), block.memo, updatedAt
     )
     const insertReference = target.prepare(`INSERT OR IGNORE INTO entity_references
       (source_type, source_id, source_note_id, target_type, target_id, reference_kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
@@ -407,6 +454,7 @@ export function saveNoteBlockDocument(noteId: unknown, value: unknown): StoredNo
       plainTextProjection: input.plainTextProjection,
       revision: nextRevision,
       updatedAt,
+      card: readCardMutationEntity(noteId),
       affectedSourceTaskIds: [...new Set([...previousBoundTaskIds, ...nextBoundTaskIds])]
         .filter((taskId) => previousBoundTaskIds.has(taskId) !== nextBoundTaskIds.has(taskId))
     }
@@ -919,7 +967,8 @@ function readCardMutationEntity(cardId: string): BoardCard {
 function noteBlockText(block: NoteBlock): string {
   const own = (block.content || []).map((inline) => inline.type === 'text' ? inline.text
     : inline.type === 'entity_reference' ? inline.label || ''
-      : inline.type === 'math_inline' ? inline.latex : '\n').join('')
+      : inline.type === 'math_inline' ? inline.latex
+        : inline.type === 'image' ? typeof inline.props.alt === 'string' ? inline.props.alt : '' : '\n').join('')
   if (own) return own
   for (const child of block.children || []) {
     const value = noteBlockText(child)
@@ -1004,9 +1053,11 @@ function syncTaskMutationToSourceNote(
     nextRevision, updatedAt, card.source_note_id)
   target.prepare('DELETE FROM note_blocks WHERE note_id=?').run(card.source_note_id)
   const insertBlock = target.prepare(`INSERT INTO note_blocks
-    (block_id,note_id,parent_block_id,block_type,sort,text_preview,updated_at) VALUES (?,?,?,?,?,?,?)`)
+    (block_id,note_id,parent_block_id,block_type,sort,text_preview,block_name,aliases_json,memo,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?)`)
   for (const block of indexed.blocks) insertBlock.run(
-    block.blockId, card.source_note_id, block.parentBlockId, block.blockType, block.sort, block.textPreview, updatedAt)
+    block.blockId, card.source_note_id, block.parentBlockId, block.blockType, block.sort, block.textPreview,
+    block.name, JSON.stringify(block.aliases), block.memo, updatedAt)
   const source = flattenNoteBlockDocument(nextDocument).find((row) => row.block.id === card.source_note_block_id)
   if (source) {
     const blockJson = JSON.stringify(source.block)

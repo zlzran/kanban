@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom'
 import { FlagIcon, OverflowIcon, SearchIcon } from '../../components/icons/AppIcons'
 import { MergeRepeatsButton } from '../filters/MergeRepeatsButton'
 import type { SearchFilterSettings, SearchPageCursor, SearchResult as SharedSearchResult } from '../../../../shared/types'
-import { FileTextOutlined } from '@ant-design/icons'
+import { FileTextOutlined } from '../../components/icons/Glyph'
 import { navigateToReference } from '../notes/referenceNavigation'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
 import { AutoLoadMore } from '../../components/AutoLoadMore'
@@ -91,7 +91,6 @@ function SearchDialogComponent({ state, privateProjectIds, filterSettings, proje
   const cardStatuses = useMemo(() => new Set<keyof BoardFilter>(filterSettings.cardStatuses), [filterSettings.cardStatuses])
   const flaggedOnly = filterSettings.flaggedOnly
   const mergeRepeats = filterSettings.mergeRepeats
-  const projectId = filterSettings.projectId
   const [openFilter, setOpenFilter] = useState<'type' | 'status' | 'card' | 'project' | null>(null)
   const [contentPopover, setContentPopover] = useState<{ id: string; content: string; left: number; top: number; width: number } | null>(null)
   const [results, setResults] = useState<SearchResult[]>([])
@@ -126,11 +125,9 @@ function SearchDialogComponent({ state, privateProjectIds, filterSettings, proje
     .filter((project) => lifecycles.size === 0 || lifecycles.has(projectLifecycle(project)))
     .sort((left, right) => left.sort - right.sort), [lifecycles, projectScope, state.projects])
 
-  useEffect(() => {
-    if (projectId && !availableProjects.some((project) => project.id === projectId)) {
-      onFilterSettingsChange({ ...filterSettings, projectId: null })
-    }
-  }, [availableProjects, filterSettings, onFilterSettingsChange, projectId])
+  // A stored single-project choice must never override a narrower focus scope.
+  const projectId = availableProjects.some(project => project.id === filterSettings.projectId)
+    ? filterSettings.projectId : null
 
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent): void => {
@@ -156,7 +153,9 @@ function SearchDialogComponent({ state, privateProjectIds, filterSettings, proje
     const requestGeneration = requestGenerationRef.current + 1
     requestGenerationRef.current = requestGeneration
     setLoadingMore(false)
-    if (!hasCriteria) { setResults([]); setResultTotal(0); setNextCursor(null); return }
+    if (!hasCriteria || (state.pageFilterSettings.projectFocusEnabled && projectScopeIds?.length === 0)) {
+      setResults([]); setResultTotal(0); setNextCursor(null); return
+    }
     const timer = window.setTimeout(() => {
       void workspaceRepository.search(query, searchFilters, null, SEARCH_RESULT_PAGE_SIZE).then((page) => {
         if (requestGenerationRef.current !== requestGeneration) return
@@ -168,7 +167,7 @@ function SearchDialogComponent({ state, privateProjectIds, filterSettings, proje
       })
     }, 180)
     return () => window.clearTimeout(timer)
-  }, [cardStatuses.size, entityVersion, flaggedOnly, lifecycles.size, localizeResults, projectId, query, resultTypes.size, searchFilters])
+  }, [cardStatuses.size, entityVersion, flaggedOnly, lifecycles.size, localizeResults, projectId, projectScopeIds, query, resultTypes.size, searchFilters, state.pageFilterSettings.projectFocusEnabled])
 
   const loadMoreResults = useCallback((): void => {
     if (!nextCursor || loadingMore) return

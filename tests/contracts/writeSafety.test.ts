@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { WriteBarrier } from '../../src/application/workspace/WriteBarrier'
 import { CloseHandshake } from '../../src/application/workspace/CloseHandshake'
-import { resetWorkspaceWriteCache, workspaceRepository } from '../../src/renderer/src/platform/electronWorkspaceRepository'
+import { captureWorkspaceGuard, resetWorkspaceWriteCache, workspaceRepository } from '../../src/renderer/src/platform/electronWorkspaceRepository'
 import type { ElectronApi } from '../../src/shared/types'
 import { cardFixture } from './cardFixture'
 
@@ -87,11 +87,15 @@ test('workspace switches discard cached versions and ignore late old-workspace r
   } as unknown as ElectronApi }) as unknown as Window & typeof globalThis
   try {
     resetWorkspaceWriteCache()
+    const isOriginalWorkspace = captureWorkspaceGuard()
+    assert.equal(isOriginalWorkspace(), true)
     await workspaceRepository.patchCard('card-1', { title: 'first' }, 10)
     await workspaceRepository.patchCard('card-1', { title: 'second' }, 10)
     await workspaceRepository.saveCardPositions([{ id: 'card-1', boardId: 'kanban-1', parentId: null, sort: 2 }])
     await workspaceRepository.flushPendingWrites()
     resetWorkspaceWriteCache()
+    assert.equal(isOriginalWorkspace(), false)
+    assert.equal(captureWorkspaceGuard()(), true)
     databaseVersion = 1
     resolveOldRead([cardFixture({ recordVersion: 99 })])
     await Promise.resolve()
@@ -105,6 +109,40 @@ test('workspace switches discard cached versions and ignore late old-workspace r
     await workspaceRepository.patchCard('card-1', { title: 'saved retry', content: 'combined retry' }, 2)
     await workspaceRepository.flushPendingWrites()
     assert.equal(rendererMutationEvents, 0, 'the renderer adapter must not publish a second mutation bus')
+  } finally {
+    resetWorkspaceWriteCache()
+    globalThis.window = previousWindow
+  }
+})
+
+test('note saves retain the latest committed revision after the active tail settles', async () => {
+  const expectedRevisions: Array<number | undefined> = []
+  let databaseRevision = 4
+  const events = new EventTarget()
+  const previousWindow = globalThis.window
+  globalThis.window = Object.assign(events, { api: {
+    saveNoteBlockDocument: async (noteId: string, input: { expectedRevision?: number; document: unknown }) => {
+      expectedRevisions.push(input.expectedRevision)
+      const revision = ++databaseRevision
+      return {
+        noteId, format: 'blocks_v1' as const, schemaVersion: 1 as const, document: input.document,
+        markdownProjection: '', plainTextProjection: '', revision, updatedAt: new Date().toISOString(),
+        card: cardFixture({ id: noteId, kind: 'note', cardType: 'note', recordVersion: revision })
+      }
+    }
+  } as unknown as ElectronApi }) as unknown as Window & typeof globalThis
+  const input = {
+    document: { version: 1 as const, documentId: 'note-1', blocks: [] },
+    markdownProjection: '', plainTextProjection: '', expectedRevision: 4
+  }
+  try {
+    resetWorkspaceWriteCache()
+    await workspaceRepository.saveNoteBlockDocument('note-1', input)
+    // Let finalizers remove the settled tail. The revision cache must remain
+    // authoritative for a later autosave built by an older editor render.
+    await Promise.resolve()
+    await workspaceRepository.saveNoteBlockDocument('note-1', input)
+    assert.deepEqual(expectedRevisions, [4, 5])
   } finally {
     resetWorkspaceWriteCache()
     globalThis.window = previousWindow

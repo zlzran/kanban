@@ -22,6 +22,18 @@ In English UI copy, use **kanban**, not **board**, except for internal code iden
 - Renderer access to workspace persistence goes through the adapter under `src/renderer/src/platform`; do not add direct `window.api` workspace calls to business, domain, or feature code.
 - The production note editor is the block editor. Every note uses a versioned `blocks_v1` document with stable block ids as its authority. `BoardCard.content` is only the generated Markdown projection used by search, export, and compact card surfaces; it is never an editable source or fallback document.
 
+## macOS and iOS compatibility
+
+The current release ships macOS only. Maintain the existing iOS project and shared contracts. Defer new iOS screens and distribution to the iOS release. Compatibility work must preserve Mac interactions and does not require switching production writes to Go or adding a cloud provider.
+
+1. For every new shared field, define its meaning, default when absent, and representation in SQLite, TypeScript, Go Kernel, and Swift where applicable. Regenerate affected contracts from their source.
+2. For every business rule change, compare the macOS production path with Go Kernel and update affected implementations together. Verify equivalent outcomes for the same inputs, especially recurrence generation, habit dates, focus accounting, and note-task bindings.
+3. Classify new persisted data as device-local or shared. Keep local paths and window state on the device. For shared data, define stable identifiers, S3 bootstrap and incremental sync behavior, conflict handling, deletion, and attachment recovery.
+4. Preserve unknown fields and unsupported note content through reads, edits, saves, and sync. If lossless editing is impossible, block the unsafe write. Test that editing adjacent text preserves block IDs, metadata, inline images, and attachment references.
+5. Before the first public Mac release, target one current schema and sync format across Mac and iOS. Unreleased builds need no ongoing compatibility support. Update all active consumers and fixtures together. Consolidate development migrations where safe. Preserve existing workspaces, attachments, and remote data through a verified one-time conversion when needed. Never silently reset them. At first release, record the supported baseline for future migration tests. When changing snapshot restore, verify sync cursors and replica state before resuming sync.
+6. Isolate Mac-specific APIs, shortcuts, menus, and window behavior behind platform adapters. Keep shared business rules independent of desktop UI and runtime APIs.
+7. Core changes must pass relevant cross-platform checks before release. Run `npm run check:kernel-contracts` and `npm run test:kernel:compat`, plus `npm run test:kernel:swift` for Swift contract changes and `npm run check:ios:note-recovery` for note editor or bootstrap changes. Add regression tests for affected Mac → Kernel → Mac round trips using disposable workspaces. Report any checks that could not run.
+
 ## Data safety
 
 - Workspaces are user-selected SQLite files and may live at arbitrary paths.
@@ -30,7 +42,7 @@ In English UI copy, use **kanban**, not **board**, except for internal code iden
 - Workspace switches drain submitted writes and reset renderer write-version caches. Late read/write responses from the previous workspace must not repopulate those caches.
 - A missing or inaccessible workspace must still be removable from the app.
 - Do not expose raw IPC, SQLite, stack-trace, or system error wording to users. Translate failures into direct, actionable language.
-- Preserve backward compatibility in schema changes. Update types, schema/migrations, readers, writers, and normalizers together.
+- Preserve compatibility with publicly released formats once they exist. Update types, schema/migrations, readers, writers, and normalizers together.
 - Never assume an existing workspace has newly introduced fields.
 
 ## Current card model
@@ -68,6 +80,8 @@ The authoritative model is `cardType: task | note | directory | recurrence_rule`
 - Be cycle-safe whenever traversing parents or descendants.
 
 ## Views and navigation
+
+- Project focus limits the candidates in page project filters. Check only explicit page selections. Clearing them queries the full visible focus scope without changing focus. Keep focused and ordinary selections separate per page.
 
 - Projects, view selection, pin state, filters, and page focus are persistent and should survive refresh/restart.
 - The system inbox and project inboxes are mutually exclusive. The system inbox contains cards with neither a project nor a kanban and is shown on the sidebar Inbox page. Every project separately owns one fixed project inbox kanban for cards that belong to that project but have no ordinary kanban. A project inbox appears first when visible and cannot be renamed, reordered, moved, archived, or deleted. Its project-level visibility setting hides only the kanban surface; it does not move or delete its cards.
@@ -183,7 +197,7 @@ The authoritative model is `cardType: task | note | directory | recurrence_rule`
 - Schedule pagination is anchored at the start of today: current/future rows are returned in ascending time order first, followed by past rows in descending order. Entering Schedule therefore lands on today or the nearest upcoming group without hydrating and scanning the full result set in the renderer.
 - Schedule pagination uses the SQLite next-page cursor as its loading authority. Its date-grouped list progressively renders lightweight rows rather than full card components.
 - Every progressively paged user-facing surface must request the next page automatically when its scroll boundary approaches. Loading indicators are status-only and must not require or accept a user click.
-- Reuse the existing compact down-overflow loading indicator on every paged surface. Its visual treatment stays identical; only its size distinguishes project/page, kanban, and parent-card loading scopes.
+- Reuse the compact down-overflow indicator on paged surfaces. At the bottom of a kanban, replace the scroll arrow with a non-interactive gray spinner while fetching a card page. After loading, show the arrow only when more content remains below the viewport. Keep the automatic pagination sentinel invisible there.
 - Calendar tabs query SQLite by their exact visible day/week/month range. Fetch scheduled task rows and eligible recurrence rules in bounded cursor pages, cancelling the prior generation when the visible range or filters change; never hydrate projects or rebuild a whole-workspace renderer schedule index for Calendar.
 - Calendar cursor pages must make guaranteed progress while the current range remains active. Yield between pages with cancellable tasks rather than idle-only callbacks, retain the current cursor for transient retries, and restart only when the range or filters actually change.
 - Calendar rendering consumes the bounded card entities returned by its SQLite pages directly. Do not make it wait for those query-cache cards to finish a separate low-priority merge into the shared workspace index; that merge remains supplementary for cross-feature interactions.

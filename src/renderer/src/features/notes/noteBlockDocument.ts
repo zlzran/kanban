@@ -1,4 +1,4 @@
-import type { NoteBlock, NoteBlockDocument, NoteBlockType, NoteInlineContent } from '../../../../shared/types'
+import type { NoteBlock, NoteBlockDocument, NoteBlockMetadata, NoteBlockType, NoteInlineContent } from '../../../../shared/types'
 
 export interface EditorJsonNode {
   type?: string
@@ -18,7 +18,6 @@ const EDITOR_TO_BLOCK: Record<string, NoteBlockType> = {
   taskItem: 'task_list_item',
   blockquote: 'blockquote',
   codeBlock: 'code_block',
-  image: 'image',
   horizontalRule: 'divider',
   table: 'table',
   tableRow: 'table_row',
@@ -67,11 +66,45 @@ function editorInline(node: EditorJsonNode): NoteInlineContent | null {
     targetId: node.attrs.targetId,
     ...(typeof node.attrs.label === 'string' && node.attrs.label ? { label: node.attrs.label } : {})
   }
+  if (node.type === 'image' && typeof node.attrs?.src === 'string' && node.attrs.src) return {
+    type: 'image',
+    id: typeof node.attrs.id === 'string' && node.attrs.id ? node.attrs.id : crypto.randomUUID(),
+    props: blockProps(node),
+    ...(blockMetadata(node) ? { metadata: blockMetadata(node) } : {})
+  }
   return null
 }
 
-function editorBlock(node: EditorJsonNode): NoteBlock | null {
-  if (node.type === 'entityReferenceEmbed' && typeof node.attrs?.targetId === 'string') return {
+function blockProps(node: EditorJsonNode): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(node.attrs || {}).filter(([key, value]) => key !== 'id'
+    && key !== 'blockName' && key !== 'blockAliases' && key !== 'blockMemo' && value !== null && value !== undefined))
+}
+
+function blockMetadata(node: EditorJsonNode): NoteBlockMetadata | undefined {
+  const name = typeof node.attrs?.blockName === 'string' ? node.attrs.blockName.trim() : ''
+  const memo = typeof node.attrs?.blockMemo === 'string' ? node.attrs.blockMemo.trim() : ''
+  const aliases = Array.isArray(node.attrs?.blockAliases)
+    ? node.attrs.blockAliases.filter((alias): alias is string => typeof alias === 'string' && Boolean(alias.trim())).map((alias) => alias.trim())
+    : []
+  return name || memo || aliases.length ? { ...(name ? { name } : {}), ...(aliases.length ? { aliases } : {}), ...(memo ? { memo } : {}) } : undefined
+}
+
+function metadataAttrs(metadata?: NoteBlockMetadata): Record<string, unknown> {
+  return metadata ? { blockName: metadata.name || null, blockAliases: metadata.aliases || [], blockMemo: metadata.memo || null } : {}
+}
+
+function editorImageBlock(node: EditorJsonNode): NoteBlock {
+  const props = blockProps(node)
+  return {
+    id: typeof node.attrs?.id === 'string' && node.attrs.id ? node.attrs.id : crypto.randomUUID(),
+    type: 'image',
+    ...(Object.keys(props).length ? { props } : {}),
+    ...(blockMetadata(node) ? { metadata: blockMetadata(node) } : {})
+  }
+}
+
+function editorBlocks(node: EditorJsonNode): NoteBlock[] {
+  if (node.type === 'entityReferenceEmbed' && typeof node.attrs?.targetId === 'string') return [{
     id: typeof node.attrs.id === 'string' && node.attrs.id ? node.attrs.id : crypto.randomUUID(),
     type: 'block_embed',
     props: {
@@ -79,38 +112,36 @@ function editorBlock(node: EditorJsonNode): NoteBlock | null {
       targetId: node.attrs.targetId,
       ...(typeof node.attrs.label === 'string' && node.attrs.label ? { label: node.attrs.label } : {})
     }
-  }
+  }]
+  if (node.type === 'image') return [editorImageBlock(node)]
   const type = typeof node.type === 'string' ? EDITOR_TO_BLOCK[node.type] : undefined
-  if (!type) return null
+  if (!type) return []
   const inline: NoteInlineContent[] = []
   const children: NoteBlock[] = []
   for (const child of node.content || []) {
     const inlineValue = editorInline(child)
     if (inlineValue) inline.push(inlineValue)
     else {
-      const blockValue = editorBlock(child)
-      if (blockValue) children.push(blockValue)
+      children.push(...editorBlocks(child))
     }
   }
   const id = typeof node.attrs?.id === 'string' && node.attrs.id ? node.attrs.id : crypto.randomUUID()
-  const props = Object.fromEntries(Object.entries(node.attrs || {}).filter(([key, value]) => key !== 'id' && value !== null && value !== undefined))
-  return {
+  const props = blockProps(node)
+  return [{
     id,
     type,
     ...(Object.keys(props).length ? { props } : {}),
+    ...(blockMetadata(node) ? { metadata: blockMetadata(node) } : {}),
     ...(inline.length ? { content: inline } : {}),
     ...(children.length ? { children } : {})
-  }
+  }]
 }
 
 export function editorJsonToBlockDocument(noteId: string, json: EditorJsonNode): NoteBlockDocument {
   return {
     version: 1,
     documentId: noteId,
-    blocks: (json.content || []).flatMap((node) => {
-      const block = editorBlock(node)
-      return block ? [block] : []
-    })
+    blocks: (json.content || []).flatMap(editorBlocks)
   }
 }
 
@@ -121,6 +152,9 @@ function inlineToEditor(inline: NoteInlineContent): EditorJsonNode {
     type: 'entityReference',
     attrs: { targetType: inline.targetType, targetId: inline.targetId, label: inline.label || inline.targetId }
   }
+  if (inline.type === 'image') return {
+    type: 'image', attrs: { ...inline.props, ...metadataAttrs(inline.metadata), id: inline.id }
+  }
   return {
     type: 'text',
     text: inline.text,
@@ -129,13 +163,18 @@ function inlineToEditor(inline: NoteInlineContent): EditorJsonNode {
 }
 
 function blockToEditor(block: NoteBlock): EditorJsonNode | null {
+  if (block.type === 'image') return {
+    type: 'paragraph',
+    attrs: { id: `image-line:${block.id}` },
+    content: [{ type: 'image', attrs: { ...(block.props || {}), ...metadataAttrs(block.metadata), id: block.id } }]
+  }
   if (block.type === 'block_embed' && typeof block.props?.targetId === 'string') return {
     type: 'entityReferenceEmbed',
-    attrs: { id: block.id, targetType: block.props.targetType || 'note_block', targetId: block.props.targetId, label: block.props.label || '' }
+    attrs: { id: block.id, ...metadataAttrs(block.metadata), targetType: block.props.targetType || 'note_block', targetId: block.props.targetId, label: block.props.label || '' }
   }
   const type = BLOCK_TO_EDITOR[block.type]
   if (!type) return null
-  const attrs = { ...(block.props || {}), id: block.id }
+  const attrs = { ...(block.props || {}), ...metadataAttrs(block.metadata), id: block.id }
   const content = [
     ...(block.content || []).map(inlineToEditor),
     ...(block.children || []).flatMap((child) => {

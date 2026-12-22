@@ -75,7 +75,10 @@ export function NoteVersionPanel({ noteId, onClose, onRestored }: {
       </button></li>)}
       {!versions.length && <li className="empty">{localize('还没有历史版本', 'No versions yet')}</li>}
     </ol><div className="note-version-preview">
-      {selected ? <><div className="note-version-preview-actions"><button type="button" disabled={busy} onClick={() => void workspaceRepository.setNoteVersionPinned(noteId, selected.id, !selected.pinned).then(load)}>
+      {selected ? <>{selected.missingAssetNames.length > 0 && <div className="note-version-resource-warning" role="status">
+        {localize(`此版本缺少 ${selected.missingAssetNames.length} 个图片资源；仍可恢复文字与现有资源。`,
+          `This version is missing ${selected.missingAssetNames.length} image resources. Text and available resources can still be restored.`)}
+      </div>}<div className="note-version-preview-actions"><button type="button" disabled={busy} onClick={() => void workspaceRepository.setNoteVersionPinned(noteId, selected.id, !selected.pinned).then(load)}>
         {selected.pinned ? localize('取消保留', 'Unpin') : localize('永久保留', 'Keep')}</button><button type="button" className="primary" disabled={busy} onClick={() => void restore()}>{localize('恢复此版本', 'Restore')}</button></div>
         <Suspense fallback={<span>{localize('正在加载预览…', 'Loading preview…')}</span>}>
           <NoteVersionPreview key={selected.id} version={selected} />

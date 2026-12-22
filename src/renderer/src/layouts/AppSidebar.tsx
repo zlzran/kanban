@@ -1,7 +1,8 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { CalendarOutlined, CheckSquareOutlined, EllipsisOutlined, LineChartOutlined, MailOutlined, ProjectOutlined, PushpinFilled, PushpinOutlined, TagsOutlined } from '@ant-design/icons'
-import { FlagIcon } from '../components/icons/AppIcons'
+import { PushpinFilled, PushpinOutlined } from '../components/icons/Glyph'
+import { SidebarIcon } from '../components/icons/SidebarIcon'
+import '../styles/sidebar.css'
 import { formatLocalized, localize } from '../contexts/LanguageContext'
 import { formatShortcut } from '../utils/shortcuts'
 import type { AppView, ShortcutSettings, SidebarItemId, VisitHistoryDestination } from '../../../shared/types'
@@ -39,15 +40,16 @@ export const AppSidebar = memo(function AppSidebar({
     '{label} · {shortcut}', '{label} · {shortcut}', { label, shortcut: formatShortcut(shortcut) }
   )
   const items: Record<SidebarItemId, { label: string; view: AppView; title: string; icon: React.ReactNode; active: boolean }> = {
-    boards: { label: localize('项目', 'Projects'), view: 'boards', title: shortcutTitle(localize('项目主页', 'Projects'), shortcuts.boards), icon: <ProjectOutlined className="projects-nav-icon" aria-hidden="true" />, active: view === 'boards' },
-    inbox: { label: localize('收件箱', 'Inbox'), view: 'inbox', title: shortcutTitle(localize('收件箱', 'Inbox'), shortcuts.inboxView), icon: <MailOutlined className="inbox-nav-icon" />, active: view === 'inbox' },
-    now: { label: localize('今天', 'Today'), view: 'now', title: localize('今天', 'Today'), icon: <FlagIcon />, active: view === 'now' || view === 'flagged' },
-    overdue: { label: localize('计划', 'Plan'), view: 'overdue', title: shortcutTitle(localize('计划', 'Plan'), shortcuts.plan), icon: <CalendarOutlined className="schedule-nav-icon" aria-hidden="true" />, active: view === 'overdue' },
-    habits: { label: localize('习惯', 'Habits'), view: 'habits', title: shortcutTitle(localize('习惯', 'Habits'), shortcuts.habits), icon: <CheckSquareOutlined className="habits-nav-icon" />, active: view === 'habits' },
-    tags: { label: 'Tag', view: 'tags', title: shortcutTitle('Tag', shortcuts.tags), icon: <TagsOutlined className="tags-nav-icon" />, active: view === 'tags' },
-    statistics: { label: localize('统计', 'Statistics'), view: 'statistics', title: localize('统计', 'Statistics'), icon: <LineChartOutlined className="statistics-nav-icon" />, active: view === 'statistics' }
+    boards: { label: localize('项目', 'Projects'), view: 'boards', title: shortcutTitle(localize('项目主页', 'Projects'), shortcuts.boards), icon: <SidebarIcon name="boards" />, active: view === 'boards' },
+    inbox: { label: localize('收件箱', 'Inbox'), view: 'inbox', title: shortcutTitle(localize('收件箱', 'Inbox'), shortcuts.inboxView), icon: <SidebarIcon name="inbox" />, active: view === 'inbox' },
+    now: { label: localize('今天', 'Today'), view: 'now', title: localize('今天', 'Today'), icon: <SidebarIcon name="now" />, active: view === 'now' || view === 'flagged' },
+    overdue: { label: localize('计划', 'Plan'), view: 'overdue', title: shortcutTitle(localize('计划', 'Plan'), shortcuts.plan), icon: <SidebarIcon name="overdue" />, active: view === 'overdue' },
+    habits: { label: localize('习惯', 'Habits'), view: 'habits', title: shortcutTitle(localize('习惯', 'Habits'), shortcuts.habits), icon: <SidebarIcon name="habits" />, active: view === 'habits' },
+    tags: { label: 'Tag', view: 'tags', title: shortcutTitle('Tag', shortcuts.tags), icon: <SidebarIcon name="tags" />, active: view === 'tags' },
+    statistics: { label: localize('统计', 'Statistics'), view: 'statistics', title: localize('统计', 'Statistics'), icon: <SidebarIcon name="statistics" />, active: view === 'statistics' }
   }
   const pinnedSet = new Set(effectivePinned)
+  const visibleIds = effectiveOrder.filter(id => pinnedSet.has(id))
   const navigateOnPointerDown = (nextView: AppView) => (event: React.PointerEvent<HTMLButtonElement>): void => {
     if (event.button === 0 && view !== nextView) onViewChange(nextView)
   }
@@ -75,10 +77,10 @@ export const AppSidebar = memo(function AppSidebar({
   }
   return <aside className="sidebar" onPointerDownCapture={() => window.dispatchEvent(new Event('yishankanban:dismiss-bottom-popovers'))}>
     <nav>
-      {effectiveOrder.filter((id) => pinnedSet.has(id)).map((id) => {
+      {visibleIds.map((id) => {
         const item = items[id]
         return <button key={id} className={`${id === 'boards' ? 'brand-mark ' : 'nav-button '}${item.active ? 'active' : ''}`.trim()}
-          onPointerDown={navigateOnPointerDown(item.view)} onClick={() => onViewChange(item.view)} title={item.title} aria-label={item.label}>
+          aria-current={item.active ? 'page' : undefined} onPointerDown={navigateOnPointerDown(item.view)} onClick={() => onViewChange(item.view)} title={item.title} aria-label={item.label}>
           {item.icon}
         </button>
       })}
@@ -88,7 +90,7 @@ export const AppSidebar = memo(function AppSidebar({
         onPointerDown={() => setMoreOpen(false)} />, document.body)}
       <button className={moreOpen ? 'nav-button active' : 'nav-button'} onClick={() => setMoreOpen((current) => !current)}
         title={localize('管理侧边栏', 'Manage sidebar')} aria-label={localize('管理侧边栏', 'Manage sidebar')} aria-expanded={moreOpen}>
-        <EllipsisOutlined className="more-nav-icon" />
+        <SidebarIcon name="more" />
       </button>
       {moreOpen && <div className="sidebar-more-menu" role="menu" aria-label={localize('管理侧边栏', 'Manage sidebar')}>
         <div className="sidebar-more-heading">{localize('侧边栏', 'Sidebar')}</div>
@@ -116,9 +118,7 @@ export const AppSidebar = memo(function AppSidebar({
     </div>
     <div className="sidebar-footer">
       <button className={view === 'settings' ? 'settings-button active' : 'settings-button'} onPointerDown={navigateOnPointerDown('settings')} onClick={() => onViewChange('settings')} title={shortcutTitle(localize('设置', 'Settings'), shortcuts.settings)} aria-label={localize('设置', 'Settings')}>
-        <svg className="settings-gear" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.07-.94l2.03-1.58-1.92-3.32-2.39.96a7.3 7.3 0 0 0-1.62-.94L14.87 3h-3.84l-.37 3.18c-.58.24-1.12.56-1.62.94l-2.39-.96-1.92 3.32 2.03 1.58c-.04.31-.07.64-.07.94s.03.63.07.94l-2.03 1.58 1.92 3.32 2.39-.96c.5.39 1.04.7 1.62.94l.37 3.18h3.84l.36-3.18c.59-.24 1.13-.55 1.63-.94l2.39.96 1.92-3.32-2.03-1.58ZM12.95 15.3a3.3 3.3 0 1 1 0-6.6 3.3 3.3 0 0 1 0 6.6Z" />
-        </svg>
+        <SidebarIcon name="settings" />
       </button>
     </div>
   </aside>

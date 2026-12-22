@@ -10,7 +10,7 @@ export const DEFAULT_CUSTOM_BOARD_LAYOUT: CustomBoardLayout = {
   boardWidth: 276,
   boardGap: 10,
   cardInset: 8,
-  cardGap: 7,
+  cardGap: 4,
   boardHeaderHeight: 40
 }
 

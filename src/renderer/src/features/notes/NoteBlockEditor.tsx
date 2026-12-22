@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { EditorContent, useEditor } from '@tiptap/react'
-import { mergeAttributes, type Editor, type JSONContent } from '@tiptap/core'
+import { Extension, mergeAttributes, type Editor, type JSONContent } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import { UniqueID } from '@tiptap/extension-unique-id'
 import { Markdown } from '@tiptap/markdown'
 import { Fragment, Slice, type Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { TextSelection } from '@tiptap/pm/state'
 import { canJoin } from '@tiptap/pm/transform'
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import Image from '@tiptap/extension-image'
 import { ListItem } from '@tiptap/extension-list'
 import TaskList from '@tiptap/extension-task-list'
@@ -28,13 +29,35 @@ import { blockDocumentToEditorJson, editorJsonToBlockDocument } from './noteBloc
 import { EntityReferenceExtension } from './EntityReferenceExtension'
 import { EntityReferenceEmbedExtension } from './EntityReferenceEmbedExtension'
 import { NoteReferencePicker } from './NoteReferencePicker'
+import { noteImageInitialRatio } from './noteImageSizing'
 import { finishBlockReveal, navigateToReference, notifyReferenceRelationsChanged, pendingRevealForNote } from './referenceNavigation'
+import { BoldIcon, ItalicIcon, StrikeIcon, HighlightIcon, QuoteIcon, CheckSquareOutlined, LinkOutlined, OrderedListOutlined, PictureOutlined, RedoOutlined, UndoOutlined, UnorderedListOutlined } from '../../components/icons/Glyph'
 import { VersionHistoryIcon } from '../../components/icons/AppIcons'
 import { showAppAlert, showAppConfirm } from '../../components/feedback/AppDialogPopover'
 import { isNoteGeneratedTaskOwnedByBlock } from '../../../../shared/utils/noteTaskBinding'
 
 const SAVE_DELAY_MS = 500
 const IMAGE_WIDTH_OPTIONS = [25, 50, 75, 100] as const
+function isNoteVersionConflict(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error || '')
+  return /changed elsewhere|其他位置更新|version conflict|revision|\bconflict\b/i.test(message)
+}
+const NOTE_METADATA_NODE_TYPES = ['paragraph', 'heading', 'bulletList', 'orderedList', 'listItem', 'taskList', 'taskItem',
+  'blockquote', 'codeBlock', 'image', 'horizontalRule', 'table', 'tableRow', 'tableCell', 'tableHeader', 'details',
+  'detailsSummary', 'detailsContent', 'blockMath', 'entityReferenceEmbed']
+const BlockMetadataAttributes = Extension.create({
+  name: 'blockMetadataAttributes',
+  addGlobalAttributes() {
+    return [{
+      types: NOTE_METADATA_NODE_TYPES,
+      attributes: {
+        blockName: { default: null, rendered: false },
+        blockAliases: { default: [], rendered: false },
+        blockMemo: { default: null, rendered: false }
+      }
+    }]
+  }
+})
 const CODE_LANGUAGES = ['javascript', 'typescript', 'jsx', 'tsx', 'json', 'css', 'scss', 'xml', 'markdown', 'bash', 'shell', 'python', 'java', 'kotlin', 'swift', 'go', 'rust', 'cpp', 'csharp', 'sql', 'yaml'] as const
 export const noteBlockLowlight = createLowlight(common)
 const BLOCK_REFERENCE_PATTERN = /^\[([^\]]+)\]\(yishankanban-ref:\/\/(note|note_block|card)\/([^\s)]+)\)$/
@@ -47,6 +70,8 @@ type SelectionMenuState = { text: string; anchor: DOMRect }
 type DocumentHeading = { id: string; level: number; text: string; pos: number }
 type TextMatch = { from: number; to: number }
 type LocatedBlock = { id: string; pos: number; node: ProseMirrorNode; parent: ProseMirrorNode }
+type FocusedBlock = { id: string; path: Array<{ id: string; label: string }> }
+type BlockMetadataEditorState = { blockId: string; pos: number; anchor: DOMRect; name: string; aliases: string; memo: string }
 type ListKind = 'bulletList' | 'orderedList' | 'taskList'
 type BoundTaskBinding = { taskId: string; blockId: string }
 interface BoundTaskItemOptions extends TaskItemOptions {
@@ -59,21 +84,69 @@ export const NoteImage = Image.extend({
       ...this.parent?.(),
       ratio: {
         default: 1,
-        parseHTML: (element) => Math.min(1, Math.max(.25, Number(element.getAttribute('data-ratio')) || 1)),
+        parseHTML: (element) => Math.min(1, Math.max(.05, Number(element.getAttribute('data-ratio')) || 1)),
         renderHTML: (attributes) => ({
           'data-ratio': String(attributes.ratio || 1),
           style: `width: ${Math.round((Number(attributes.ratio) || 1) * 100)}%`
         })
+      },
+      originalWidth: {
+        default: null,
+        parseHTML: (element) => Number(element.getAttribute('data-original-width')) || null,
+        renderHTML: (attributes) => Number(attributes.originalWidth) > 0
+          ? { 'data-original-width': String(Math.round(Number(attributes.originalWidth))) }
+          : {}
       }
     }
   }
 })
 
 export const CompositeListItem = ListItem.extend({
-  // List markers and text style are independent dimensions. Keeping the
-  // heading as the item's first text block lets a heading remain a list item.
   content: '(paragraph|heading) block*'
 })
+
+function precedingImageEnd(view: EditorView): number | null {
+  const { $from } = view.state.selection
+  if ($from.nodeBefore?.type.name === 'hardBreak') {
+    const end = $from.pos - $from.nodeBefore.nodeSize
+    return view.state.doc.resolve(end).nodeBefore?.type.name === 'image' ? end : null
+  }
+  if ($from.parentOffset !== 0 || !$from.parent.isTextblock || !$from.depth) return null
+  const before = $from.before()
+  const previous = view.state.doc.resolve(before).nodeBefore
+  if (previous?.isTextblock && previous.lastChild?.type.name === 'image') return before - 1
+  if (previous || $from.depth < 3) return null
+  const item = $from.node(-1)
+  if (!['listItem', 'taskItem'].includes(item.type.name)) return null
+  const itemStart = $from.before(-1)
+  const sibling = view.state.doc.resolve(itemStart).nodeBefore
+  // Step inside both the preceding item and its closing paragraph.
+  return sibling?.type === item.type && sibling.lastChild?.isTextblock
+    && sibling.lastChild.lastChild?.type.name === 'image' ? itemStart - 2 : null
+}
+
+function insertNoteImageNode(view: EditorView, image: ProseMirrorNode, position?: number): void {
+  const insertionPosition = Math.max(0, Math.min(position ?? view.state.selection.from, view.state.doc.content.size))
+  const transaction = position === undefined
+    ? view.state.tr.replaceSelectionWith(image)
+    : view.state.tr.insert(insertionPosition, image)
+  view.dispatch(transaction.scrollIntoView())
+}
+
+function noteEditorContentWidth(view: EditorView): number {
+  const style = window.getComputedStyle(view.dom)
+  const horizontalPadding = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0)
+  return Math.max(1, (view.dom.clientWidth || view.dom.getBoundingClientRect().width) - horizontalPadding)
+}
+
+async function initialSizingForImageFile(file: File, view: EditorView): Promise<{ ratio: number; originalWidth: number | null }> {
+  try {
+    const bitmap = await createImageBitmap(file)
+    const width = bitmap.width
+    bitmap.close()
+    return { ratio: noteImageInitialRatio(width, noteEditorContentWidth(view)), originalWidth: width }
+  } catch { return { ratio: 1, originalWidth: null } }
+}
 
 function synchronizeTaskBindingAction(action: HTMLButtonElement, node: ProseMirrorNode, item?: HTMLElement): void {
   const bound = typeof node.attrs.boundTaskId === 'string' && Boolean(node.attrs.boundTaskId)
@@ -385,13 +458,14 @@ function focusEditorAtDocumentEnd(editor: Editor): void {
   editor.view.focus()
 }
 
-export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundTaskRootParentId = null, onCreateBoundTask, onMoveBoundTask, onOpenVersionHistory }: {
+export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundTaskRootParentId = null, onCreateBoundTask, onMoveBoundTask, onCreateReferencedNote, onOpenVersionHistory }: {
   noteId: string
   source: StoredNoteDocument
   autoFocusAtEnd?: boolean
   boundTaskRootParentId?: string | null
   onCreateBoundTask?: (title: string, content: string, blockId: string, parentTaskId: string | null) => Promise<BoardCard | null>
   onMoveBoundTask?: (taskId: string, parentTaskId: string | null) => Promise<boolean>
+  onCreateReferencedNote?: (title: string) => Promise<NoteReferenceTarget | null>
   onOpenVersionHistory?: () => void
 }): React.JSX.Element {
   const revisionRef = useRef(source.revision)
@@ -404,6 +478,11 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
   const compositionEndFrameRef = useRef<number | null>(null)
   const pendingReferenceNotificationRef = useRef(false)
   const editorInstanceRef = useRef<Editor | null>(null)
+  const imageCaret = useRef<TextSelection | null>(null)
+  const placeAfterImage = (view: EditorView, pos: number): void => {
+    imageCaret.current = TextSelection.create(view.state.doc, pos)
+    view.dispatch(view.state.tr.setSelection(imageCaret.current).scrollIntoView())
+  }
   const initialFocusAppliedRef = useRef(false)
   const pendingBoundTaskCardsRef = useRef(new Map<string, BoardCard>())
   const pendingCreatedBoundTasksRef = useRef(new Map<string, BoardCard>())
@@ -425,7 +504,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
   const flushingBoundTaskMutationIdsRef = useRef(new Set<string>())
   const synchronizeBoundTasksRef = useRef<(editor: NonNullable<ReturnType<typeof useEditor>>) => void>(() => undefined)
   const finalizeTaskItemsRef = useRef<(editor: NonNullable<ReturnType<typeof useEditor>>, blockId: string | null) => void>(() => undefined)
-  const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error'>('saved')
+  const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error' | 'conflict'>('saved')
   const [documentVersion, setDocumentVersion] = useState(0)
   const [referenceAnchor, setReferenceAnchor] = useState<DOMRect | null>(null)
   const [taskBindingPicker, setTaskBindingPicker] = useState<{ blockId: string; text: string; anchor: DOMRect } | null>(null)
@@ -441,10 +520,10 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
   const [mathEditor, setMathEditor] = useState<{ kind: 'inline' | 'block'; value: string; pos?: number } | null>(null)
   const [imageUploading, setImageUploading] = useState(false)
   const [imageError, setImageError] = useState(false)
-  const [imageWidthMenu, setImageWidthMenu] = useState<{ pos: number; anchor: DOMRect } | null>(null)
   const imageInputRef = useRef<HTMLInputElement | null>(null)
   const collapsedListBlockIdsRef = useRef(new Set<string>())
   const foldSaveTimerRef = useRef<number | null>(null)
+  const [moreFormats, setMoreFormats] = useState(false)
   const [outlineOpen, setOutlineOpen] = useState(false)
   const outlineOpenRef = useRef(false)
   const [documentHeadings, setDocumentHeadings] = useState<DocumentHeading[]>([])
@@ -461,11 +540,15 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
   const [backlinksOpen, setBacklinksOpen] = useState(false)
   const [relatedTasksOpen, setRelatedTasksOpen] = useState(true)
   const [referencePreview, setReferencePreview] = useState<{ location: ReferenceTargetLocation | null; anchor: DOMRect } | null>(null)
+  const [referenceRepair, setReferenceRepair] = useState<{ targetType: NoteReferenceTarget['targetType']; targetId: string; pos: number; anchor: DOMRect; choosing: boolean } | null>(null)
   const referencePreviewTimerRef = useRef<number | null>(null)
   const draggedBlockRef = useRef<{ blockIds: string[]; blocks: LocatedBlock[]; parent: ProseMirrorNode } | null>(null)
   const dragTargetElementRef = useRef<HTMLElement | null>(null)
   const [blockAction, setBlockAction] = useState<{ blockId: string; pos: number; nodeSize: number; label: string; anchor: DOMRect; open: boolean; context?: boolean } | null>(null)
   const [blockCopyState, setBlockCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
+  const [focusedBlock, setFocusedBlock] = useState<FocusedBlock | null>(null)
+  const [blockMetadataEditor, setBlockMetadataEditor] = useState<BlockMetadataEditorState | null>(null)
+  const [dragValidationMessage, setDragValidationMessage] = useState('')
 
   const relatedTasks = useMemo(() => backlinks.filter((backlink) => backlink.sourceType === 'card'
     && (backlink.kind === 'supporting_note' || backlink.kind === 'outcome_note' || backlink.kind === 'related')), [backlinks])
@@ -727,9 +810,12 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         }
         if (compositionActiveRef.current || updatedEditor.view.composing) pendingReferenceNotificationRef.current = true
         else notifyReferenceRelationsChanged()
-      }).catch(() => {
+      }).catch((error) => {
+        console.error('Save note block document failed', error)
         if (editVersion === editVersionRef.current
-          && !compositionActiveRef.current && !updatedEditor.view.composing) setSaveState('error')
+          && !compositionActiveRef.current && !updatedEditor.view.composing) {
+          setSaveState(isNoteVersionConflict(error) ? 'conflict' : 'error')
+        }
       })
     }, SAVE_DELAY_MS)
   }, [acknowledgeCreatedBoundTasks, buildSaveInput, captureBoundTaskChecks, flushPendingBoundTaskMutations, noteId, refreshDocumentOutline, refreshSelectionMenu, refreshSlashMenu])
@@ -814,7 +900,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       applyingBoundTaskStateRef.current = false
       observedDocumentRef.current = currentEditor.state.doc
       dirtyRef.current = false
-      setSaveState('error')
+      setSaveState(isNoteVersionConflict(error) ? 'conflict' : 'error')
       await showAppAlert({
         title: localize('删除失败', 'Delete failed'),
         message: localize('笔记待办未被删除，请重试。', 'The note todo was not deleted. Please try again.')
@@ -884,7 +970,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       StarterKit.configure({ codeBlock: false, listItem: false }),
       CompositeListItem,
       CodeBlockLowlight.configure({ lowlight: noteBlockLowlight, defaultLanguage: null }),
-      NoteImage.configure({ allowBase64: false }),
+      NoteImage.configure({ allowBase64: false, inline: true }),
       TaskList,
       BoundTaskItem.configure({
         nested: true,
@@ -905,12 +991,17 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       }),
       EntityReferenceExtension,
       EntityReferenceEmbedExtension,
+      BlockMetadataAttributes,
       Markdown,
       UniqueID.configure({ types: 'all', attributeName: 'id' })
     ],
     content: blockDocumentToEditorJson(source.document),
     contentType: 'json',
     editorProps: {
+      decorations: ({ selection, doc }) => {
+        if (selection !== imageCaret.current || selection.$from.nodeBefore?.type.name !== 'image') return null
+        return DecorationSet.create(doc, [Decoration.node(selection.from - 1, selection.from, { class: 'note-image-caret' })])
+      },
       attributes: {
         class: 'note-block-prosemirror',
         'aria-label': localize('块笔记内容', 'Block note content')
@@ -920,6 +1011,51 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         // todo deletion can synchronously make this editor non-editable while
         // the same key event is still bubbling, so retain ownership here.
         if (event.key === 'Backspace' || event.key === 'Delete') event.stopPropagation()
+        if (view.state.selection.empty && event.key === 'Backspace' && !event.isComposing && !view.composing
+          && !event.metaKey && !event.altKey && !event.ctrlKey) {
+          const end = precedingImageEnd(view)
+          if (end !== null) {
+            event.preventDefault()
+            placeAfterImage(view, end)
+            return true
+          }
+          const image = view.state.selection.$from.nodeBefore
+          if (image?.type.name === 'image') {
+            event.preventDefault()
+            if (event.repeat) return true
+            if (imageCaret.current !== view.state.selection) {
+              placeAfterImage(view, view.state.selection.from)
+              return true
+            }
+            view.dispatch(view.state.tr.delete(view.state.selection.from - image.nodeSize, view.state.selection.from).scrollIntoView())
+            return true
+          }
+        }
+        if (view.state.selection.empty && event.key === 'Delete') {
+          const image = view.state.selection.$from.nodeAfter
+          if (image?.type.name === 'image') {
+            event.preventDefault()
+            view.dispatch(view.state.tr.delete(view.state.selection.from, view.state.selection.from + image.nodeSize).scrollIntoView())
+            return true
+          }
+        }
+        if (event.key === 'ArrowLeft' && view.state.selection.empty) {
+          const image = view.state.selection.$from.nodeBefore
+          if (image?.type.name === 'image') {
+            event.preventDefault()
+            view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, view.state.selection.from - image.nodeSize)))
+            return true
+          }
+        }
+        if (event.key === 'ArrowRight' && view.state.selection.empty) {
+          const image = view.state.selection.$from.nodeAfter
+          if (image?.type.name === 'image') {
+            event.preventDefault()
+            const afterImage = view.state.selection.from + image.nodeSize
+            placeAfterImage(view, afterImage)
+            return true
+          }
+        }
         if (event.key === 'Tab' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.isComposing) {
           const currentEditor = editorInstanceRef.current
           if (!currentEditor) return false
@@ -1023,10 +1159,12 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
           event.preventDefault()
           setImageUploading(true)
           setImageError(false)
-          void imageFile.arrayBuffer().then((buffer) => workspaceRepository.saveNoteImage(new Uint8Array(buffer), imageFile.type))
-            .then((src) => {
-              const node = view.state.schema.nodes.image?.create({ src, ratio: 1 })
-              if (node) view.dispatch(view.state.tr.replaceSelectionWith(node).scrollIntoView())
+          void Promise.all([
+            imageFile.arrayBuffer().then((buffer) => workspaceRepository.saveNoteImage(new Uint8Array(buffer), imageFile.type)),
+            initialSizingForImageFile(imageFile, view)
+          ]).then(([src, sizing]) => {
+              const node = view.state.schema.nodes.image?.create({ src, ...sizing })
+              if (node) insertNoteImageNode(view, node)
               view.focus()
             }).catch(() => setImageError(true)).finally(() => setImageUploading(false))
           return true
@@ -1050,17 +1188,18 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         const dropPosition = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos
         setImageUploading(true)
         setImageError(false)
-        void imageFile.arrayBuffer().then((buffer) => workspaceRepository.saveNoteImage(new Uint8Array(buffer), imageFile.type))
-          .then((src) => {
-            const node = view.state.schema.nodes.image?.create({ src, ratio: 1 })
+        void Promise.all([
+          imageFile.arrayBuffer().then((buffer) => workspaceRepository.saveNoteImage(new Uint8Array(buffer), imageFile.type)),
+          initialSizingForImageFile(imageFile, view)
+        ]).then(([src, sizing]) => {
+            const node = view.state.schema.nodes.image?.create({ src, ...sizing })
             if (!node) return
-            const transaction = dropPosition === undefined ? view.state.tr.replaceSelectionWith(node) : view.state.tr.insert(dropPosition, node)
-            view.dispatch(transaction.scrollIntoView())
+            insertNoteImageNode(view, node, dropPosition)
             view.focus()
           }).catch(() => setImageError(true)).finally(() => setImageUploading(false))
         return true
       },
-      handleClickOn: (_view, _pos, node, nodePos, event) => {
+      handleClickOn: (view, _pos, node, nodePos, event) => {
         if (node.type.name === 'taskItem') {
           const target = event.target as HTMLElement
           if (!target.closest('.note-task-binding-action')) return false
@@ -1082,9 +1221,9 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
           return true
         }
         if (node.type.name !== 'image') return false
-        const target = event.target as HTMLElement
-        setImageWidthMenu({ pos: nodePos, anchor: target.getBoundingClientRect() })
-        return false
+        const afterImage = nodePos + node.nodeSize
+        placeAfterImage(view, afterImage)
+        return true
       }
     },
     onCreate: ({ editor: createdEditor }) => {
@@ -1171,6 +1310,39 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     }
   }, [commitTodoRemoval, noteId])
   editorInstanceRef.current = editor
+
+  const reloadConflictingDocument = useCallback((): void => {
+    setSaveState('saving')
+    dirtyRef.current = false
+    window.dispatchEvent(new CustomEvent('yishankanban:note-editor-mode-changed', { detail: { noteId } }))
+  }, [noteId])
+
+  const keepCurrentConflictingDocument = useCallback(async (): Promise<void> => {
+    if (!editor) return
+    const confirmed = await showAppConfirm({
+      title: localize('保留当前内容？', 'Keep current content?'),
+      message: localize('这会以当前编辑器中的内容覆盖数据库里的较新版本。覆盖前仍可在版本历史中恢复旧内容。',
+        'This replaces the newer database version with the content in this editor. The older content remains recoverable from version history.'),
+      confirmLabel: localize('保留当前内容', 'Keep current'),
+      cancelLabel: localize('取消', 'Cancel'),
+      returnFocus: () => editor.view.dom
+    })
+    if (!confirmed) return
+    setSaveState('saving')
+    try {
+      const latest = await workspaceRepository.loadNoteDocument(noteId)
+      revisionRef.current = latest.revision
+      const saveInput = buildSaveInput(editor)
+      const saved = await workspaceRepository.saveNoteBlockDocument(noteId, saveInput, revisionRef)
+      acknowledgeCreatedBoundTasks(saveInput)
+      revisionRef.current = saved.revision
+      dirtyRef.current = false
+      setSaveState('saved')
+      notifyReferenceRelationsChanged()
+    } catch (error) {
+      setSaveState(isNoteVersionConflict(error) ? 'conflict' : 'error')
+    }
+  }, [acknowledgeCreatedBoundTasks, buildSaveInput, editor, noteId])
 
   useEffect(() => {
     if (!autoFocusAtEnd || !editor || initialFocusAppliedRef.current) return
@@ -1598,7 +1770,18 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       const detail = (event as CustomEvent<{ noteId?: string; revision?: number }>).detail
       if (detail?.noteId === noteId && Number.isInteger(detail.revision)) revisionRef.current = detail.revision as number
     }
+    const onNoteDocumentSaved = (event: Event): void => {
+      const detail = (event as CustomEvent<{ noteId?: string; revision?: number }>).detail
+      // A clean duplicate editor (for example, Notes view behind an edit
+      // popup) may safely advance to the shared committed revision. A dirty
+      // editor must keep its old revision so a genuine concurrent edit still
+      // becomes an explicit conflict instead of silently overwriting content.
+      if (!dirtyRef.current && detail?.noteId === noteId && Number.isInteger(detail.revision)) {
+        revisionRef.current = Math.max(revisionRef.current, detail.revision as number)
+      }
+    }
     window.addEventListener('yishankanban:source-note-synced', onSourceNoteSynced)
+    window.addEventListener('yishankanban:note-document-saved', onNoteDocumentSaved)
     const onBindingCreated = (event: Event): void => {
       const detail = (event as CustomEvent<{ noteId: string; blockId: string; taskId: string; title: string; status: BoardCard['status'] }>).detail
       if (!detail || detail.noteId !== noteId) return
@@ -1611,6 +1794,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     return () => {
       window.removeEventListener('yishankanban:card-entities-refreshed', onCardEntitiesRefreshed)
       window.removeEventListener('yishankanban:source-note-synced', onSourceNoteSynced)
+      window.removeEventListener('yishankanban:note-document-saved', onNoteDocumentSaved)
       window.removeEventListener('yishankanban:note-task-binding-created', onBindingCreated)
     }
   }, [applyBoundTaskCard, editor, noteId, updateBoundTaskNode])
@@ -1643,6 +1827,74 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     })
     return values.sort((left, right) => left.pos - right.pos)
   }, [editor, documentVersion])
+
+  const focusBlock = useCallback((blockId: string): void => {
+    if (!editor) return
+    const target = locateBlocks([blockId])[0]
+    if (!target) return
+    const path: FocusedBlock['path'] = []
+    editor.state.doc.descendants((node, pos) => {
+      const id = typeof node.attrs.id === 'string' ? node.attrs.id : ''
+      if (!id || pos > target.pos || pos + node.nodeSize < target.pos + target.node.nodeSize) return true
+      const label = node.textContent.trim().slice(0, 36)
+        || localize(({ bulletList: '无序列表', orderedList: '有序列表', taskList: '待办列表', listItem: '列表项', taskItem: '待办项', image: '图片' } as Record<string, string>)[node.type.name] || '内容块', node.type.name)
+      path.push({ id, label })
+      return true
+    })
+    if (!path.some((item) => item.id === target.id)) {
+      path.push({ id: target.id, label: target.node.textContent.trim().slice(0, 36) || localize('内容块', 'Block') })
+    }
+    setFocusedBlock({ id: target.id, path })
+    setBlockAction(null)
+  }, [editor, locateBlocks])
+
+  const openBlockMetadata = useCallback((): void => {
+    if (!editor || !blockAction) return
+    const node = editor.state.doc.nodeAt(blockAction.pos)
+    if (!node) return
+    setBlockMetadataEditor({
+      blockId: blockAction.blockId,
+      pos: blockAction.pos,
+      anchor: blockAction.anchor,
+      name: typeof node.attrs.blockName === 'string' ? node.attrs.blockName : '',
+      aliases: Array.isArray(node.attrs.blockAliases) ? node.attrs.blockAliases.join(', ') : '',
+      memo: typeof node.attrs.blockMemo === 'string' ? node.attrs.blockMemo : ''
+    })
+    setBlockAction(null)
+  }, [blockAction, editor])
+
+  const saveBlockMetadata = useCallback((): void => {
+    if (!editor || !blockMetadataEditor) return
+    const node = editor.state.doc.nodeAt(blockMetadataEditor.pos)
+    if (!node || node.attrs.id !== blockMetadataEditor.blockId) {
+      setBlockMetadataEditor(null)
+      return
+    }
+    const aliases = [...new Set(blockMetadataEditor.aliases.split(/[,，]/).map((value) => value.trim()).filter(Boolean))].slice(0, 20)
+    editor.view.dispatch(editor.state.tr.setNodeMarkup(blockMetadataEditor.pos, undefined, {
+      ...node.attrs,
+      blockName: blockMetadataEditor.name.trim().slice(0, 120) || null,
+      blockAliases: aliases.map((alias) => alias.slice(0, 120)),
+      blockMemo: blockMetadataEditor.memo.trim().slice(0, 1000) || null
+    }))
+    setBlockMetadataEditor(null)
+    editor.commands.focus()
+  }, [blockMetadataEditor, editor])
+
+  useEffect(() => {
+    if (!editor) return
+    const root = editor.view.dom
+    root.classList.toggle('note-block-focus-active', Boolean(focusedBlock))
+    root.querySelectorAll('.note-block-focus-target').forEach((element) => element.classList.remove('note-block-focus-target'))
+    if (!focusedBlock) return
+    const target = Array.from(root.querySelectorAll<HTMLElement>('[data-id]'))
+      .find((element) => element.dataset.id === focusedBlock.id)
+    if (!target) {
+      setFocusedBlock(null)
+      return
+    }
+    target.classList.add('note-block-focus-target')
+  }, [documentVersion, editor, focusedBlock])
 
   const toggleBlockSelection = useCallback((blockId: string): void => {
     if (!editor) return
@@ -1875,14 +2127,15 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
 
   useEffect(() => {
     if (!editor) return
-    const submitFinalDraft = (): void => {
+    const saveFinalDraft = async (): Promise<void> => {
       if (!dirtyRef.current) return
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
       setSaveState('saving')
       const editVersion = editVersionRef.current
       const saveInput = buildSaveInput(editor)
-      void workspaceRepository.saveNoteBlockDocument(noteId, saveInput, revisionRef).then((saved) => {
+      try {
+        const saved = await workspaceRepository.saveNoteBlockDocument(noteId, saveInput, revisionRef)
         acknowledgeCreatedBoundTasks(saveInput)
         revisionRef.current = saved.revision
         if (editVersion === editVersionRef.current) {
@@ -1891,10 +2144,13 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
           flushPendingBoundTaskMutations()
         }
         notifyReferenceRelationsChanged()
-      }).catch(() => {
-        if (editVersion === editVersionRef.current) setSaveState('error')
-      })
+      } catch (error) {
+        console.error('Save final note draft failed', error)
+        if (editVersion === editVersionRef.current) setSaveState(isNoteVersionConflict(error) ? 'conflict' : 'error')
+        throw error
+      }
     }
+    const submitFinalDraft = (): void => { void saveFinalDraft().catch(() => undefined) }
     const flushBeforeUnload = (): void => {
       if (!dirtyRef.current) return
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
@@ -1944,7 +2200,12 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       const targetId = reference?.dataset.targetId
       if (!targetId || (targetType !== 'note' && targetType !== 'note_block' && targetType !== 'card')) return
       event.preventDefault()
-      navigateToReference({ targetType, targetId })
+      const pos = editor.view.posAtDOM(reference!, 0)
+      const anchor = reference!.getBoundingClientRect()
+      void workspaceRepository.resolveReferenceTarget(targetType, targetId).then((location) => {
+        if (location) navigateToReference({ targetType, targetId })
+        else setReferenceRepair({ targetType, targetId, pos, anchor, choosing: false })
+      }).catch(() => setReferenceRepair({ targetType, targetId, pos, anchor, choosing: false }))
     }
     const onPointerOver = (event: PointerEvent): void => {
       const reference = (event.target as Element).closest<HTMLElement>('.note-entity-reference')
@@ -2020,7 +2281,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       } catch { /* Leave the native menu available when the block cannot be resolved. */ }
     }
     const clearDragTarget = (): void => {
-      dragTargetElementRef.current?.classList.remove('note-block-drop-before', 'note-block-drop-after')
+      dragTargetElementRef.current?.classList.remove('note-block-drop-before', 'note-block-drop-after', 'note-block-drop-child')
       dragTargetElementRef.current = null
     }
     const dragOver = (event: DragEvent): void => {
@@ -2039,14 +2300,20 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       try { targetPos = editor.view.posAtDOM(element, 0) } catch { return }
       if (source.blocks.some((block) => targetPos > block.pos && targetPos < block.pos + block.node.nodeSize)) return
       const resolvedTarget = editor.state.doc.resolve(targetPos)
-      const after = event.clientY > element.getBoundingClientRect().top + element.getBoundingClientRect().height / 2
-      const insertIndex = resolvedTarget.index(resolvedTarget.depth) + (after ? 1 : 0)
       const moving = Fragment.fromArray(source.blocks.map((block) => block.node))
-      if (!resolvedTarget.parent.canReplace(insertIndex, insertIndex, moving)) return
+      const targetNode = editor.state.doc.nodeAt(targetPos)
+      if (!targetNode) return
+      const bounds = element.getBoundingClientRect()
+      const relativeY = bounds.height > 0 ? (event.clientY - bounds.top) / bounds.height : 0
+      const child = relativeY >= .3 && relativeY <= .7
+        && !targetNode.isLeaf && targetNode.canReplace(targetNode.childCount, targetNode.childCount, moving)
+      const after = !child && relativeY > .5
+      const insertIndex = resolvedTarget.index(resolvedTarget.depth) + (after ? 1 : 0)
+      if (!child && !resolvedTarget.parent.canReplace(insertIndex, insertIndex, moving)) return
       event.preventDefault()
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
       clearDragTarget()
-      element.classList.add(after ? 'note-block-drop-after' : 'note-block-drop-before')
+      element.classList.add(child ? 'note-block-drop-child' : after ? 'note-block-drop-after' : 'note-block-drop-before')
       dragTargetElementRef.current = element
     }
     const drop = (event: DragEvent): void => {
@@ -2058,13 +2325,14 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       const targetNode = editor.state.doc.nodeAt(targetPos)
       if (!targetNode || source.blockIds.includes(String(targetNode.attrs.id || ''))) { clearDragTarget(); return }
       const after = element.classList.contains('note-block-drop-after')
+      const child = element.classList.contains('note-block-drop-child')
       const targetParent = editor.state.doc.resolve(targetPos).parent
       const selected = new Set(source.blockIds)
       const moving: ProseMirrorNode[] = []
       const remaining: ProseMirrorNode[] = []
       source.parent.forEach((child) => (selected.has(String(child.attrs.id || '')) ? moving : remaining).push(child))
       if (!moving.length) { clearDragTarget(); return }
-      if (targetParent === source.parent) {
+      if (targetParent === source.parent && !child) {
         const targetIndex = remaining.findIndex((child) => child === targetNode)
         if (targetIndex < 0) { clearDragTarget(); return }
         remaining.splice(targetIndex + (after ? 1 : 0), 0, ...moving)
@@ -2083,10 +2351,15 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         if (!movedTarget) { clearDragTarget(); return }
         const relocatedTarget = movedTarget as { pos: number; node: ProseMirrorNode }
         const relocated = transaction.doc.resolve(relocatedTarget.pos)
-        const insertIndex = relocated.index(relocated.depth) + (after ? 1 : 0)
         const fragment = Fragment.fromArray(moving)
-        if (!relocated.parent.canReplace(insertIndex, insertIndex, fragment)) { clearDragTarget(); return }
-        const insertPos = relocatedTarget.pos + (after ? relocatedTarget.node.nodeSize : 0)
+        const insertIndex = relocated.index(relocated.depth) + (after ? 1 : 0)
+        if (child) {
+          if (relocatedTarget.node.isLeaf || !relocatedTarget.node.canReplace(
+            relocatedTarget.node.childCount, relocatedTarget.node.childCount, fragment)) { clearDragTarget(); return }
+        } else if (!relocated.parent.canReplace(insertIndex, insertIndex, fragment)) { clearDragTarget(); return }
+        const insertPos = child
+          ? relocatedTarget.pos + 1 + relocatedTarget.node.content.size
+          : relocatedTarget.pos + (after ? relocatedTarget.node.nodeSize : 0)
         transaction = transaction.insert(insertPos, fragment)
         editor.view.dispatch(transaction.scrollIntoView())
       }
@@ -2095,6 +2368,10 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       setBlockAction(null)
     }
     const dragEnd = (): void => {
+      if (draggedBlockRef.current) {
+        setDragValidationMessage(localize('这里不能放置所选内容块', 'The selected blocks cannot be placed here'))
+        window.setTimeout(() => setDragValidationMessage(''), 2200)
+      }
       draggedBlockRef.current = null
       clearDragTarget()
     }
@@ -2239,8 +2516,15 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     setImageUploading(true)
     setImageError(false)
     try {
-      const src = await workspaceRepository.saveNoteImage(new Uint8Array(await file.arrayBuffer()), file.type)
-      editor.chain().focus().setImage({ src, alt: file.name, title: file.name }).run()
+      const [src, sizing] = await Promise.all([
+        workspaceRepository.saveNoteImage(new Uint8Array(await file.arrayBuffer()), file.type),
+        initialSizingForImageFile(file, editor.view)
+      ])
+      const image = editor.schema.nodes.image?.create({ src, alt: file.name, title: file.name, ...sizing })
+      if (image) {
+        insertNoteImageNode(editor.view, image)
+        editor.view.focus()
+      }
     } catch {
       setImageError(true)
     } finally {
@@ -2248,24 +2532,31 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     }
   }
 
-  const setImageWidth = (percent: number): void => {
-    if (!editor || !imageWidthMenu) return
-    const node = editor.state.doc.nodeAt(imageWidthMenu.pos)
+  const setImageWidth = (pos: number, percent: number): void => {
+    if (!editor) return
+    const node = editor.state.doc.nodeAt(pos)
     if (node?.type.name !== 'image') return
-    editor.view.dispatch(editor.state.tr.setNodeMarkup(imageWidthMenu.pos, undefined, { ...node.attrs, ratio: percent / 100 }).scrollIntoView())
+    editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, ratio: percent / 100 }).scrollIntoView())
     editor.commands.focus()
-    setImageWidthMenu(null)
+    setBlockAction(null)
   }
 
-  useEffect(() => {
-    if (!imageWidthMenu) return
-    const close = (event: PointerEvent): void => {
-      if ((event.target as Element | null)?.closest('.note-block-image-width-menu')) return
-      setImageWidthMenu(null)
-    }
-    window.addEventListener('pointerdown', close, true)
-    return () => window.removeEventListener('pointerdown', close, true)
-  }, [imageWidthMenu])
+  const setImageOriginalWidth = (pos: number): void => {
+    if (!editor) return
+    const node = editor.state.doc.nodeAt(pos)
+    if (node?.type.name !== 'image') return
+    const dom = editor.view.nodeDOM(pos)
+    const imageElement = dom instanceof HTMLImageElement ? dom : dom instanceof HTMLElement ? dom.querySelector('img') : null
+    const originalWidth = Number(node.attrs.originalWidth) || imageElement?.naturalWidth || 0
+    const ratio = noteImageInitialRatio(originalWidth, noteEditorContentWidth(editor.view))
+    editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, {
+      ...node.attrs,
+      ratio,
+      ...(originalWidth > 0 ? { originalWidth } : {})
+    }).scrollIntoView())
+    editor.commands.focus()
+    setBlockAction(null)
+  }
 
   const applyMath = (): void => {
     if (!editor || !mathEditor) return
@@ -2366,44 +2657,57 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         <option value="h6">{localize('六级标题', 'Heading 6')}</option>
       </select>
       <span className="note-block-toolbar-divider" aria-hidden="true" />
-      <button type="button" aria-label={localize('粗体', 'Bold')} className={editor?.isActive('bold') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleBold().run()}>{localize('B', 'B')}</button>
-      <button type="button" aria-label={localize('斜体', 'Italic')} className={editor?.isActive('italic') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleItalic().run()}><i>{localize('I', 'I')}</i></button>
-      <button type="button" aria-label={localize('删除线', 'Strike')} className={editor?.isActive('strike') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleStrike().run()}><s>{localize('S', 'S')}</s></button>
-      <button type="button" aria-label={localize('行内代码', 'Inline code')} className={editor?.isActive('code') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleCode().run()}>{'</>'}</button>
-      <button type="button" aria-label={localize('高亮', 'Highlight')} className={editor?.isActive('highlight') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleHighlight().run()}>==</button>
-      <button type="button" aria-label={localize('下标', 'Subscript')} className={editor?.isActive('subscript') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleSubscript().run()}>{localize('X₂', 'X₂')}</button>
-      <button type="button" aria-label={localize('上标', 'Superscript')} className={editor?.isActive('superscript') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleSuperscript().run()}>{localize('X²', 'X²')}</button>
-      <button type="button" aria-label={localize('行内公式', 'Inline equation')} onClick={() => setMathEditor({ kind: 'inline', value: '' })}>∑</button>
-      <button type="button" aria-label={localize('插入图片', 'Insert image')} className={imageUploading ? 'active' : ''} disabled={imageUploading}
-        onClick={() => imageInputRef.current?.click()}>▧</button>
-      <button type="button" aria-label={localize('链接', 'Link')} className={editor?.isActive('link') || linkOpen ? 'active' : ''} onClick={openLinkEditor}>↗</button>
+      <button type="button" aria-label={localize('粗体', 'Bold')} title={localize('粗体', 'Bold')} className={editor?.isActive('bold') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleBold().run()}><BoldIcon /></button>
+      <button type="button" aria-label={localize('斜体', 'Italic')} title={localize('斜体', 'Italic')} className={editor?.isActive('italic') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleItalic().run()}><ItalicIcon /></button>
       <span className="note-block-toolbar-divider" aria-hidden="true" />
-      <button type="button" aria-label={localize('无序列表', 'Bullet list')} className={editor?.isActive('bulletList') ? 'active' : ''} onClick={() => toggleListKind(editor, 'bulletList')}>•</button>
-      <button type="button" aria-label={localize('有序列表', 'Ordered list')} className={editor?.isActive('orderedList') ? 'active' : ''} onClick={() => toggleListKind(editor, 'orderedList')}>1.</button>
-      <button type="button" aria-label={localize('任务列表', 'Task list')} className={editor?.isActive('taskList') ? 'active' : ''} onClick={() => toggleListKind(editor, 'taskList')}>☑</button>
-      <button type="button" aria-label={localize('引用', 'Blockquote')} className={editor?.isActive('blockquote') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleBlockquote().run()}>❯</button>
-      <button type="button" aria-label={localize('代码块', 'Code block')} className={editor?.isActive('codeBlock') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleCodeBlock().run()}>{'{ }'}</button>
-      <button type="button" aria-label={localize('分隔线', 'Horizontal rule')} onClick={() => editor?.chain().focus().setHorizontalRule().run()}>―</button>
-      <span className="note-block-toolbar-divider" aria-hidden="true" />
-      <button type="button" aria-label={localize('插入内容引用', 'Insert content reference')} className={referenceAnchor ? 'active' : ''}
+      <button type="button" aria-label={localize('无序列表', 'Bullet list')} title={localize('无序列表', 'Bullet list')} className={editor?.isActive('bulletList') ? 'active' : ''} onClick={() => toggleListKind(editor, 'bulletList')}><UnorderedListOutlined /></button>
+      <button type="button" aria-label={localize('有序列表', 'Ordered list')} title={localize('有序列表', 'Ordered list')} className={editor?.isActive('orderedList') ? 'active' : ''} onClick={() => toggleListKind(editor, 'orderedList')}><OrderedListOutlined /></button>
+      <button type="button" aria-label={localize('任务列表', 'Task list')} title={localize('任务列表', 'Task list')} className={editor?.isActive('taskList') ? 'active' : ''} onClick={() => toggleListKind(editor, 'taskList')}><CheckSquareOutlined /></button>
+      <button type="button" aria-label={localize('链接', 'Link')} title={localize('链接', 'Link')} className={editor?.isActive('link') || linkOpen ? 'active' : ''} onClick={openLinkEditor}><LinkOutlined /></button>
+      <button type="button" aria-label={localize('插入图片', 'Insert image')} title={localize('插入图片', 'Insert image')} className={imageUploading ? 'active' : ''} disabled={imageUploading}
+        onClick={() => imageInputRef.current?.click()}><PictureOutlined /></button>
+      <button type="button" className={moreFormats ? 'active' : ''} aria-expanded={moreFormats}
+        onClick={() => setMoreFormats(value => !value)}>{localize('更多格式', 'More formats')}</button>
+      {moreFormats && <div className="note-extra-formats">
+        <button type="button" aria-label={localize('删除线', 'Strike')} title={localize('删除线', 'Strike')} className={editor?.isActive('strike') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleStrike().run()}><StrikeIcon /></button>
+        <button type="button" aria-label={localize('行内代码', 'Inline code')} title={localize('行内代码', 'Inline code')} className={editor?.isActive('code') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleCode().run()}>{'</>'}</button>
+        <button type="button" aria-label={localize('高亮', 'Highlight')} title={localize('高亮', 'Highlight')} className={editor?.isActive('highlight') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleHighlight().run()}><HighlightIcon /></button>
+        <button type="button" aria-label={localize('下标', 'Subscript')} title={localize('下标', 'Subscript')} className={editor?.isActive('subscript') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleSubscript().run()}>{localize('X₂', 'X₂')}</button>
+        <button type="button" aria-label={localize('上标', 'Superscript')} title={localize('上标', 'Superscript')} className={editor?.isActive('superscript') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleSuperscript().run()}>{localize('X²', 'X²')}</button>
+        <button type="button" aria-label={localize('行内公式', 'Inline equation')} title={localize('行内公式', 'Inline equation')} onClick={() => setMathEditor({ kind: 'inline', value: '' })}>∑</button>
+        <button type="button" aria-label={localize('引用', 'Blockquote')} title={localize('引用', 'Blockquote')} className={editor?.isActive('blockquote') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleBlockquote().run()}><QuoteIcon /></button>
+        <button type="button" aria-label={localize('代码块', 'Code block')} title={localize('代码块', 'Code block')} className={editor?.isActive('codeBlock') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleCodeBlock().run()}>{'{ }'}</button>
+        <button type="button" aria-label={localize('分隔线', 'Horizontal rule')} title={localize('分隔线', 'Horizontal rule')} onClick={() => editor?.chain().focus().setHorizontalRule().run()}>―</button>
+        <button type="button" aria-label={localize('清除格式', 'Clear formatting')} title={localize('清除格式', 'Clear formatting')} onClick={() => editor?.chain().focus().unsetAllMarks().clearNodes().run()}>{localize('Tx', 'Tx')}</button>
+      </div>}
+      <button type="button" aria-label={localize('插入内容引用', 'Insert content reference')} title={localize('插入内容引用', 'Insert content reference')} className={referenceAnchor ? 'active' : ''}
         onClick={(event) => {
           const anchor = event.currentTarget.getBoundingClientRect()
           setReferenceAnchor((current) => current ? null : anchor)
         }}>＠</button>
-      <button type="button" aria-label={localize('清除格式', 'Clear formatting')} onClick={() => editor?.chain().focus().unsetAllMarks().clearNodes().run()}>{localize('Tx', 'Tx')}</button>
-      <button type="button" aria-label={localize('撤销', 'Undo')} disabled={!editor?.can().undo()} onClick={() => editor?.chain().focus().undo().run()}>↶</button>
-      <button type="button" aria-label={localize('重做', 'Redo')} disabled={!editor?.can().redo()} onClick={() => editor?.chain().focus().redo().run()}>↷</button>
+      <button type="button" aria-label={localize('撤销', 'Undo')} title={localize('撤销', 'Undo')} disabled={!editor?.can().undo()} onClick={() => editor?.chain().focus().undo().run()}><UndoOutlined /></button>
+      <button type="button" aria-label={localize('重做', 'Redo')} title={localize('重做', 'Redo')} disabled={!editor?.can().redo()} onClick={() => editor?.chain().focus().redo().run()}><RedoOutlined /></button>
       <button type="button" aria-label={localize('文档大纲', 'Document outline')} className={outlineOpen ? 'active' : ''}
         onClick={() => setOutlineOpen((current) => !current)}>{localize('大纲', 'Outline')}</button>
       <button type="button" aria-label={localize('查找与替换', 'Find and replace')} className={findOpen ? 'active' : ''}
         onClick={() => { setFindOpen((current) => !current); window.setTimeout(() => findInputRef.current?.focus(), 0) }}>{localize('查找', 'Find')}</button>
       <span className={`note-block-save-state ${saveState}`} role="status">{saveState === 'saved'
         ? localize('已保存', 'Saved')
-        : saveState === 'saving' ? localize('保存中…', 'Saving…') : localize('保存失败', 'Save failed')}</span>
+        : saveState === 'saving' ? localize('保存中…', 'Saving…')
+          : saveState === 'conflict' ? localize('版本冲突', 'Version conflict') : localize('保存失败', 'Save failed')}</span>
       {onOpenVersionHistory && <button type="button" className="note-version-history-button"
         aria-label={localize('版本历史', 'Version history')} data-tooltip={localize('版本历史', 'Version history')}
         onClick={onOpenVersionHistory}><VersionHistoryIcon /></button>}
     </div>
+    {saveState === 'conflict' && <div className="note-version-conflict" role="alert">
+      <div><strong>{localize('检测到较新的笔记版本', 'A newer note version was detected')}</strong>
+        <span>{localize('请选择加载数据库中的最新版本，或明确保留当前编辑内容。',
+          'Load the latest database version or explicitly keep the content currently in this editor.')}</span></div>
+      <button type="button" onClick={reloadConflictingDocument}>{localize('加载最新版本', 'Load latest')}</button>
+      <button type="button" className="secondary-button" onClick={() => { void keepCurrentConflictingDocument() }}>
+        {localize('保留当前内容', 'Keep current')}
+      </button>
+    </div>}
     {findOpen && <div className="note-block-find-bar" role="search">
       <input ref={findInputRef} value={findQuery} onChange={(event) => { setFindQuery(event.target.value); setFindIndex(0) }}
         onKeyDown={(event) => {
@@ -2467,6 +2771,27 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       <button type="button" onClick={() => setMathEditor(null)}>{localize('取消', 'Cancel')}</button>
       <button type="submit" disabled={!mathEditor.value.trim()}>{localize('应用', 'Apply')}</button>
     </form>}
+    {focusedBlock && <nav className="note-block-focus-breadcrumb" aria-label={localize('块路径', 'Block path')}>
+      <button type="button" onClick={() => setFocusedBlock(null)}>{localize('完整笔记', 'Full note')}</button>
+      {focusedBlock.path.map((item) => <span key={item.id}><b aria-hidden="true">›</b><button type="button"
+        aria-current={item.id === focusedBlock.id ? 'location' : undefined}
+        onClick={() => item.id === focusedBlock.id ? undefined : focusBlock(item.id)}>{item.label}</button></span>)}
+    </nav>}
+    {blockMetadataEditor && createPortal(<form className="note-block-metadata-editor app-floating-menu app-floating-menu-portal"
+      style={{ left: Math.max(8, Math.min(blockMetadataEditor.anchor.left, window.innerWidth - 340)), top: Math.max(8, Math.min(blockMetadataEditor.anchor.bottom + 5, window.innerHeight - 300)) }}
+      onSubmit={(event) => { event.preventDefault(); saveBlockMetadata() }}>
+      <header><strong>{localize('块属性', 'Block properties')}</strong><button type="button" aria-label={localize('关闭', 'Close')}
+        onClick={() => setBlockMetadataEditor(null)}>×</button></header>
+      <label>{localize('名称', 'Name')}<input autoFocus maxLength={120} value={blockMetadataEditor.name}
+        onChange={(event) => setBlockMetadataEditor((current) => current ? { ...current, name: event.target.value } : null)} /></label>
+      <label>{localize('别名', 'Aliases')}<input value={blockMetadataEditor.aliases}
+        placeholder={localize('用逗号分隔', 'Separate with commas')}
+        onChange={(event) => setBlockMetadataEditor((current) => current ? { ...current, aliases: event.target.value } : null)} /></label>
+      <label>{localize('备注', 'Memo')}<textarea maxLength={1000} value={blockMetadataEditor.memo}
+        onChange={(event) => setBlockMetadataEditor((current) => current ? { ...current, memo: event.target.value } : null)} /></label>
+      <footer><button type="button" onClick={() => setBlockMetadataEditor(null)}>{localize('取消', 'Cancel')}</button>
+        <button type="submit" className="primary">{localize('保存', 'Save')}</button></footer>
+    </form>, document.body)}
     <EditorContent editor={editor} className="note-block-editor" onMouseDownCapture={openTaskBindingAction}
       onPointerDownCapture={placeCaretAtDocumentEnd} />
     {outlineOpen && <aside className="note-block-document-outline" aria-label={localize('文档大纲', 'Document outline')}>
@@ -2482,7 +2807,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         }}>{heading.text}</button>) : <p>{localize('添加标题后会在这里生成大纲', 'Add headings to build an outline')}</p>}</div>
     </aside>}
     {blockAction && createPortal(<>
-      {!blockAction.context && <button type="button" draggable className="note-block-action-trigger" style={{ left: Math.max(8, blockAction.anchor.left - 30), top: blockAction.anchor.top }}
+      {!blockAction.context && <button type="button" draggable className="note-block-action-trigger" style={{ left: Math.max(8, blockAction.anchor.left - 34), top: blockAction.anchor.top }}
         onDragStart={(event) => {
           const blockIds = selectedBlockIds.includes(blockAction.blockId) ? selectedBlockIds : [blockAction.blockId]
           const blocks = locateBlocks(blockIds)
@@ -2500,6 +2825,17 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         }}>⋮</button>}
       {blockAction.open && <div className="note-block-action-menu app-floating-menu app-floating-menu-portal"
         style={{ left: Math.max(8, Math.min(blockAction.anchor.left - 8, window.innerWidth - 190)), top: Math.max(8, Math.min(blockAction.anchor.bottom + 4, window.innerHeight - 150)) }}>
+        {editor?.state.doc.nodeAt(blockAction.pos)?.type.name === 'image' && <div className="note-block-image-width-actions">
+          <small>{localize('显示宽度', 'Display width')}</small>
+          <div>{IMAGE_WIDTH_OPTIONS.map((percent) => <button type="button" key={percent}
+            className={Math.abs(Number(editor.state.doc.nodeAt(blockAction.pos)?.attrs.ratio) - percent / 100) < .001 ? 'active' : ''}
+            onClick={() => setImageWidth(blockAction.pos, percent)}>{percent}%</button>)}
+            <button type="button" className="original" onClick={() => setImageOriginalWidth(blockAction.pos)}>
+              {localize('原始大小', 'Original size')}
+            </button></div>
+        </div>}
+        <button type="button" onClick={() => focusBlock(blockAction.blockId)}>{localize('聚焦此块', 'Focus block')}</button>
+        <button type="button" onClick={openBlockMetadata}>{localize('块属性', 'Block properties')}</button>
         <button type="button" onClick={() => void copyBlockReference()}>{blockCopyState === 'copied' ? localize('已复制块引用', 'Block reference copied')
           : blockCopyState === 'error' ? localize('复制失败', 'Copy failed') : localize('复制块引用', 'Copy block reference')}</button>
         <button type="button" onClick={duplicateBlock}>{localize('复制块', 'Duplicate block')}</button>
@@ -2542,6 +2878,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         key={`${backlink.sourceType}:${backlink.sourceId}:${backlink.targetId}:${backlink.kind}`}
         onClick={() => navigateToReference({ targetType: 'card', targetId: backlink.sourceId })}>
         <strong>{backlink.sourceTitle || localize('未命名', 'Untitled')}</strong>
+        {backlink.sourcePath && <small>{backlink.sourcePath}</small>}
         {backlink.sourcePreview && <p>{backlink.sourcePreview}</p>}
       </button>)}</div>}
     </aside>}
@@ -2552,10 +2889,12 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       {backlinksOpen && <div>{ordinaryBacklinks.map((backlink) => <button type="button" key={`${backlink.sourceType}:${backlink.sourceId}:${backlink.targetId}:${backlink.kind}`}
         onClick={() => navigateToReference({ targetType: backlink.sourceType, targetId: backlink.sourceId })}>
         <strong>{backlink.sourceTitle || localize('未命名', 'Untitled')}</strong>
+        {backlink.sourcePath && <small>{backlink.sourcePath}</small>}
         {backlink.sourcePreview && <p>{backlink.sourcePreview}</p>}
       </button>)}</div>}
     </aside>}
-    {editor && referenceAnchor && <NoteReferencePicker editor={editor} anchor={referenceAnchor} onClose={() => setReferenceAnchor(null)} />}
+    {editor && referenceAnchor && <NoteReferencePicker editor={editor} anchor={referenceAnchor} onClose={() => setReferenceAnchor(null)}
+      onCreate={onCreateReferencedNote} createLabel={localize('新建笔记并引用', 'Create note and reference')} />}
     {editor && taskBindingPicker && <NoteReferencePicker anchor={taskBindingPicker.anchor}
       targetTypes={TASK_REFERENCE_TARGET_TYPES} createLabel={localize('创建并绑定任务', 'Create and bind task')}
       onCreate={onCreateBoundTask ? async () => {
@@ -2582,6 +2921,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
           })
         }
         setTaskBindingPicker(null)
+        return null
       } : undefined}
       onClose={() => setTaskBindingPicker(null)} onSelect={bindTask} />}
     {taskBindingMenu && createPortal(<section className="note-task-binding-menu app-floating-menu app-floating-menu-portal"
@@ -2603,13 +2943,13 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       style={{ left: Math.max(8, Math.min(selectionMenu.anchor.left, window.innerWidth - 360)), top: Math.max(8, selectionMenu.anchor.top - 42) }}
       onPointerDown={(event) => event.preventDefault()}>
       <button type="button" className={editor.isActive('bold') ? 'active' : ''} aria-label={localize('粗体', 'Bold')}
-        onClick={() => editor.chain().focus().toggleBold().run()}>{localize('B', 'B')}</button>
+        onClick={() => editor.chain().focus().toggleBold().run()}><BoldIcon /></button>
       <button type="button" className={editor.isActive('italic') ? 'active' : ''} aria-label={localize('斜体', 'Italic')}
-        onClick={() => editor.chain().focus().toggleItalic().run()}><i>{localize('I', 'I')}</i></button>
+        onClick={() => editor.chain().focus().toggleItalic().run()}><ItalicIcon /></button>
       <button type="button" className={editor.isActive('strike') ? 'active' : ''} aria-label={localize('删除线', 'Strike')}
-        onClick={() => editor.chain().focus().toggleStrike().run()}><s>{localize('S', 'S')}</s></button>
+        onClick={() => editor.chain().focus().toggleStrike().run()}><StrikeIcon /></button>
       <button type="button" className={editor.isActive('highlight') ? 'active' : ''} aria-label={localize('高亮', 'Highlight')}
-        onClick={() => editor.chain().focus().toggleHighlight().run()}>==</button>
+        onClick={() => editor.chain().focus().toggleHighlight().run()}><HighlightIcon /></button>
       <button type="button" className={editor.isActive('code') ? 'active' : ''} aria-label={localize('行内代码', 'Inline code')}
         onClick={() => editor.chain().focus().toggleCode().run()}>{'</>'}</button>
       <button type="button" className={editor.isActive('link') ? 'active' : ''} aria-label={localize('链接', 'Link')}
@@ -2625,17 +2965,35 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         <strong>{command.label}</strong><span>{command.hint}</span>
       </button>) : <p>{localize('没有匹配的内容块', 'No matching blocks')}</p>}
     </div>, document.body)}
-    {imageWidthMenu && createPortal(<div className="note-block-image-width-menu app-floating-menu app-floating-menu-portal" role="menu"
-      style={{ left: Math.max(8, Math.min(imageWidthMenu.anchor.left, window.innerWidth - 230)), top: Math.max(8, Math.min(imageWidthMenu.anchor.bottom + 5, window.innerHeight - 60)) }}>
-      <strong>{localize('图片宽度', 'Image width')}</strong>
-      {IMAGE_WIDTH_OPTIONS.map((percent) => <button type="button" role="menuitem" key={percent} onClick={() => setImageWidth(percent)}>{percent}%</button>)}
-    </div>, document.body)}
     {referencePreview && createPortal(<aside className="note-reference-preview app-floating-menu app-floating-menu-portal"
       style={{ left: Math.max(8, Math.min(referencePreview.anchor.left, window.innerWidth - 370)), top: Math.max(8, Math.min(referencePreview.anchor.bottom + 6, window.innerHeight - 190)) }}>
       <small>{referencePreview.location?.targetType === 'note_block' ? localize('笔记内容块', 'Note block')
         : referencePreview.location?.targetType === 'note' ? localize('笔记', 'Note') : localize('任务卡片', 'Task card')}</small>
       <strong>{referencePreview.location?.title || localize('引用目标不可用', 'Reference unavailable')}</strong>
+      {referencePreview.location?.path && <small className="note-reference-preview-path">{referencePreview.location.path}</small>}
       {referencePreview.location?.content && <p>{referencePreview.location.content}</p>}
     </aside>, document.body)}
+    {editor && referenceRepair && !referenceRepair.choosing && createPortal(<section className="note-reference-repair app-floating-menu app-floating-menu-portal"
+      role="dialog" aria-label={localize('修复缺失引用', 'Repair missing reference')}
+      style={{ left: Math.max(8, Math.min(referenceRepair.anchor.left, window.innerWidth - 260)), top: Math.max(8, Math.min(referenceRepair.anchor.bottom + 5, window.innerHeight - 150)) }}>
+      <strong>{localize('引用目标已不存在', 'Reference target is unavailable')}</strong>
+      <button type="button" onClick={() => setReferenceRepair((current) => current ? { ...current, choosing: true } : null)}>{localize('重新绑定…', 'Rebind…')}</button>
+      <button type="button" className="danger" onClick={() => {
+        const node = editor.state.doc.nodeAt(referenceRepair.pos)
+        if (node?.type.name === 'entityReference') editor.view.dispatch(editor.state.tr.delete(referenceRepair.pos, referenceRepair.pos + node.nodeSize))
+        setReferenceRepair(null)
+      }}>{localize('移除引用', 'Remove reference')}</button>
+      <button type="button" onClick={() => setReferenceRepair(null)}>{localize('取消', 'Cancel')}</button>
+    </section>, document.body)}
+    {editor && referenceRepair?.choosing && <NoteReferencePicker anchor={referenceRepair.anchor} onClose={() => setReferenceRepair(null)}
+      onSelect={(target) => {
+        const node = editor.state.doc.nodeAt(referenceRepair.pos)
+        if (node?.type.name === 'entityReference') editor.view.dispatch(editor.state.tr.setNodeMarkup(referenceRepair.pos, undefined, {
+          ...node.attrs, targetType: target.targetType, targetId: target.targetId, noteId: target.noteId,
+          label: target.preview || target.title || node.attrs.label
+        }))
+        setReferenceRepair(null)
+      }} />}
+    {dragValidationMessage && <div className="history-notice important" role="alert">{dragValidationMessage}</div>}
   </div>
 }

@@ -1,6 +1,6 @@
 import { formatLocalized, localize, localizeGeneratedName } from '../../contexts/LanguageContext'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { TagOutlined, TagsOutlined } from '@ant-design/icons'
+import { TagOutlined, TagsOutlined } from '../../components/icons/Glyph'
 import { setScaledDragPreview } from '../../../../shared/utils'
 
 export function TagManager({ tags, selectedTagId, onSelect, onAdd, onRename, onDelete, onReorder }: {

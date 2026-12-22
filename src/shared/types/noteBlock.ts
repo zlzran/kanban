@@ -46,13 +46,28 @@ export interface NoteMathInline {
   latex: string
 }
 
-export type NoteInlineContent = NoteTextInline | NoteEntityReferenceInline | NoteLineBreakInline | NoteMathInline
+export interface NoteBlockMetadata {
+  name?: string
+  aliases?: string[]
+  memo?: string
+}
+
+export interface NoteImageInline {
+  type: 'image'
+  /** Stable identity for selection, links and sync-safe round trips. */
+  id: string
+  props: Record<string, unknown>
+  metadata?: NoteBlockMetadata
+}
+
+export type NoteInlineContent = NoteTextInline | NoteEntityReferenceInline | NoteLineBreakInline | NoteMathInline | NoteImageInline
 
 export interface NoteBlock {
   /** Stable across edits, moves, splits/merges and editor restarts. */
   id: string
   type: NoteBlockType
   props?: Record<string, unknown>
+  metadata?: NoteBlockMetadata
   content?: NoteInlineContent[]
   children?: NoteBlock[]
 }
@@ -73,6 +88,8 @@ export interface StoredNoteDocument {
   revision: number
   updatedAt: string
   affectedSourceTaskIds?: string[]
+  /** Latest owning card row after its Markdown projection was committed. */
+  card?: import('./card').BoardCard
 }
 
 export type NoteVersionKind = 'automatic' | 'manual' | 'protection'
@@ -89,6 +106,8 @@ export interface NoteVersion {
   kind: NoteVersionKind
   name: string | null
   pinned: boolean
+  assetNames: string[]
+  missingAssetNames: string[]
   createdAt: string
 }
 
@@ -113,6 +132,9 @@ export interface NoteBlockIndexEntry {
   blockType: NoteBlockType
   sort: number
   textPreview: string
+  name: string
+  aliases: string[]
+  memo: string
 }
 
 export interface NoteEntityReference {
@@ -134,6 +156,7 @@ export interface EntityBacklink {
   kind: 'inline' | 'embed' | 'task_binding' | 'supporting_note' | 'outcome_note' | 'related'
   sourceTitle: string
   sourcePreview: string
+  sourcePath?: string
 }
 
 export interface NoteReferenceTarget {
@@ -142,6 +165,7 @@ export interface NoteReferenceTarget {
   noteId: string | null
   title: string
   preview: string
+  path?: string
 }
 
 export interface CardReference extends NoteReferenceTarget {
@@ -157,6 +181,7 @@ export interface ReferenceTargetLocation {
   blockId: string | null
   title: string
   content: string
+  path?: string
   projectId: string | null
   boardId: string
   cardKind: 'task' | 'note'

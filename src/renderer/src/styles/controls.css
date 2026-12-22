@@ -1,0 +1,126 @@
+/* Field geometry belongs to the containing surface. Width and layout stay local. */
+:is(.modal-body, .sync-connection-form, .habit-editor, .tag-search) {
+  --field-height: var(--control-height-lg);
+  --field-font: var(--font-body);
+}
+:is(.app-floating-menu, .theme-floating-editor, .habit-editor, .focus-end-assignment) {
+  --field-padding: var(--control-padding-compact);
+}
+:is(.settings-select, .settings-time-input, .settings-number-input, .shortcut-capture,
+    .focus-end-task-select > button, .tag-search input, .project-overflow-search, .card-tag-search, .app-dialog-verification input,
+    .data-delete-verification input, .project-create-row input),
+:is(.modal-body, .app-floating-menu, .habit-editor, .theme-floating-editor,
+    .sync-connection-form, .focus-end-assignment, .assignment-popover, .due-popover)
+  :is(select, textarea, input:not([type]), input[type="text"], input[type="password"],
+      input[type="date"], input[type="time"], input[type="number"], input[type="search"]):not(:where([readonly], .themed-picker-field > input, .note-block-multi-toolbar select)) {
+  padding-block: 4px;
+  &:not(textarea) { min-height: var(--field-height, var(--control-height-md)); }
+  padding-inline: var(--field-padding, var(--control-padding-inline));
+  border: 1px solid var(--field-edge);
+  border-radius: var(--radius-control);
+  outline: none;
+  color: var(--text-primary);
+  background-color: var(--field-fill);
+  font-size: var(--field-font, var(--font-control));
+  font-weight: 400;
+  transition: var(--control-transition);
+
+  &::placeholder { color: var(--field-placeholder); }
+  &:enabled:hover { border-color: var(--control-border); }
+  &:focus, &.active, &[aria-expanded="true"] {
+    border-color: var(--control-primary) !important;
+    background-color: var(--surface-panel);
+    box-shadow: var(--focus-ring) !important;
+  }
+  &:disabled { color: var(--text-secondary); opacity: var(--field-disabled-opacity); }
+  &[aria-invalid="true"] {
+    border-color: var(--danger) !important;
+    box-shadow: 0 0 0 2px var(--danger-soft) !important;
+  }
+}
+
+/* Textareas keep their feature-specific height and native resize behavior. */
+.modal-body textarea { padding-block: var(--space-2); }
+.app-floating-menu .themed-picker-field > input { background: transparent; }
+
+/* Composite date/time fields have one outline around the input and trigger. */
+.themed-picker-field {
+  border-color: var(--field-edge);
+  border-radius: var(--radius-control);
+  background: var(--field-fill);
+  color: var(--text-primary);
+  transition: var(--control-transition);
+  & > input:focus { box-shadow: none !important; }
+}
+.themed-date-time-picker:not(.disabled) .themed-picker-field:hover { border-color: var(--control-border); }
+.themed-date-time-picker.open .themed-picker-field,
+.themed-date-time-picker .themed-picker-field:focus-within {
+  border-color: var(--control-primary);
+  background: var(--surface-panel);
+  box-shadow: var(--focus-ring);
+}
+
+/* Text actions only. Navigation, editor tools and calendar hit areas own their geometry. */
+:is(.primary-button, .secondary-button, .settings-compact-button, .database-actions button,
+    .theme-actions button, .board-layout-tuner > footer button, .theme-floating-editor > footer button,
+    .workspace-create-popover footer button, .data-restore-button, .data-delete-button,
+    .sync-inline-actions button, .sync-conflict-actions button, .assignment-confirm) {
+  min-height: var(--action-height, var(--control-height-md));
+  padding: 4px var(--control-padding-inline);
+  border-radius: var(--radius-control);
+  font-size: var(--font-control);
+  font-weight: var(--control-weight);
+  line-height: 1.4;
+  box-shadow: none;
+}
+:is(.card-modal, .quick-inbox-modal, .board-modal, .board-settings-modal,
+    .project-manager-modal, .privacy-dialog, .workspace-create-popover) {
+  --action-height: var(--control-height-action);
+}
+:is(.database-actions, .theme-actions) button.danger,
+.data-delete-button {
+  color: var(--action-danger);
+  background-color: var(--danger-soft);
+  &:enabled:hover { color: var(--action-danger-hover); background-color: color-mix(in srgb, var(--danger) 18%, var(--surface-panel)); }
+}
+
+:is(.settings-row, .modal-body, .sync-connection-form, .workspace-sync-toggle) input:is([type="checkbox"], [type="radio"]) {
+  width: var(--control-choice-size);
+  height: var(--control-choice-size);
+  min-height: 0;
+  flex: none;
+  padding: 0;
+}
+input:is([type="checkbox"], [type="radio"], [type="range"], [type="color"]):enabled { cursor: pointer; }
+input:is([type="checkbox"], [type="radio"], [type="range"], [type="color"]):focus-visible {
+  outline: var(--control-outline);
+  outline-offset: 2px;
+}
+
+/* Narrow selectors reserve less space for the indicator without hiding it. */
+:is(.note-block-toolbar, .note-block-context-toolbar, .note-block-multi-toolbar,
+    .themed-picker-popover, .card-management-popover, .calendar-add-card-modal) {
+  --select-inset: 6px;
+  --select-arrow-size: 10px;
+  --select-reserve: 21px;
+}
+.note-block-toolbar { --select-reserve: 17px; --select-inset: 4px; }
+
+/* Keep native select behavior while replacing the platform arrow, whose
+   reserved area varies by macOS version and can sit against rounded edges. */
+.focus-end-task-select > button,
+select:not([multiple]) {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: var(--select-reserve, 30px) !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='m1 1.5 5 5 5-5' stroke='%2356635f' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right var(--select-inset, 10px) center !important;
+  background-size: var(--select-arrow-size, 12px) auto !important;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+select:not([multiple]):disabled {
+  cursor: not-allowed;
+}

@@ -100,6 +100,9 @@ function previewNoteBlock(value: string | undefined): string | null {
       if (item.type === 'text' && typeof item.text === 'string') return item.text
       if (item.type === 'entity_reference') return typeof item.label === 'string' ? item.label : String(item.targetId || '')
       if (item.type === 'math_inline') return String(item.latex || '')
+      if (item.type === 'image' && item.props && typeof item.props === 'object' && !Array.isArray(item.props)) {
+        return typeof (item.props as Record<string, unknown>).alt === 'string' ? String((item.props as Record<string, unknown>).alt) : ''
+      }
       return item.type === 'line_break' ? '\n' : ''
     }).join('').trim() : ''
     const fallback = typeof block.props?.latex === 'string' ? block.props.latex

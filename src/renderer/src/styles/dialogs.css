@@ -1,0 +1,169 @@
+/* Keep positioning, scrolling and popover anchoring with each feature. */
+:root {
+  --dialog-edge: color-mix(in srgb, var(--text-primary) 11%, transparent);
+  --dialog-copy: color-mix(in srgb, var(--text-primary) 68%, var(--text-secondary));
+  --dialog-shade: rgb(19 26 28 / 19%);
+}
+
+:is(.modal-backdrop, .card-info-backdrop, .note-card-edit-backdrop, .note-version-backdrop):not(.quick-inbox-backdrop),
+.app-dialog-popover.required-choice::backdrop {
+  background: var(--dialog-shade);
+  backdrop-filter: none;
+}
+
+:is(.quick-inbox-modal, .card-modal, .board-modal, .board-settings-modal, .project-manager-modal,
+    .card-info-modal, .note-card-edit-modal, .note-version-panel, .search-modal,
+    .privacy-dialog.app-floating-menu, .remote-workspace-delete-dialog) {
+  border-color: var(--dialog-edge);
+  border-radius: var(--radius-dialog);
+  color: var(--text-primary);
+  background: var(--surface-panel);
+  box-shadow: 0 3px 8px rgb(16 24 28 / 6%), 0 16px 44px rgb(16 24 28 / 14%);
+}
+
+:is(.quick-inbox-modal, .card-modal, .board-modal, .board-settings-modal, .project-manager-modal,
+    .privacy-dialog.app-floating-menu, .card-info-modal) {
+  & > header {
+    padding-inline: 16px;
+    border-bottom-color: transparent;
+    background: transparent;
+  }
+  & > header h2 {
+    color: var(--text-primary);
+    font-size: var(--font-title);
+    font-weight: 650;
+    line-height: 1.45;
+  }
+  & > footer {
+    padding-inline: 16px;
+    border-top-color: var(--dialog-edge);
+    background: transparent;
+  }
+  & .modal-body > label { color: var(--dialog-copy); }
+}
+
+:is(.app-dialog-popover, .app-dialog-popover.danger, .card-delete-popover.app-floating-menu,
+    .workspace-create-popover.app-floating-menu, .data-delete-popover, .data-restore-popover) {
+  padding: 14px;
+  gap: 8px;
+  border-color: var(--dialog-edge);
+  border-radius: var(--radius-menu);
+  color: var(--text-primary);
+  background: rgb(from var(--surface-panel) r g b);
+  box-shadow: 0 2px 5px rgb(20 27 32 / 5%), 0 10px 28px rgb(20 27 32 / 12%);
+}
+
+:is(.app-dialog-popover, .card-delete-popover.app-floating-menu, .workspace-create-popover,
+    .data-delete-popover, .data-restore-popover, .remote-workspace-delete-dialog,
+    .project-info-confirm, .board-action-confirm) {
+  & > strong {
+    font-size: var(--font-title) !important;
+    font-weight: 650;
+    line-height: 1.45;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+  & > p:not(.remote-workspace-delete-warning) {
+    font-size: var(--font-body) !important;
+    line-height: 1.6;
+    color: var(--dialog-copy);
+    overflow-wrap: anywhere;
+  }
+}
+
+:is(.board-action-confirm, .project-info-confirm) {
+  padding: 6px;
+  & > p { margin: 6px 0 12px; }
+}
+
+.app-dialog-verification input,
+.board-delete-verification input,
+.data-delete-verification input {
+  min-height: 31px;
+  border-radius: var(--radius-control);
+  border-color: var(--dialog-edge);
+  color: var(--text-primary);
+  background: var(--surface-subtle);
+  &:focus {
+    border-color: var(--control-primary);
+    box-shadow: var(--focus-ring);
+  }
+}
+
+/* Scope action styling to the footer so editor and picker controls stay compact. */
+:is(.app-dialog-popover-actions, .card-delete-popover-actions, .board-action-confirm-buttons,
+    .project-info-confirm > div, .data-delete-popover-actions, .data-restore-popover-actions,
+    .remote-workspace-delete-dialog > footer, .workspace-delete-popover > footer,
+    .privacy-dialog-actions, .card-modal > footer, .board-modal > footer, .board-settings-modal > footer, .project-manager-modal > footer,
+    .card-info-modal > footer) {
+  gap: 7px;
+  flex-wrap: wrap;
+  & > button {
+    min-height: var(--control-height-action);
+    padding: 5px 11px;
+    border-radius: var(--radius-control);
+    font-size: var(--font-control);
+    font-weight: var(--control-weight);
+    line-height: 1.4;
+    box-shadow: none;
+    &:focus-visible { outline: 2px solid var(--control-primary); outline-offset: 2px; }
+    &:disabled { cursor: not-allowed; opacity: var(--control-disabled-opacity); }
+  }
+}
+
+:is(.app-dialog-popover-actions, .card-delete-popover-actions, .data-delete-popover-actions,
+    .data-restore-popover-actions, .remote-workspace-delete-dialog > footer,
+    .workspace-delete-popover > footer, .board-action-confirm-buttons, .project-info-confirm > div) {
+  & > button {
+    border: 0;
+    color: var(--text-primary) !important;
+    background: var(--action-neutral) !important;
+    &:not(.danger, .confirm):enabled:hover {
+      color: var(--control-primary-hover) !important;
+      background: var(--control-soft-hover) !important;
+    }
+    &.confirm, &.danger {
+      color: white !important;
+      background: var(--control-primary) !important;
+      &:enabled:hover { background: var(--control-primary-hover) !important; filter: none; }
+    }
+    &.danger {
+      background: var(--action-danger) !important;
+      &:enabled:hover { background: var(--action-danger-hover) !important; }
+    }
+  }
+}
+
+:is(.app-dialog-popover-actions, .card-delete-popover-actions, .data-delete-popover-actions,
+    .data-restore-popover-actions) {
+  margin-top: 8px;
+  & > button { min-width: 58px; }
+}
+
+/* Calendar creation uses the standard dialog shell and two aligned field columns. */
+.card-modal.calendar-add-card-modal {
+  width: min(440px, 100%);
+  & > .modal-body {
+    padding: 4px 16px 16px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  & :is(.calendar-add-card-assignment, .calendar-add-card-times) {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr));
+    gap: 12px;
+  }
+  & .modal-body select { --field-font: var(--font-control); }
+  & label { min-width: 0; color: var(--dialog-copy); font-weight: 500; }
+  & .calendar-add-card-content textarea { min-height: 78px; }
+  & .calendar-add-card-times input {
+    font-weight: 400;
+    font-size: var(--font-body);
+    padding-inline: 0;
+    min-height: 22px;
+    border-color: transparent;
+    background: transparent;
+    font-variant-numeric: tabular-nums;
+  }
+  & > footer { padding-block: 10px; border-top: none; }
+  & > footer button { min-width: 64px; }
+}

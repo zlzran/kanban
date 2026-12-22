@@ -2,7 +2,7 @@ import { formatLocalized, localize, localizeGeneratedName } from '../../contexts
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { acceleratorFromEvent, canonicalShortcut, formatIndexedShortcut, formatShortcut, indexedShortcutMatches, normalizeIndexedShortcut } from '../../utils/shortcuts'
-import type { ActiveWorkspaceCounts, DataManagementItem, DataManagementLocateTarget, DataManagementRecord, PermanentDeletionImpact, ReminderSystemStatus, RemoteSyncWorkspace, SyncConflictItem, SyncConnectionInfo, SyncProviderType, SyncStatusSummary, WorkspaceSyncSetting } from '../../../../shared/types'
+import type { ActiveWorkspaceCounts, DataManagementItem, DataManagementLocateTarget, DataManagementRecord, PermanentDeletionImpact, ReminderSystemStatus, RemoteSyncWorkspace, SyncConflictItem, SyncConnectionInfo, SyncProviderType, SyncStatusSummary, WorkspaceSnapshotInfo, WorkspaceSyncSetting } from '../../../../shared/types'
 import { DEFAULT_SHORTCUTS, DEFAULT_THEME_PALETTE } from '../../../../shared/constants'
 import { normalizeThemePalette } from '../../../../shared/normalizers'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
@@ -296,10 +296,6 @@ export function ThemeEditorPopover({ palette, initialTitle, editing, onChange, o
           <span>{label}</span><input type="range" min="60" max="100" step="1" value={palette[key]}
             onChange={(event) => update({ [key]: Number(event.target.value) })} /><strong>{palette[key]}</strong>
         </label>)}
-        <label>
-          <span>{localize("圆角", "Corner radius")}</span><input type="range" min="0" max="20" step="1" value={palette.cornerRadius}
-            onChange={(event) => update({ cornerRadius: Number(event.target.value) })} /><strong>{palette.cornerRadius}{localize('px', 'px')}</strong>
-        </label>
       </div>
       <div className="theme-save-row">
         <input autoFocus type="text" maxLength={30} value={title} placeholder={localize("输入主题名称", "Enter theme name")}
@@ -397,6 +393,8 @@ export function SettingsPage({ workspaceSummary, workspaceSummaryHidden, workspa
   const [databaseInfo, setDatabaseInfo] = useState<DatabaseInfo | null>(null)
   const [databaseError, setDatabaseError] = useState('')
   const [backupExporting, setBackupExporting] = useState(false)
+  const [workspaceSnapshots, setWorkspaceSnapshots] = useState<WorkspaceSnapshotInfo[]>([])
+  const [snapshotBusy, setSnapshotBusy] = useState(false)
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState('')
   const [newWorkspaceName, setNewWorkspaceName] = useState('')
   const [newWorkspacePath, setNewWorkspacePath] = useState('')
@@ -673,6 +671,11 @@ export function SettingsPage({ workspaceSummary, workspaceSummaryHidden, workspa
   }, [databaseInfo?.workspaceId])
 
   useEffect(() => {
+    if (activeTab !== 'data' || !databaseInfo?.workspaceId) return
+    void refreshWorkspaceSnapshots()
+  }, [activeTab, databaseInfo?.workspaceId])
+
+  useEffect(() => {
     const switchSettingsTab = (event: KeyboardEvent): void => {
       const target = event.target
       const editingText = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
@@ -874,6 +877,40 @@ export function SettingsPage({ workspaceSummary, workspaceSummaryHidden, workspa
     } finally {
       setBackupExporting(false)
     }
+  }
+
+  async function refreshWorkspaceSnapshots(): Promise<void> {
+    try { setWorkspaceSnapshots(await window.api.listWorkspaceSnapshots()) }
+    catch (error) { console.error('Failed to load workspace snapshots', error); setWorkspaceSnapshots([]) }
+  }
+
+  async function createSnapshot(): Promise<void> {
+    setSnapshotBusy(true)
+    try {
+      await workspaceRepository.flushPendingWrites()
+      await window.api.createWorkspaceSnapshot()
+      await refreshWorkspaceSnapshots()
+      onShowNotice(localize('工作区快照已创建', 'Workspace snapshot created'))
+    } catch (error) {
+      console.error('Failed to create workspace snapshot', error)
+      onShowNotice(localize('无法创建工作区快照，请重试', 'Could not create the workspace snapshot. Try again.'))
+    } finally { setSnapshotBusy(false) }
+  }
+
+  async function restoreSnapshot(snapshot: WorkspaceSnapshotInfo): Promise<void> {
+    if (!window.confirm(formatLocalized('确认恢复“{name}”？当前状态会先自动保存为保护快照。',
+      'Restore “{name}”? The current state will first be saved as a protection snapshot.', { name: snapshot.name }))) return
+    setSnapshotBusy(true)
+    try {
+      await workspaceRepository.flushPendingWrites()
+      await window.api.restoreWorkspaceSnapshot(snapshot.id)
+      await switchDatabase(() => onUseDefault(databaseInfo?.workspaceId))
+      await refreshWorkspaceSnapshots()
+      onShowNotice(localize('工作区快照已恢复', 'Workspace snapshot restored'))
+    } catch (error) {
+      console.error('Failed to restore workspace snapshot', error)
+      onShowNotice(localize('快照恢复失败，当前工作区未被替换', 'Snapshot restore failed. The current workspace was not replaced.'))
+    } finally { setSnapshotBusy(false) }
   }
 
   async function runPurchase(action: 'buy' | 'restore'): Promise<void> {
@@ -1097,6 +1134,19 @@ export function SettingsPage({ workspaceSummary, workspaceSummaryHidden, workspa
             {databaseError && <span className="database-error">{databaseError}</span>}
           </div>
         </div>
+        <section className="workspace-snapshots" aria-label={localize('工作区快照', 'Workspace snapshots')}>
+          <header><div><strong>{localize('工作区快照', 'Workspace snapshots')}</strong>
+            <span>{localize('快照包含数据库和笔记实际引用的图片，可在原空间内恢复。', 'Snapshots contain the database and note images actually referenced by it, and can be restored in place.')}</span></div>
+            <button type="button" className="primary" disabled={switching || snapshotBusy || !databaseInfo}
+              onClick={() => void createSnapshot()}>{snapshotBusy ? localize('正在处理…', 'Working…') : localize('创建快照', 'Create snapshot')}</button></header>
+          <div className="workspace-snapshot-list">
+            {workspaceSnapshots.map((snapshot) => <div className="workspace-snapshot-row" key={snapshot.id}>
+              <div><strong>{snapshot.name}</strong><span>{new Date(snapshot.createdAt).toLocaleString()} · {snapshot.assetCount} {localize('个图片资源', 'image resources')}</span></div>
+              <button type="button" disabled={switching || snapshotBusy} onClick={() => void restoreSnapshot(snapshot)}>{localize('恢复', 'Restore')}</button>
+            </div>)}
+            {!workspaceSnapshots.length && <span className="data-management-empty">{localize('还没有工作区快照', 'No workspace snapshots yet')}</span>}
+          </div>
+        </section>
         {newWorkspaceAnchor && createPortal(<aside className="workspace-create-popover app-floating-menu" style={{
           top: Math.min(window.innerHeight - (workspaceDialogMode === 'create' ? 205 : 150), newWorkspaceAnchor.bottom + 7),
           left: Math.max(8, Math.min(window.innerWidth - 288, newWorkspaceAnchor.right - 280))
@@ -1262,7 +1312,7 @@ export function SettingsPage({ workspaceSummary, workspaceSummaryHidden, workspa
       : activeTab === 'display' ? <div className="settings-panel settings-content-region bottom-docked-surface">
         <section className="theme-settings-block">
           <div className="settings-row theme-selector-row">
-            <div><strong>{localize("主题", "Theme")}</strong><span>{localize("设置应用配色、层级亮度以及看板和卡片圆角", "Set app colors, surface brightness, and board/card corner radius")}</span></div>
+            <div><strong>{localize("主题", "Theme")}</strong><span>{localize("设置应用配色和层级亮度", "Set app colors and surface brightness")}</span></div>
             <div className="theme-selector-control">
               <span className="theme-color-preview" style={{ background: themeSettings.activeThemeId === 'default'
                 ? DEFAULT_THEME_PALETTE.color
@@ -1277,14 +1327,14 @@ export function SettingsPage({ workspaceSummary, workspaceSummaryHidden, workspa
           </div>
           {themeSettings.activeThemeId === 'default' && <div className="theme-summary">
             <span><i style={{ background: DEFAULT_THEME_PALETTE.color }} />{localize('RGB 179, 179, 179', 'RGB 179, 179, 179')}</span>
-            <span>{localize("项目", "Project")}{DEFAULT_THEME_PALETTE.projectBrightness}</span><span>{localize("看板", "Board")}{DEFAULT_THEME_PALETTE.boardBrightness}</span><span>{localize("卡片", "Cards")}{DEFAULT_THEME_PALETTE.cardBrightness}</span><span>{localize("圆角", "Corner radius")}{DEFAULT_THEME_PALETTE.cornerRadius}{localize('px', 'px')}</span>
+            <span>{localize("项目", "Project")}{DEFAULT_THEME_PALETTE.projectBrightness}</span><span>{localize("看板", "Board")}{DEFAULT_THEME_PALETTE.boardBrightness}</span><span>{localize("卡片", "Cards")}{DEFAULT_THEME_PALETTE.cardBrightness}</span>
           </div>}
           {themeSettings.activeThemeId !== 'default' && themeSettings.activeThemeId !== 'custom' && (() => {
             const theme = themeSettings.themes.find((item) => item.id === themeSettings.activeThemeId)
             if (!theme) return null
             const rgb = hexToRgb(theme.color)
             return <div className="theme-summary"><span><i style={{ background: theme.color }} />{formatLocalized('RGB {red}, {green}, {blue}', 'RGB {red}, {green}, {blue}', { red: rgb.r, green: rgb.g, blue: rgb.b })}</span>
-              <span>{localize("项目", "Project")}{theme.projectBrightness}</span><span>{localize("看板", "Board")}{theme.boardBrightness}</span><span>{localize("卡片", "Cards")}{theme.cardBrightness}</span><span>{localize("圆角", "Corner radius")}{theme.cornerRadius}{localize('px', 'px')}</span>
+              <span>{localize("项目", "Project")}{theme.projectBrightness}</span><span>{localize("看板", "Board")}{theme.boardBrightness}</span><span>{localize("卡片", "Cards")}{theme.cardBrightness}</span>
               <div className="theme-actions"><button type="button" onClick={() => onEditTheme(theme.id)}>{localize("编辑", "Edit")}</button>
                 <button type="button" className="danger" onClick={() => onDeleteTheme(theme.id)}>{localize("删除", "Delete")}</button></div></div>
           })()}

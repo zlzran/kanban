@@ -2,7 +2,7 @@
 // Fully self-contained — no reference to app state.
 import { useEffect, useRef, useState } from 'react'
 
-export interface HoverTooltip { text: string; left: number; top: number; above: boolean; rightOfSidebar: boolean }
+export interface HoverTooltip { text: string; left: number; top: number; anchorTop: number; rightOfSidebar: boolean }
 
 export function useHoverTooltip(): HoverTooltip | null {
   const [hoverTooltip, setHoverTooltip] = useState<HoverTooltip | null>(null)
@@ -50,16 +50,13 @@ export function useHoverTooltip(): HoverTooltip | null {
             text,
             left: sidebarRect.right + 8,
             top: rect.top + rect.height / 2,
-            above: false,
+            anchorTop: rect.top,
             rightOfSidebar: true
           })
           hoverTooltipTimerRef.current = null
           return
         }
-        const estimatedWidth = Math.min(280, Math.max(54, text.length * 12 + 16))
-        const left = Math.max(estimatedWidth / 2 + 8, Math.min(window.innerWidth - estimatedWidth / 2 - 8, rect.left + rect.width / 2))
-        const above = rect.bottom + 38 > window.innerHeight
-        setHoverTooltip({ text, left, top: above ? rect.top - 7 : rect.bottom + 7, above, rightOfSidebar: false })
+        setHoverTooltip({ text, left: rect.left + rect.width / 2, top: rect.bottom + 7, anchorTop: rect.top, rightOfSidebar: false })
         hoverTooltipTimerRef.current = null
       }, 1200)
     }

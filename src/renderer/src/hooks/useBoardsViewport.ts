@@ -79,7 +79,11 @@ export function useBoardsViewport(params: UseBoardsViewportParams): void {
           element instanceof HTMLElement &&
           (element.classList.contains('board-column') || element.classList.contains('add-board'))
       )
-      setHasMoreBoardsRight(contentItems.some((element) => element.getBoundingClientRect().right > viewportRect.right + 2))
+      // The trailing add action can occupy an entire column without hiding a kanban.
+      const remainingWidth = viewport.scrollWidth - viewport.clientWidth - viewport.scrollLeft
+      setHasMoreBoardsRight(remainingWidth > 2 && contentItems.some((element) =>
+        element.classList.contains('board-column') && element.getBoundingClientRect().right > viewportRect.right + 2
+      ))
       setHasMoreBoardsBelow(contentItems.some((element) => element.getBoundingClientRect().bottom > viewportRect.bottom + 2))
     }
     const frame = window.requestAnimationFrame(updateOverflow)

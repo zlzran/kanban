@@ -2491,9 +2491,18 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     switching = true
     ctx.setStorageSwitching(true)
     try {
-      window.dispatchEvent(new Event('yishankanban:flush-before-close'))
-      await new Promise<void>(resolve => window.setTimeout(resolve, 0))
-      await workspaceRepository.flushPendingWrites()
+      try {
+        window.dispatchEvent(new Event('yishankanban:flush-before-close'))
+        await new Promise<void>(resolve => window.setTimeout(resolve, 0))
+        await workspaceRepository.flushPendingWrites()
+      } catch (error) {
+        console.error('切换工作空间前仍有修改未保存', error)
+        ctx.showImportantNotice(localize(
+          '当前工作空间仍有修改未保存，无法切换。请重试刚才失败的操作；如果界面已经恢复原设置，请重新加载应用后再试。',
+          'Some changes in the current workspace have not been saved, so the workspace cannot be switched. Retry the failed action; if the previous settings were already restored, reload the app and try again.'
+        ))
+        return null
+      }
       const info = await window.api.getDatabaseInfo()
       const result = mode === 'create' ? await window.api.createWorkspace(value || '', parentDirectory)
         : mode === 'choose' ? await window.api.importWorkspace()

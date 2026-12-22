@@ -1,4 +1,4 @@
-import { AppstoreAddOutlined, EyeInvisibleOutlined, FileTextOutlined, FolderOutlined, MoreOutlined, PlusOutlined, RightOutlined } from '@ant-design/icons'
+import { AppstoreAddOutlined, EyeInvisibleOutlined, FileTextOutlined, FolderOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MoreOutlined, PlusOutlined, RightOutlined } from '../../components/icons/Glyph'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { localize, localizeGeneratedName } from '../../contexts/LanguageContext'
@@ -27,6 +27,7 @@ export interface NotesViewProps {
   onAutoEditCardComplete: () => void
   openBoardMenuId: string | null
   onToggleBoardMenu: (boardId: string) => void
+  onCloseBoardMenu: () => void
   onBatchAddNotes: (boardId: string) => void
   onRequestRenameBoard: (boardId: string) => void
   onSetBoardStatus: (boardId: string, status: 'archived' | 'deleted') => void
@@ -43,7 +44,7 @@ export interface NotesViewProps {
   onReorderBoard: (draggedId: string, targetId: string) => void
 }
 
-export function NotesView({ boards, projects, hasMoreCardsByBoardId, onLoadMoreCards, onLoadMoreChildren, selectedNoteId: controlledSelectedId, onSelectNote, autoEditBoardId, autoEditCardId, onAddBoard, hideEmptyContainers, onToggleHideEmptyContainers, onRenameBoard, onAutoEditBoardComplete, onAutoEditCardComplete, openBoardMenuId, onToggleBoardMenu, onBatchAddNotes, onRequestRenameBoard, onSetBoardStatus, onSetBoardExecutionMode, onSetBoardProject, onAddNote, onAddDirectory, onUpdateNote, onCreateBoundTask, onMoveBoundTask, onOpenVersionHistory, onManageNote, onMoveNote, onReorderBoard }: NotesViewProps): React.JSX.Element {
+export function NotesView({ boards, projects, hasMoreCardsByBoardId, onLoadMoreCards, onLoadMoreChildren, selectedNoteId: controlledSelectedId, onSelectNote, autoEditBoardId, autoEditCardId, onAddBoard, hideEmptyContainers, onToggleHideEmptyContainers, onRenameBoard, onAutoEditBoardComplete, onAutoEditCardComplete, openBoardMenuId, onToggleBoardMenu, onCloseBoardMenu, onBatchAddNotes, onRequestRenameBoard, onSetBoardStatus, onSetBoardExecutionMode, onSetBoardProject, onAddNote, onAddDirectory, onUpdateNote, onCreateBoundTask, onMoveBoundTask, onOpenVersionHistory, onManageNote, onMoveNote, onReorderBoard }: NotesViewProps): React.JSX.Element {
   const notes = useMemo(() => boards.flatMap((board) => board.cards), [boards])
   // Empty containers created during this Notes-view visit stay discoverable
   // after inline editing/selection moves elsewhere. These exemptions are
@@ -136,6 +137,7 @@ export function NotesView({ boards, projects, hasMoreCardsByBoardId, onLoadMoreC
   const loadingExpandedNoteIdsRef = useRef<Set<string>>(new Set())
   const loadedOutlineProjectRef = useRef<string | null>(null)
   const selectedBoard = boards.find((board) => board.id === selectedBoardId) || null
+  const [outlineHidden, setOutlineHidden] = useState(false)
   const [titleDraft, setTitleDraft] = useState(selectedNote?.title || '')
   const [outlineTitleDraft, setOutlineTitleDraft] = useState('')
 
@@ -589,10 +591,16 @@ export function NotesView({ boards, projects, hasMoreCardsByBoardId, onLoadMoreC
     window.addEventListener('mouseup', end, true)
   }
 
-  return <section className="notes-workspace page-content-region">
+  return <section className={`notes-workspace page-content-region${outlineHidden ? ' outline-hidden' : ''}`}>
+    <button type="button" className="notes-outline-toggle" aria-expanded={!outlineHidden}
+      aria-label={outlineHidden ? localize('展开笔记目录', 'Show notes sidebar') : localize('收起笔记目录', 'Hide notes sidebar')}
+      onClick={() => setOutlineHidden(value => !value)}>
+      {outlineHidden ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+    </button>
     <aside className="notes-sidebar" aria-label={localize('笔记目录', 'Notes outline')}>
       <div className="notes-outline" ref={outlineRef}>
         <div className="notes-outline-toolbar" role="toolbar" aria-label={localize('操作和筛选', 'Actions and filters')}>
+          <strong>{localize('笔记', 'Notes')}</strong>
           <button type="button" onClick={onAddBoard} data-tooltip={localize('添加看板', 'Add kanban')}
             aria-label={localize('添加看板', 'Add kanban')}><AppstoreAddOutlined /></button>
           <button type="button" className={hideEmptyContainers ? 'active' : ''} onClick={() => {
@@ -635,7 +643,7 @@ export function NotesView({ boards, projects, hasMoreCardsByBoardId, onLoadMoreC
               { label: localize('添加笔记', 'Add note'), onSelect: () => addNote(board.id) },
               { label: localize('添加目录', 'Add directory'), onSelect: () => addDirectory(board.id) }
             ]} />
-            {!isProjectInboxBoardId(board.id) && <BoardManagementMenu board={board} projects={projects} open={openBoardMenuId === board.id} hideExecutionMode onToggle={() => onToggleBoardMenu(board.id)}
+            {!isProjectInboxBoardId(board.id) && <BoardManagementMenu board={board} projects={projects} open={openBoardMenuId === board.id} hideExecutionMode onToggle={() => onToggleBoardMenu(board.id)} onClose={onCloseBoardMenu}
               onBatchAdd={() => onBatchAddNotes(board.id)} onRename={() => onRequestRenameBoard(board.id)}
               onSetStatus={(status) => onSetBoardStatus(board.id, status)}
               onSetExecutionMode={(mode) => onSetBoardExecutionMode(board.id, mode)}
@@ -726,7 +734,16 @@ export function NotesView({ boards, projects, hasMoreCardsByBoardId, onLoadMoreC
           )}
           onMoveBoundTask={(taskId, parentTaskId) => onMoveBoundTask(
             taskId, selectedNote.boardId, parentTaskId || nearestDirectoryId
-          )} />
+          )} onCreateReferencedNote={async (suggestedTitle) => {
+            const title = suggestedTitle.trim() || localize('未命名笔记', 'Untitled note')
+            if (!title) return null
+            const createdId = onAddNote(selectedNote.boardId, null)
+            if (!createdId) return null
+            const saved = await onUpdateNote(createdId, { title, titleAutoGenerated: false })
+            if (!saved) return null
+            return { targetType: 'note', targetId: createdId, noteId: createdId, title, preview: '',
+              path: [boards.find((board) => board.id === selectedNote.boardId)?.title, title].filter(Boolean).join(' / ') }
+          }} />
       </article> : selectedBoard ? <section className="note-board-card-list">
         <header>{selectedDirectory
           ? <div className="note-container-heading"><FolderOutlined /><strong>{localizeGeneratedName(selectedDirectory.title || '未命名', selectedDirectory.titleAutoGenerated || !selectedDirectory.title)}</strong></div>

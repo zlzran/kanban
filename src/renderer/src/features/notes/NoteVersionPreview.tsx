@@ -24,7 +24,7 @@ export default function NoteVersionPreview({ version }: { version: NoteVersion }
     extensions: [
       StarterKit.configure({ codeBlock: false }),
       CodeBlockLowlight.configure({ lowlight: noteBlockLowlight, defaultLanguage: null }),
-      NoteImage.configure({ allowBase64: false }),
+      NoteImage.configure({ allowBase64: false, inline: true }),
       TaskList,
       BoundTaskItem.configure({ nested: true, HTMLAttributes: { 'data-type': 'taskItem' } }),
       TableKit.configure({ table: { resizable: false } }),

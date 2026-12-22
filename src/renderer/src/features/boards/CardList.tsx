@@ -25,6 +25,23 @@ function SubcardsList({ children, scrollLimited, onReachEnd }: {
   const [maxHeight, setMaxHeight] = useState<number | undefined>()
   const childCount = Children.count(children)
 
+  useEffect(() => {
+    const list = listRef.current
+    if (!list || !scrollLimited) return
+    let hideTimer: number | undefined
+    const showScrollbar = (): void => {
+      list.dataset.scrolling = 'true'
+      window.clearTimeout(hideTimer)
+      hideTimer = window.setTimeout(() => { delete list.dataset.scrolling }, 800)
+    }
+    list.addEventListener('scroll', showScrollbar, { passive: true })
+    return () => {
+      list.removeEventListener('scroll', showScrollbar)
+      window.clearTimeout(hideTimer)
+      delete list.dataset.scrolling
+    }
+  }, [scrollLimited])
+
   const forwardBoundaryWheel = (event: React.WheelEvent<HTMLDivElement>): void => {
     const list = listRef.current
     if (!list || !scrollLimited || event.deltaY === 0) return
@@ -114,6 +131,7 @@ interface CardListProps {
   hasMoreCards?: boolean
   pageLoadResetKey?: string | number
   onLoadMoreCards?: (boardId: string, onSettled?: () => void) => void
+  renderBoardOverflow?: (loading: boolean) => React.ReactNode
   onAssignCard?: (card: BoardCard, targetBoardId: string) => void
   onOpenCardDetails?: (card: BoardCard, anchor: DOMRect) => void
   onAddCard: (boardId: string, parentId?: string | null) => void
@@ -747,7 +765,7 @@ export default function CardList(props: CardListProps): React.JSX.Element {
     </CardItem>
   }
 
-  return <div ref={cardsListRef} className={`cards-list${props.minimal ? ' minimal-cards-list' : ''}${listDropTarget ? ' card-drop-target' : ''}`}
+  return <><div ref={cardsListRef} className={`cards-list${props.minimal ? ' minimal-cards-list' : ''}${listDropTarget ? ' card-drop-target' : ''}`}
     onDragEnter={(event) => {
       if (props.aggregate || !props.dragCardId || event.target !== event.currentTarget) return
       event.preventDefault()
@@ -767,11 +785,13 @@ export default function CardList(props: CardListProps): React.JSX.Element {
       return renderCard(currentCard, props.flat || !cardsById.has(currentCard.parentId || '') ? 0 : 1)
     })}
     {(renderedCards.length < cards.length || props.hasMoreCards) && <AutoLoadMore
-      className="cards-load-more board-level"
+      className={props.renderBoardOverflow ? 'board-page-sentinel' : 'cards-load-more board-level'}
       resetKey={`${renderedCards.length}:${cards.length}:${props.pageLoadResetKey ?? ''}:${rootPageAttempt}`}
       label={localize('正在加载更多卡片', 'Loading more cards')}
       loading={rootPageLoading}
       onLoad={revealMoreCards} />}
     {props.footer}
   </div>
+  {props.renderBoardOverflow?.(rootPageLoading)}
+  </>
 }

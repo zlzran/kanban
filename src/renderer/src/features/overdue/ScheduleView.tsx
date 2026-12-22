@@ -276,9 +276,9 @@ export interface ScheduleViewProps {
   calendarFilter: BoardFilter
   scheduleFilter: BoardFilter
   overdueFilter: BoardFilter
-  overdueProjectIds: Set<string>
-  calendarProjectIds: Set<string>
-  scheduleProjectIds: Set<string>
+  overdueProjectFilter: import('../../domain/projectFilter').ProjectFilterScope
+  calendarProjectFilter: import('../../domain/projectFilter').ProjectFilterScope
+  scheduleProjectFilter: import('../../domain/projectFilter').ProjectFilterScope
   calendarFlaggedOnly: boolean
   scheduleFlaggedOnly: boolean
   overdueFlaggedOnly: boolean
@@ -320,7 +320,7 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     scheduleIndexReady,
     scheduleAnchorDate, onScheduleAnchorDateChange, calendarCursorRequest, onCalendarCursorChange, now, activeProjects, activeTags, collapsed, dragCardId,
     dragCardTargetId, dragCardTargetBoardId, inlineEditingCardId, inlineEditingCardField,
-    childDisplaySelections, calendarFilter, scheduleFilter, overdueFilter, overdueProjectIds, calendarProjectIds, scheduleProjectIds,
+    childDisplaySelections, calendarFilter, scheduleFilter, overdueFilter, overdueProjectFilter: { queryIds: overdueProjectIds }, calendarProjectFilter: { queryIds: calendarProjectIds }, scheduleProjectFilter: { queryIds: scheduleProjectIds },
     calendarFlaggedOnly, scheduleFlaggedOnly, overdueFlaggedOnly, mergeRepeats,
     onScheduleTabChange, onActiveTabChange, onCalendarViewChange, onCalendarFilterChange, onScheduleFilterChange, onOverdueFilterChange, onOverdueProjectIdsChange,
     onCalendarProjectIdsChange, onScheduleProjectIdsChange, onOverdueFlaggedOnlyChange, onMergeRepeatsChange,
@@ -1372,7 +1372,7 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     </header>
     <section className="page-filter-region plan-filter-region" aria-label={localize("计划筛选与操作", "Plan filters and actions")}>
       {scheduleTab === 'overdue' && <OverdueFilterControl compact value={overdueFilter} onChange={onOverdueFilterChange}
-        projects={activeProjects} selectedProjectIds={overdueProjectIds} onProjectChange={onOverdueProjectIdsChange}
+        projects={activeProjects} selectedProjectIds={props.overdueProjectFilter.selectedIds} onProjectChange={onOverdueProjectIdsChange}
         flaggedOnly={overdueFlaggedOnly} onFlaggedOnlyChange={onOverdueFlaggedOnlyChange}
         mergeRepeats={mergeRepeats.overdue} onMergeRepeatsChange={(value) => onMergeRepeatsChange('overdue', value)} />}
       {scheduleTab === 'calendar' && <div className="calendar-toolbar">
@@ -1382,7 +1382,7 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
             <button type="button" className={calendarView === view ? 'active' : ''} aria-pressed={calendarView === view} key={view}
               onClick={() => { onCalendarViewChange(view); setCalendarCursor(startOfDay(new Date())) }}>{label}</button>)}
         </nav>
-          <TagProjectFilter projects={activeProjects} selectedIds={calendarProjectIds} onChange={onCalendarProjectIdsChange} />
+          <TagProjectFilter projects={activeProjects} selectedIds={props.calendarProjectFilter.selectedIds} onChange={onCalendarProjectIdsChange} />
           <MergeRepeatsButton value={mergeRepeats.calendar} onChange={(value) => onMergeRepeatsChange('calendar', value)} />
           <button type="button" className={calendarFlaggedOnly ? 'overdue-flag-filter selected' : 'overdue-flag-filter'}
             aria-pressed={calendarFlaggedOnly} data-tooltip={calendarFlaggedOnly ? localize('显示全部日历任务', 'Show all calendar tasks') : localize('只显示重要的日历任务', 'Show important calendar tasks only')}
@@ -1409,7 +1409,7 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
       </div>}
       {scheduleTab === 'schedule' && <section className="overdue-display-bar compact">
         <div className="schedule-summary"><strong>{agendaTotal}</strong><span>{scheduleLoading ? localize("项日程，正在加载", "scheduled items, loading") : localize("项日程", "scheduled items")}</span></div>
-        <div className="overdue-display-action"><TagProjectFilter projects={activeProjects} selectedIds={scheduleProjectIds} onChange={onScheduleProjectIdsChange} />
+        <div className="overdue-display-action"><TagProjectFilter projects={activeProjects} selectedIds={props.scheduleProjectFilter.selectedIds} onChange={onScheduleProjectIdsChange} />
           <MergeRepeatsButton value={mergeRepeats.schedule} onChange={(value) => onMergeRepeatsChange('schedule', value)} />
           <button type="button" className={scheduleFlaggedOnly ? 'overdue-flag-filter selected' : 'overdue-flag-filter'}
             aria-pressed={scheduleFlaggedOnly} data-tooltip={scheduleFlaggedOnly ? localize('显示全部日程任务', 'Show all scheduled tasks') : localize('只显示重要的日程任务', 'Show important scheduled tasks only')}

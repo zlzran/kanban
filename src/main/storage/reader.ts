@@ -51,42 +51,54 @@ export function searchNoteReferenceTargets(queryValue: unknown, limitValue: unkn
   if (!query) return []
   const target = currentDatabase()
   const blocks = query.length >= 3 ? target.prepare(`
-    SELECT f.block_id, f.note_id, f.text_preview, c.title
+    SELECT f.block_id, f.note_id, nb.text_preview, nb.block_name, c.title,
+      trim(COALESCE(p.title || ' / ', '') || kb.title || ' / ' || c.title) AS path
     FROM note_blocks_fts f
+    JOIN note_blocks nb ON nb.block_id = f.block_id
     JOIN cards c ON c.id = f.note_id
+    JOIN boards kb ON kb.id = c.board_id
+    LEFT JOIN projects p ON p.id = kb.project_id
     WHERE note_blocks_fts MATCH ?
       AND c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL
     ORDER BY rank LIMIT ?
   `).all(`"${query.replaceAll('"', '""')}"`, blockLimit) as unknown as Array<{
-    block_id: string; note_id: string; text_preview: string; title: string
+    block_id: string; note_id: string; text_preview: string; block_name: string; title: string; path: string
   }> : target.prepare(`
-    SELECT b.block_id, b.note_id, b.text_preview, c.title
-    FROM note_blocks b JOIN cards c ON c.id = b.note_id
-    WHERE b.text_preview LIKE ? ESCAPE '\\'
+    SELECT nb.block_id, nb.note_id, nb.text_preview, nb.block_name, c.title,
+      trim(COALESCE(p.title || ' / ', '') || kb.title || ' / ' || c.title) AS path
+    FROM note_blocks nb JOIN cards c ON c.id = nb.note_id
+    JOIN boards kb ON kb.id = c.board_id
+    LEFT JOIN projects p ON p.id = kb.project_id
+    WHERE (nb.text_preview LIKE ? ESCAPE '\\' OR nb.block_name LIKE ? ESCAPE '\\'
+      OR nb.aliases_json LIKE ? ESCAPE '\\' OR nb.memo LIKE ? ESCAPE '\\')
       AND c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL
-    ORDER BY c.updated_at DESC, b.note_id, b.sort LIMIT ?
-  `).all(`%${query.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}%`, blockLimit) as unknown as Array<{
-    block_id: string; note_id: string; text_preview: string; title: string
+    ORDER BY c.updated_at DESC, nb.note_id, nb.sort LIMIT ?
+  `).all(...Array(4).fill(`%${query.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}%`), blockLimit) as unknown as Array<{
+    block_id: string; note_id: string; text_preview: string; block_name: string; title: string; path: string
   }>
   const results: NoteReferenceTarget[] = blocks.map((row) => ({
-    targetType: 'note_block', targetId: row.block_id, noteId: row.note_id, title: row.title, preview: row.text_preview
+    targetType: 'note_block', targetId: row.block_id, noteId: row.note_id,
+    title: row.block_name || row.title, preview: row.text_preview, path: row.path
   }))
   if (results.length < limit) {
     const cards = target.prepare(`
-      SELECT c.id, c.title, c.content, c.card_type
+      SELECT c.id, c.title, c.content, c.card_type,
+        trim(COALESCE(p.title || ' / ', '') || kb.title || ' / ' || c.title) AS path
       FROM cards_fts f JOIN cards c ON c.rowid = f.rowid
+      JOIN boards kb ON kb.id = c.board_id
+      LEFT JOIN projects p ON p.id = kb.project_id
       WHERE cards_fts MATCH ? AND c.deleted_at IS NULL AND c.lifecycle_status = 'normal'
         AND c.note_archived_at IS NULL AND c.status <> 'deleted'
       ORDER BY c.updated_at DESC LIMIT ?
     `).all(`"${query.replaceAll('"', '""')}"`, limit - results.length) as unknown as Array<{
-      id: string; title: string; content: string; card_type: string
+      id: string; title: string; content: string; card_type: string; path: string
     }>
     results.push(...cards.map((row) => ({
       targetType: row.card_type === 'note' ? 'note' as const : 'card' as const,
       targetId: row.id,
       noteId: row.card_type === 'note' ? row.id : null,
       title: row.title,
-      preview: row.content.slice(0, 180)
+      preview: row.content.slice(0, 180), path: row.path
     })))
   }
   return results
@@ -98,11 +110,14 @@ export function loadEntityBacklinks(targetTypeValue: unknown, targetIdValue: unk
   const noteAggregate = targetTypeValue === 'note'
   return currentDatabase().prepare(`SELECT r.source_type, r.source_id, r.source_note_id, r.target_type, r.target_id,
       r.reference_kind, COALESCE(note.title, source_card.title, '') AS source_title,
-      COALESCE(source_block.text_preview, source_card.content, '') AS source_preview
+      COALESCE(source_block.text_preview, source_card.content, '') AS source_preview,
+      source_board.title AS source_board_title, source_project.title AS source_project_title
     FROM entity_references r
     LEFT JOIN note_blocks source_block ON r.source_type = 'note_block' AND source_block.block_id = r.source_id
     LEFT JOIN cards note ON note.id = r.source_note_id
     LEFT JOIN cards source_card ON r.source_type = 'card' AND source_card.id = r.source_id
+    LEFT JOIN boards source_board ON source_board.id = COALESCE(note.board_id, source_card.board_id)
+    LEFT JOIN projects source_project ON source_project.id = source_board.project_id
     WHERE (r.target_type = ? AND r.target_id = ?)
       OR (? = 1 AND r.target_type = 'note_block' AND r.target_id IN (SELECT block_id FROM note_blocks WHERE note_id = ?))
     ORDER BY r.created_at DESC LIMIT 200`)
@@ -118,7 +133,9 @@ export function loadEntityBacklinks(targetTypeValue: unknown, targetIdValue: unk
           || row.reference_kind === 'supporting_note' || row.reference_kind === 'outcome_note'
           || row.reference_kind === 'related' ? row.reference_kind : 'inline',
         sourceTitle: String(row.source_title || ''),
-        sourcePreview: String(row.source_preview || '')
+        sourcePreview: String(row.source_preview || ''),
+        sourcePath: [row.source_project_title, row.source_board_title, row.source_title]
+          .filter((value) => typeof value === 'string' && value).join(' / ')
       }
     })
 }
@@ -204,6 +221,7 @@ export function resolveReferenceTarget(targetTypeValue: unknown, targetIdValue: 
   const targetType = targetTypeValue
   const row = currentDatabase().prepare(`SELECT c.id, c.title, c.content, c.card_type, c.lifecycle_status,
       c.deleted_at, c.note_archived_at, b.id AS board_id, b.project_id, b.status AS board_status,
+      p.title AS project_title, b.title AS board_title,
       p.archived_at AS project_archived_at, p.deleted_at AS project_deleted_at,
       nb.block_id, nb.text_preview AS block_preview
     FROM cards c
@@ -221,6 +239,7 @@ export function resolveReferenceTarget(targetTypeValue: unknown, targetIdValue: 
     targetType, targetId: targetIdValue, cardId: String(row.id), noteId: cardKind === 'note' ? String(row.id) : null,
     blockId: targetType === 'note_block' ? targetIdValue : null, title: String(row.title || ''),
     content: targetType === 'note_block' ? String(row.block_preview || '') : String(row.content || ''),
+    path: [row.project_title, row.board_title, row.title].filter((value) => typeof value === 'string' && value).join(' / '),
     projectId: row.project_id == null ? null : String(row.project_id), boardId: String(row.board_id), cardKind,
     lifecycle: deleted ? 'deleted' : archived ? 'archived' : 'active', navigable: !deleted && !archived
   }
@@ -1927,7 +1946,12 @@ export function searchFocusAllocationTargets(queryValue: unknown, projectIdsValu
       AND p.deleted_at IS NULL AND p.archived_at IS NULL AND b.project_id ${projectFilter} ${needle ? "AND b.title LIKE ? ESCAPE '\\'" : ''}
     ORDER BY b.updated_at DESC, b.id LIMIT ?
   `).all(INBOX_BOARD_ID, ...projectIds, ...(needle ? [like] : []), limit) as unknown as FocusAllocationTarget[])
-  rows.push(...target.prepare(`
+  // The first request populates only the project/kanban selectors. Card choices
+  // are an optional drill-down and must stay behind an explicit kanban id: the
+  // recurrence eligibility predicate below is intentionally exact, but can be
+  // expensive across a large workspace and used to block the main process just
+  // as the user confirmed the end of a focus session.
+  if (boardId) rows.push(...target.prepare(`
     SELECT c.id, 'card' AS type, c.title, c.title_auto_generated AS titleAutoGenerated,
       NULLIF(b.project_id, '') AS projectId, p.title AS projectTitle, c.board_id AS boardId, b.title AS boardTitle, c.updated_at AS updatedAt
     FROM cards c JOIN boards b ON b.id = c.board_id LEFT JOIN projects p ON p.id = b.project_id
@@ -1962,10 +1986,10 @@ export function searchFocusAllocationTargets(queryValue: unknown, projectIdsValu
         WHEN c.kind = 'note' THEN 'note' ELSE 'task' END) = 'task'
       AND b.deleted_at IS NULL AND b.status NOT IN ('archived', 'deleted')
       AND (b.project_id = '' ${projectFilter ? `OR (b.project_id ${projectFilter} AND p.deleted_at IS NULL AND p.archived_at IS NULL)` : ''})
-      ${boardId ? 'AND c.board_id = ?' : ''}
+      AND c.board_id = ?
       ${needle ? "AND c.title LIKE ? ESCAPE '\\'" : ''}
     ORDER BY c.updated_at DESC, c.id LIMIT ? OFFSET ?
-  `).all(...(projectFilter ? projectIds : []), ...(boardId ? [boardId] : []), ...(needle ? [like] : []), limit, boardId ? offset : 0) as unknown as FocusAllocationTarget[])
+  `).all(...(projectFilter ? projectIds : []), boardId, ...(needle ? [like] : []), limit, offset) as unknown as FocusAllocationTarget[])
   const normalized = rows.map((row) => ({ ...row, titleAutoGenerated: Boolean(row.titleAutoGenerated) }))
   if (!needle) {
     // The empty query also powers the hierarchical assignment selectors. Keep

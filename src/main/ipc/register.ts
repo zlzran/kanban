@@ -454,9 +454,14 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
   ipcMain.handle('boards:save-page-navigation', (_event, navigation: unknown) => storage.savePageNavigation(navigation))
 
   ipcMain.handle('boards:patch-page-filter-settings', async (_event, patch: unknown) => {
-    const nowSettingsPatch = patch && typeof patch === 'object' && !Array.isArray(patch)
-      && Object.keys(patch as Record<string, unknown>).some((key) => key === 'nowSkippedUntil' || key === 'nowTodayDate' || key === 'nowTodayCardIds' || key === 'nowBoardHeights' || key === 'nowPrimaryCardId' || key === 'nowPrimaryExpiresAt')
-    if (nowSettingsPatch) return storage.patchPageFilterSettings(patch)
+    const localSettingsPatch = patch && typeof patch === 'object' && !Array.isArray(patch)
+      && Object.keys(patch as Record<string, unknown>).some((key) => key === 'nowSkippedUntil' || key === 'nowTodayDate' || key === 'nowTodayCardIds' || key === 'nowBoardHeights' || key === 'nowPrimaryCardId' || key === 'nowPrimaryExpiresAt'
+        || key === 'projectFocusEnabled' || key === 'projectFocusIds' || key === 'focusedProjectFilters'
+        || key === 'habitProjectIds' || key === 'sidebarOrder' || key === 'sidebarPinned')
+    // These local navigation settings predate the kernel app-state field
+    // whitelist. Keep their narrow writes on SQLite so an older bundled kernel
+    // cannot reject them and make the renderer roll back the interaction.
+    if (localSettingsPatch) return storage.patchPageFilterSettings(patch)
     if (capabilities.kernelWriter && patch && typeof patch === 'object' && !Array.isArray(patch)) try { return await capabilities.kernelWriter.patchAppState('page_filter_settings', patch as Record<string, unknown>) } catch(error) { console.error('[kernel] page filter settings fallback',error) }
     return storage.patchPageFilterSettings(patch)
   })
@@ -504,6 +509,8 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
   ipcMain.handle('notes:save-outline-folds', (_event, projectId: unknown, folds: unknown) => storage.saveNotesOutlineFolds(projectId, folds))
   ipcMain.handle('notes:load-block-folds', (_event, noteId: unknown) => storage.loadNoteBlockFolds(noteId))
   ipcMain.handle('notes:save-block-folds', (_event, noteId: unknown, blockIds: unknown) => storage.saveNoteBlockFolds(noteId, blockIds))
+  ipcMain.handle('notes:load-recent-references', () => storage.loadRecentNoteReferences())
+  ipcMain.handle('notes:save-recent-references', (_event, targets: unknown) => storage.saveRecentNoteReferences(targets))
   ipcMain.handle('notes:load-block-document', async (_event, noteId: unknown) => {
     if (capabilities.kernelWriter && typeof noteId === 'string') {
       try {
@@ -526,7 +533,7 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
   })
   ipcMain.handle('notes:set-version-pinned', (_event, noteId: unknown, versionId: unknown, pinned: unknown) => storage.setNoteVersionPinned(noteId, versionId, pinned))
   ipcMain.handle('notes:delete-version', (_event, noteId: unknown, versionId: unknown) => storage.deleteNoteVersion(noteId, versionId))
-  ipcMain.handle('notes:search-reference-targets', async (_event, query: unknown, limit: unknown) => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.searchReferenceTargets(String(query??''),Number(limit))}catch(error){console.error('[kernel] reference search fallback',error)}return storage.searchNoteReferenceTargets(query,limit)})
+  ipcMain.handle('notes:search-reference-targets', (_event, query: unknown, limit: unknown) => storage.searchNoteReferenceTargets(query, limit))
   ipcMain.handle('notes:load-backlinks', async (_event, targetType: unknown, targetId: unknown) => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadBacklinks(targetType as 'note'|'note_block'|'card',String(targetId??''))}catch(error){console.error('[kernel] backlinks fallback',error)}return storage.loadEntityBacklinks(targetType,targetId)})
   ipcMain.handle('cards:load-references', async (_event, cardId: unknown) => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.loadCardReferences(String(cardId??''))}catch(error){console.error('[kernel] card references fallback',error)}return storage.loadCardReferences(cardId)})
   ipcMain.handle('references:resolve-target', async (_event, targetType: unknown, targetId: unknown) => {if(capabilities.kernelWriter)try{return await capabilities.kernelWriter.resolveReference(targetType as 'note'|'note_block'|'card',String(targetId??''))}catch(error){console.error('[kernel] reference resolve fallback',error)}return storage.resolveReferenceTarget(targetType,targetId)})
@@ -558,7 +565,8 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
           ...affected.map((entityId) => ({ entityType: 'card' as const, entityId, operation: 'patch' as const,
             fields: ['sourceNoteId', 'sourceNoteBlockId', 'sourceNoteMissing'] }))
         ])
-        return { ...result, ...(affected.length ? { affectedSourceTaskIds: affected } : {}) }
+        const card = storage.loadCardContext(noteId)?.board.cards.find((candidate) => candidate.id === noteId)
+        return { ...result, ...(card ? { card } : {}), ...(affected.length ? { affectedSourceTaskIds: affected } : {}) }
       } catch (error) {
         console.error('[kernel] note document save fallback', error)
       }
@@ -874,6 +882,19 @@ export function registerIpcHandlers(capabilities: IpcCapabilities): void {
     if (result.canceled || !result.filePath) return false
     await storage.exportCurrentWorkspace(result.filePath)
     return true
+  })
+  ipcMain.handle('workspace:list-snapshots', () => storage.listWorkspaceSnapshots())
+  ipcMain.handle('workspace:create-snapshot', (_event, name: unknown) => {
+    if (name !== undefined && typeof name !== 'string') throw new TypeError('Invalid workspace snapshot name')
+    return storage.createWorkspaceSnapshot(name)
+  })
+  ipcMain.handle('workspace:restore-snapshot', async (_event, id: unknown) => {
+    if (typeof id !== 'string') throw new TypeError('Invalid workspace snapshot id')
+    capabilities.suspendSyncTransport()
+    try {
+      const state = await storage.restoreWorkspaceSnapshot(id)
+      return { info: storage.getDatabaseInfo(), state }
+    } finally { rebindSyncInBackground() }
   })
 
   ipcMain.handle('database:reveal', () => {

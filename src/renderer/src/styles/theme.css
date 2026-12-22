@@ -1,14 +1,12 @@
 /* Shared theme contract for every board-like surface, including aggregate pages. */
 :root {
-  --app-button-height: 28px;
-  --app-button-radius: 7px;
-  --app-button-color: var(--primary);
-  --app-button-bg: color-mix(in srgb, var(--primary) 11%, white);
-  --app-button-hover-bg: color-mix(in srgb, var(--primary) 18%, white);
+  --app-button-color: var(--control-quiet);
+  --app-button-bg: var(--control-soft);
+  --app-button-hover-bg: var(--control-soft-hover);
 }
 
-button { font-family: inherit; transition: color .14s ease, background-color .14s ease, border-color .14s ease, box-shadow .14s ease; }
-button:focus-visible { outline: 2px solid color-mix(in srgb, var(--primary) 42%, transparent); outline-offset: 2px; }
+button { font-family: inherit; transition: color var(--motion-fast) var(--ease-standard), var(--control-transition); }
+button:focus-visible { outline: var(--control-outline); outline-offset: 2px; }
 :where(.primary-button, .secondary-button, .database-actions button, .workspace-create-popover footer button,
   .app-dialog-popover-actions button, .data-restore-button, .data-delete-button,
   .data-restore-popover-actions button, .data-delete-popover-actions button, .theme-actions button) {
@@ -17,13 +15,12 @@ button:focus-visible { outline: 2px solid color-mix(in srgb, var(--primary) 42%,
   font-size: var(--font-control);
 }
 
-.themed-board-surface,
-.add-board {
-  border-radius: var(--surface-radius) !important;
+:where(.themed-board-surface, .add-board) {
+  border-radius: var(--radius-lg);
 }
 
-.themed-card-surface {
-  border-radius: var(--surface-radius) !important;
+:where(.themed-card-surface) {
+  border-radius: var(--radius-md);
 }
 
 .surface-preview-enabled .themed-board-surface:not(.drag-target):not(.card-drop-target) {
@@ -54,12 +51,12 @@ button:focus-visible { outline: 2px solid color-mix(in srgb, var(--primary) 42%,
  */
 .app-floating-menu {
   font-size: var(--floating-menu-font-size) !important;
-  border: 1px solid var(--control-border, var(--border, #d8e1de));
-  border-radius: 9px;
-  color: var(--text, #34413d);
+  border: 1px solid var(--control-border, var(--border-control));
+  border-radius: var(--radius-menu);
+  color: var(--text-primary);
   background: #fff !important;
-  background: rgb(from var(--surface, #fff) r g b) !important;
-  box-shadow: 0 14px 34px rgba(34, 45, 42, .2);
+  background: rgb(from var(--surface-panel) r g b) !important;
+  box-shadow: var(--shadow-menu);
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
@@ -103,11 +100,11 @@ body > .app-floating-menu {
 /* Unified control palette: controls follow the active app/theme color unless
    their meaning is explicitly destructive, disabled, or intentionally muted. */
 :root {
-  --control-primary: #168f83;
-  --control-primary-hover: #0d746a;
-  --control-soft: color-mix(in srgb, var(--control-primary) 11%, white);
-  --control-soft-hover: color-mix(in srgb, var(--control-primary) 18%, white);
-  --control-quiet: color-mix(in srgb, var(--control-primary) 72%, #52615e);
+  --control-primary: var(--primary);
+  --control-primary-hover: var(--primary-hover, var(--primary));
+  --control-soft: color-mix(in srgb, var(--control-primary) 11%, var(--surface-panel));
+  --control-soft-hover: color-mix(in srgb, var(--control-primary) 18%, var(--surface-panel));
+  --control-quiet: color-mix(in srgb, var(--control-primary) 72%, var(--text-secondary));
   --control-border: color-mix(in srgb, var(--control-primary) 30%, var(--border));
   --control-focus-ring: color-mix(in srgb, var(--control-primary) 17%, transparent);
 }
@@ -178,7 +175,7 @@ body > .app-floating-menu {
 
 :is(
   .icon-button:not(.danger),
-  .card-action-button:not(.due-button),
+  .card-action-button:not(.due-button):not(.danger),
   .board-display-button,
   .overdue-display-button,
   .boards-overflow-button,
@@ -222,14 +219,10 @@ body > .app-floating-menu {
 
 :is(input, select, textarea):focus {
   border-color: var(--control-border) !important;
-  box-shadow: 0 0 0 3px var(--control-focus-ring) !important;
+  box-shadow: var(--focus-ring) !important;
 }
 
 :is(input[type='checkbox'], input[type='radio'], input[type='range']) { accent-color: var(--control-primary) !important; }
-
-button:focus-visible {
-  outline-color: color-mix(in srgb, var(--control-primary) 48%, transparent);
-}
 
 :is(
   .switch-control.active,
@@ -281,6 +274,6 @@ button:focus-visible {
 :is(button, input, select, textarea):disabled,
 button[aria-disabled='true'] {
   filter: saturate(.35);
-  opacity: .48;
+  opacity: var(--control-disabled-opacity);
   cursor: not-allowed;
 }

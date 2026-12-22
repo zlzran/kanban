@@ -99,8 +99,7 @@ export function useAppBootstrap(params: UseAppBootstrapParams): void {
   // Font offset CSS variable driven by the display settings font size.
   useEffect(() => {
     const fontSize = state?.displaySettings.fontSize || 'medium'
-    const offset = fontSize === 'small' ? 0 : fontSize === 'large' ? 2 : fontSize === 'extra-large' ? 4 : 1
-    document.documentElement.style.setProperty('--font-offset', `${offset}px`)
+    document.documentElement.dataset.fontSize = fontSize
   }, [state?.displaySettings.fontSize])
 
   // Quick-inbox window produced a card from outside the main window's state tree.

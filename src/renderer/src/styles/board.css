@@ -104,7 +104,7 @@ body.resizing-board, body.resizing-board * { cursor: ns-resize !important; user-
 .board-action-confirm-buttons button:disabled { opacity: .45; cursor: not-allowed; }
 
 .cards-list { container-type: inline-size; min-height: 70px; flex: 0 1 auto; display: flex; flex-direction: column; align-items: stretch; gap: 7px; padding: 8px; overflow-x: hidden; overflow-y: auto; overflow-anchor: none; scrollbar-width: none; }
-.boards-stage .cards-list { gap: var(--layout-card-gap, 7px); padding: var(--layout-card-inset, 8px); }
+.boards-stage .cards-list { gap: var(--layout-card-gap, var(--task-gap)); padding: var(--layout-card-inset, 8px); }
 .cards-list.card-drop-target { background: color-mix(in srgb, var(--control-primary) 4.5%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--control-primary) 18%, transparent); }
 .cards-list::-webkit-scrollbar { display: none; }
 .add-card.virtual-placeholder { height: 26px; min-height: 26px; flex: 0 0 26px; margin: 0; padding: 0; overflow: hidden; border: 0; visibility: hidden; pointer-events: none; }

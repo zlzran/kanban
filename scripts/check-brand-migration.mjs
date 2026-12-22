@@ -8,6 +8,7 @@ const ignoredDirectories = new Set(['.git', 'node_modules', 'out', 'release', '.
 const textExtensions = new Set(['.c', '.cc', '.css', '.go', '.h', '.html', '.json', '.md', '.mjs', '.pbxproj', '.plist', '.sh', '.swift', '.toml', '.ts', '.tsx', '.xcconfig', '.xcscheme'])
 const legacyPattern = /\bVistask\b|(?<![a-z])cardex(?![a-z])/gi
 const compatibilityFiles = new Set([
+  'scripts/recover-missing-note-documents.mjs',
   'src/main/storage/databaseManager.ts',
   'src/main/storage/schema.ts',
   'tests/contracts/brandInboxMigration.test.ts'

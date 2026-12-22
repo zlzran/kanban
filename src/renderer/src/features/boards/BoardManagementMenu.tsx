@@ -6,12 +6,13 @@ import { formatLocalized, localize, localizeGeneratedName } from '../../contexts
 import { cardCountDescription } from '../../domain/deletionImpact'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
 
-export function BoardManagementMenu({ board, projects, open, hideExecutionMode = false, onToggle, onBatchAdd, onAddDirectory, onRename, onSetStatus, onSetExecutionMode, onSetProject }: {
+export function BoardManagementMenu({ board, projects, open, hideExecutionMode = false, onToggle, onClose, onBatchAdd, onAddDirectory, onRename, onSetStatus, onSetExecutionMode, onSetProject }: {
   board: Board
   projects: Project[]
   open: boolean
   hideExecutionMode?: boolean
   onToggle: () => void
+  onClose: () => void
   onBatchAdd: () => void
   onAddDirectory?: () => void
   onRename: () => void
@@ -55,11 +56,20 @@ export function BoardManagementMenu({ board, projects, open, hideExecutionMode =
     if (!open) return
     const close = (event: PointerEvent): void => {
       const target = event.target as Node
-      if (!rootRef.current?.contains(target) && !popoverRef.current?.contains(target)) onToggle()
+      if (!rootRef.current?.contains(target) && !popoverRef.current?.contains(target)) onClose()
     }
     document.addEventListener('pointerdown', close, true)
     return () => document.removeEventListener('pointerdown', close, true)
-  }, [onToggle, open])
+  }, [onClose, open])
+
+  useEffect(() => {
+    if (!open) return
+    const closeOnEscape = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') onClose()
+    }
+    document.addEventListener('keydown', closeOnEscape)
+    return () => document.removeEventListener('keydown', closeOnEscape)
+  }, [onClose, open])
 
   useLayoutEffect(() => {
     if (!open) return
@@ -89,7 +99,7 @@ export function BoardManagementMenu({ board, projects, open, hideExecutionMode =
   return <div className="board-menu" ref={rootRef}>
     <button ref={buttonRef} className={open ? 'icon-button active' : 'icon-button'} onClick={onToggle}
       title={localize('看板管理', 'Kanban management')} aria-label={localize('看板管理', 'Kanban management')}><MoreIcon /></button>
-    {open && createPortal(<div ref={popoverRef} className="filter-popover app-floating-menu app-floating-menu-portal" style={position}>
+    {open && createPortal(<div ref={popoverRef} className="filter-popover kanban-actions app-floating-menu app-floating-menu-portal" style={position}>
       {pendingAction ? <div className="board-action-confirm">
         <strong>{pendingAction === 'delete' ? localize('确认删除看板', 'Confirm deleting kanban') : localize('确认归档看板', 'Confirm kanban archiving')}</strong>
         <p>{pendingAction === 'delete'
@@ -124,7 +134,6 @@ export function BoardManagementMenu({ board, projects, open, hideExecutionMode =
         {onAddDirectory && <button className="board-menu-action" onClick={() => { onToggle(); onAddDirectory() }}>{localize('新建目录', 'New directory')}</button>}
         <button className="board-menu-action" onClick={() => { onToggle(); onBatchAdd() }}>{localize('批量添加', 'Batch add')}</button>
         <button className="board-menu-action" onClick={onRename}>{localize('重命名看板', 'Rename kanban')}</button>
-        <button className="board-menu-action danger" onClick={() => { setDeleteVerification(''); setPendingAction('delete') }}>{localize('删除看板', 'Delete kanban')}</button>
         <button className="board-menu-action" onClick={() => setPendingAction('archive')}>{localize('归档看板', 'Archive kanban')}</button>
         <button className={`board-menu-action${moveOpen ? ' selected' : ''}`} onClick={() => setMoveOpen((value) => !value)} aria-expanded={moveOpen}>{localize('移动到项目', 'Move to project')}</button>
         {moveOpen && <div className="board-move-panel">
@@ -136,6 +145,7 @@ export function BoardManagementMenu({ board, projects, open, hideExecutionMode =
             onSetProject(moveProjectId); onToggle()
           }}>{localize('移动', 'Move')}</button>
         </div>}
+        <button className="board-menu-action danger" onClick={() => { setDeleteVerification(''); setPendingAction('delete') }}>{localize('删除看板', 'Delete kanban')}</button>
       </>}
     </div>, document.body)}
   </div>

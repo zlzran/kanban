@@ -18,6 +18,7 @@ const cardWriteTails = new Map<string, Promise<BoardCard | undefined>>()
 // the previous write's promise has already left the active tail map.
 const latestWrittenCards = new Map<string, BoardCard>()
 const noteWriteTails = new Map<string, Promise<StoredNoteDocument>>()
+const latestWrittenNoteRevisions = new Map<string, number>()
 
 function trackWrite<T>(write: Promise<T>, key?: string): Promise<T> {
   return writeBarrier.track(write, key)
@@ -35,6 +36,7 @@ async function flushPendingWrites(): Promise<void> {
 export function resetWorkspaceWriteCache(): void {
   workspaceGeneration++
   latestWrittenCards.clear()
+  latestWrittenNoteRevisions.clear()
   cardWriteTails.clear()
   noteWriteTails.clear()
   window.dispatchEvent(new Event('yishankanban:workspace-switched'))
@@ -66,6 +68,7 @@ function enqueueStructuralWrite(ids: string[], kind: 'positions' | 'delete-cards
     if (kind === 'delete-cards') {
       for (const id of keys) {
         latestWrittenCards.delete(id)
+        latestWrittenNoteRevisions.delete(id)
       }
       return
     }
@@ -136,7 +139,7 @@ function enqueueNoteDocumentWrite(noteId: string, input: SaveNoteBlockDocumentIn
     const own = editorSession && editorRevisions.get(editorSession)
     const committed = editorSession
       ? own && own.noteId === noteId && own.generation === generation ? own.revision : undefined
-      : latest?.revision
+      : latest?.revision ?? latestWrittenNoteRevisions.get(noteId)
     const expectedRevision = committed === undefined ? input.expectedRevision : Math.max(committed, input.expectedRevision ?? 0)
     return window.api.saveNoteBlockDocument(noteId, { ...input, expectedRevision })
   })
@@ -145,10 +148,32 @@ function enqueueNoteDocumentWrite(noteId: string, input: SaveNoteBlockDocumentIn
   void tracked.finally(() => {
     if (noteWriteTails.get(noteId) === tracked) noteWriteTails.delete(noteId)
   }).catch(() => undefined)
-  return tracked.then(saved => {
-    if (generation === workspaceGeneration && editorSession) editorRevisions.set(editorSession, { generation, noteId, revision: saved.revision })
+  const cardTail = tracked.then((saved) => {
+    if (!saved.card) throw new Error('Saved note did not return its owning card')
+    return generation === workspaceGeneration ? rememberCommittedCard(saved.card) : saved.card
+  })
+  cardWriteTails.set(noteId, cardTail)
+  void cardTail.finally(() => {
+    if (cardWriteTails.get(noteId) === cardTail) cardWriteTails.delete(noteId)
+  }).catch(() => undefined)
+  return tracked.then((saved) => {
+    if (generation === workspaceGeneration) {
+      if (editorSession) editorRevisions.set(editorSession, { generation, noteId, revision: saved.revision })
+      latestWrittenNoteRevisions.set(noteId, saved.revision)
+      window.dispatchEvent(new CustomEvent('yishankanban:note-document-saved', {
+        detail: { noteId, revision: saved.revision }
+      }))
+    }
+    if (saved.card) publishCommittedCards([saved.card], generation)
     return saved
   })
+}
+
+async function loadNoteDocument(noteId: string): Promise<StoredNoteDocument> {
+  const generation = workspaceGeneration
+  const document = await window.api.loadNoteDocument(noteId)
+  if (generation === workspaceGeneration) latestWrittenNoteRevisions.set(noteId, document.revision)
+  return document
 }
 
 function enqueueCardBatchWrite<T extends CardMutationBatchResult>(
@@ -273,7 +298,9 @@ export const workspaceRepository: WorkspaceRepository = {
   saveNotesOutlineFolds: (projectId, folds) => trackWrite(window.api.saveNotesOutlineFolds(projectId, folds), `outline-folds:${projectId}`),
   loadNoteBlockFolds: (noteId) => window.api.loadNoteBlockFolds(noteId),
   saveNoteBlockFolds: (noteId, blockIds) => trackWrite(window.api.saveNoteBlockFolds(noteId, blockIds), `block-folds:${noteId}`),
-  loadNoteDocument: (noteId) => window.api.loadNoteDocument(noteId),
+  loadRecentNoteReferences: () => window.api.loadRecentNoteReferences(),
+  saveRecentNoteReferences: (targets) => trackWrite(window.api.saveRecentNoteReferences(targets), 'recent-note-references'),
+  loadNoteDocument,
   loadNoteVersions: (noteId, cursor, limit) => window.api.loadNoteVersions(noteId, cursor, limit),
   createNoteVersion: (noteId, name) => trackWrite(window.api.createNoteVersion(noteId, name), `create-note-version:${noteId}:${name}`),
   restoreNoteVersion: (noteId, versionId) => trackWrite(window.api.restoreNoteVersion(noteId, versionId), `restore-note-version:${noteId}:${versionId}`),

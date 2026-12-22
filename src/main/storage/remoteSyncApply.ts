@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { SyncEntityChange, SyncEntityType, SyncOperationType } from '../../application/sync/types'
 import { buildNoteBlockDocumentFromRows, indexNoteBlockDocument, parseNoteBlockDocument, projectNoteBlockDocument } from '../../shared/utils/noteBlocks'
@@ -22,6 +23,30 @@ type InboxRow = {
 class RemoteDependencyError extends Error {}
 
 const LEGACY_GLOBAL_FOCUS_CARD_ID = '__global_focus__'
+
+function captureNoteSyncProtection(target: DatabaseSync, noteId: string | null | undefined, changedAt: string): void {
+  if (!noteId) return
+  const source = target.prepare(`SELECT format,schema_version,document_json,markdown_projection,plain_text_projection,revision
+    FROM note_documents WHERE note_id=?`).get(noteId) as {
+      format: string; schema_version: number; document_json: string | null
+      markdown_projection: string; plain_text_projection: string; revision: number
+    } | undefined
+  if (!source || source.format !== 'blocks_v1' || !source.document_json) return
+  const contentHash = createHash('sha256').update(source.format).update('\0').update(source.document_json)
+    .update('\0').update(source.markdown_projection || '').digest('hex')
+  const existing = target.prepare(`SELECT 1 FROM note_versions WHERE note_id=? AND kind='protection' AND content_hash=?
+    ORDER BY created_at DESC,id DESC LIMIT 1`).get(noteId, contentHash)
+  if (existing) return
+  const assets = new Set<string>()
+  for (const match of `${source.document_json}\n${source.markdown_projection}`.matchAll(/yishankanban-attachment:\/\/image\/([a-f0-9]{64}\.(?:png|jpg|gif|webp|avif))/gi)) {
+    assets.add(match[1].toLowerCase())
+  }
+  target.prepare(`INSERT INTO note_versions(id,note_id,format,schema_version,document_json,markdown,plain_text,
+    source_revision,kind,name,pinned,content_hash,asset_manifest_json,created_at) VALUES(?,?,?,?,?,?,?,?, 'protection',?,1,?,?,?)`).run(
+    randomUUID(), noteId, source.format, source.schema_version, source.document_json,
+    source.markdown_projection || '', source.plain_text_projection || '', source.revision,
+    'Before sync', contentHash, JSON.stringify([...assets].sort()), changedAt)
+}
 
 const ENTITY = {
   project: { table: 'projects', key: 'id' },
@@ -356,8 +381,10 @@ function rebuildRemoteNoteIndexes(target: DatabaseSync, noteId: string): void {
   target.prepare('DELETE FROM entity_references WHERE source_note_id=?').run(noteId)
   target.prepare('DELETE FROM note_blocks WHERE note_id=?').run(noteId)
   const insertBlock = target.prepare(`INSERT INTO note_blocks
-    (block_id, note_id, parent_block_id, block_type, sort, text_preview, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-  for (const block of indexed.blocks) insertBlock.run(block.blockId, noteId, block.parentBlockId, block.blockType, block.sort, block.textPreview, row.updated_at)
+    (block_id, note_id, parent_block_id, block_type, sort, text_preview, block_name, aliases_json, memo, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+  for (const block of indexed.blocks) insertBlock.run(block.blockId, noteId, block.parentBlockId, block.blockType, block.sort,
+    block.textPreview, block.name, JSON.stringify(block.aliases), block.memo, row.updated_at)
   const insertReference = target.prepare(`INSERT OR IGNORE INTO entity_references
     (source_type, source_id, source_note_id, target_type, target_id, reference_kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
   for (const reference of indexed.references) insertReference.run(reference.sourceType, reference.sourceId, noteId,
@@ -506,6 +533,8 @@ function applyOne(target: DatabaseSync, row: InboxRow): { conflict: boolean } {
         .get(row.entity_id) as { source_card_id: string; target_type: string; target_id: string; relation_kind: string } | undefined
       : undefined
     if (!conflicting.length) {
+      if (row.entity_type === 'note_document') captureNoteSyncProtection(target, row.entity_id, row.changed_at)
+      else if (row.entity_type === 'note_block') captureNoteSyncProtection(target, deletedNoteId, row.changed_at)
       // Project ids are intentionally not foreign keys on kanbans because the
       // system inbox has no project owner. Mirror local permanent deletion by
       // explicitly removing project kanbans before deleting the project row.
@@ -541,6 +570,15 @@ function applyOne(target: DatabaseSync, row: InboxRow): { conflict: boolean } {
     return { conflict: true }
   }
 
+  if (row.entity_type === 'note_document' && remoteKeys.some((key) => !conflicting.includes(key))) {
+    captureNoteSyncProtection(target, row.entity_id, row.changed_at)
+  } else if (row.entity_type === 'note_block' && remoteKeys.some((key) => !conflicting.includes(key))) {
+    const currentNote = target.prepare('SELECT note_id FROM note_block_sync WHERE block_id=?').get(row.entity_id) as {
+      note_id?: string
+    } | undefined
+    captureNoteSyncProtection(target,
+      currentNote?.note_id || (typeof payload.noteId === 'string' ? payload.noteId : null), row.changed_at)
+  }
   ensureEntity(target, row.entity_type, row.entity_id, payload, row.changed_at)
   const assignments: string[] = []
   const values: Array<string | number | null> = []

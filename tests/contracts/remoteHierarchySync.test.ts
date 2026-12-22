@@ -142,3 +142,42 @@ test('an acknowledged local field still conflicts with a stale remote edit while
   assert.equal(card.content, 'Remote content')
   database.close()
 })
+
+test('remote note replacement captures a pinned protection version in the same apply transaction', () => {
+  const database = new DatabaseSync(join(mkdtempSync(join(tmpdir(), 'yishankanban-note-protection-')), 'workspace.sqlite'))
+  ensureSchema(database)
+  const before = '2026-10-08T00:00:00.000Z'
+  const changed = '2026-10-08T00:01:00.000Z'
+  database.prepare(`INSERT INTO projects(id,title,color,sort,created_at,updated_at)
+    VALUES('project-1','Project','',0,?,?)`).run(before, before)
+  database.prepare(`INSERT INTO boards(id,project_id,title,color,sort,created_at,updated_at)
+    VALUES('board-1','project-1','Kanban','',0,?,?)`).run(before, before)
+  database.prepare(`INSERT INTO cards
+    (id,board_id,title,kind,card_type,content_mode,status,execution_status,lifecycle_status,
+      repeat_enabled,repeat_instance,is_directory,sort,created_at,updated_at)
+    VALUES('note-1','board-1','Note','note','note','note','in_progress','in_progress','normal',0,0,0,0,?,?)`)
+    .run(before, before)
+  const localDocument = { version: 1, documentId: 'note-1', blocks: [{ id: 'local-block', type: 'paragraph', text: 'Local' }] }
+  database.prepare(`INSERT INTO note_documents
+    (note_id,format,schema_version,document_json,markdown_projection,plain_text_projection,revision,updated_at)
+    VALUES('note-1','blocks_v1',1,?,'Local','Local',3,?)`).run(JSON.stringify(localDocument), before)
+  const remoteDocument = { version: 1, documentId: 'note-1', blocks: [{ id: 'remote-block', type: 'paragraph', text: 'Remote' }] }
+  database.prepare(`INSERT INTO sync_inbox
+    (change_id,revision,entity_type,entity_id,operation,payload_json,device_id,changed_at,base_revision,entity_version,applied_at)
+    VALUES('remote-note',4,'note_document','note-1','patch',?,'other-client',?,3,4,NULL)`)
+    .run(JSON.stringify({ document: remoteDocument, markdownProjection: 'Remote', plainTextProjection: 'Remote',
+      revision: 4, updatedAt: changed }), changed)
+
+  const result = applyStagedRemoteChanges(database, 10)
+  const version = database.prepare(`SELECT document_json,markdown,plain_text,source_revision,kind,name,pinned
+    FROM note_versions WHERE note_id='note-1'`).get() as Record<string, unknown>
+  assert.equal(result.applied, 1)
+  assert.deepEqual(JSON.parse(String(version.document_json)), localDocument)
+  assert.equal(version.markdown, 'Local')
+  assert.equal(version.plain_text, 'Local')
+  assert.equal(version.source_revision, 3)
+  assert.equal(version.kind, 'protection')
+  assert.equal(version.name, 'Before sync')
+  assert.equal(version.pinned, 1)
+  database.close()
+})

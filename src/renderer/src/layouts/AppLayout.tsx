@@ -39,6 +39,7 @@ export interface AppLayoutProps {
   activeTags: CardTag[]
   tagViewSettings?: ProjectTagViewSettings
   focus: BoardState['focus']
+  globalFocusDurationMinutes: number
   inAppFocusBannerEnabled: boolean
   globalFocusStatistics: { totalMinutes: number; totalPomodoros: number }
   focusHeading: string
@@ -86,7 +87,7 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
     activeProjects, focusProjects, activeProjectId, requestedProjectRenameId,
     selectedProject, visibleProjectCardCount, projectFocusMinutes, projectPomodoroCount, visibleBoards,
     activeTags, tagViewSettings,
-    focus, inAppFocusBannerEnabled, globalFocusStatistics, focusHeading, focusTargetTitle, shortcuts, searchShortcut, visitHistoryShortcut,
+    focus, globalFocusDurationMinutes, inAppFocusBannerEnabled, globalFocusStatistics, focusHeading, focusTargetTitle, shortcuts, searchShortcut, visitHistoryShortcut,
     onViewChange, sidebarOrder, sidebarPinned, onSidebarLayoutChange, visitHistory, onVisitHistoryEntry, projectFocusEnabled, projectFocusIds, onProjectFocusChange,
     onSelectActiveProject, onAddProject, onRenameProject, onProjectRenameComplete, onReorderProjects,
     onRenameRequestHandled, onTagViewChange, onViewPinValidationFailure, onRenameRequest, onArchiveProject, onDeleteProject, projectPrivacy, onProjectPrivacyChange, onStartProjectFocus, onStartGlobalFocus,
@@ -183,6 +184,7 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
         projectFocusEnabled={projectFocusEnabled} projectFocusIds={projectFocusIds} onProjectFocusChange={onProjectFocusChange}
         visitHistoryShortcut={visitHistoryShortcut} projectFocusShortcut={shortcuts.projectFocus}
         syncWorkspaceShortcut={shortcuts.syncWorkspace} globalFocusShortcut={shortcuts.globalFocus} projectPrivacy={projectPrivacy} focus={focus}
+        globalFocusDurationMinutes={globalFocusDurationMinutes}
         globalFocusStatistics={globalFocusStatistics} onStartGlobalFocus={onStartGlobalFocus} onToggleFocusRun={onToggleFocusRun}
         onOpenReminderCard={onOpenReminderCard}
         onOpenPrivacy={(anchor) => setPrivacyDialog({ mode: projectPrivacy.configured ? projectPrivacy.unlocked ? 'manage' : 'unlock' : 'setup', anchor })} />
@@ -210,7 +212,7 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
 }
 
 function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projectFocusIds, onProjectFocusChange,
-  visitHistoryShortcut, projectFocusShortcut, syncWorkspaceShortcut, globalFocusShortcut, projectPrivacy, focus, globalFocusStatistics, onStartGlobalFocus, onToggleFocusRun, onOpenReminderCard, onOpenPrivacy }: {
+  visitHistoryShortcut, projectFocusShortcut, syncWorkspaceShortcut, globalFocusShortcut, projectPrivacy, focus, globalFocusDurationMinutes, globalFocusStatistics, onStartGlobalFocus, onToggleFocusRun, onOpenReminderCard, onOpenPrivacy }: {
   entries: VisitHistoryEntry[]
   onOpenEntry: (key: string) => void
   projects: Project[]
@@ -223,6 +225,7 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
   globalFocusShortcut: string
   projectPrivacy: ProjectPrivacyState
   focus: BoardState['focus']
+  globalFocusDurationMinutes: number
   globalFocusStatistics: { totalMinutes: number; totalPomodoros: number }
   onStartGlobalFocus: (durationMinutes?: number) => void
   onToggleFocusRun: () => void
@@ -500,11 +503,12 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
       className="global-focus-duration-popover app-floating-menu app-floating-menu-portal" style={globalFocusPosition}
       role="menu" aria-label={localize('选择全局推进时长', 'Choose global focus duration')}>
       {[
-        { minutes: 20, label: localize('推进20分钟', 'Focus for 20 minutes') },
-        { minutes: 40, label: localize('推进40分钟', 'Focus for 40 minutes') },
-        { minutes: 60, label: localize('推进1小时', 'Focus for 1 hour') },
-        { minutes: 120, label: localize('推进2小时', 'Focus for 2 hours') }
-      ].map((option) => <button type="button" role="menuitem" key={option.minutes} onClick={() => {
+        { key: 'current', minutes: undefined, label: formatLocalized('推进 | {minutes}分钟（当前设置）', 'Focus | {minutes} minutes (current setting)', { minutes: globalFocusDurationMinutes }) },
+        { key: '20', minutes: 20, label: localize('推进 | 20分钟', 'Focus | 20 minutes') },
+        { key: '40', minutes: 40, label: localize('推进 | 40分钟', 'Focus | 40 minutes') },
+        { key: '60', minutes: 60, label: localize('推进 | 1小时', 'Focus | 1 hour') },
+        { key: '120', minutes: 120, label: localize('推进 | 2小时', 'Focus | 2 hours') }
+      ].map((option) => <button type="button" role="menuitem" key={option.key} onClick={() => {
         setGlobalFocusOpen(false)
         onStartGlobalFocus(option.minutes)
       }}>{option.label}</button>)}

@@ -5,6 +5,8 @@ import { access } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { mainLocalize } from '../system/localize'
 import { ensureSchema } from './schema'
+import { CURRENT_SCHEMA_VERSION, migrateSchema, readSchemaVersion } from './migrations/runner'
+import { createMigrationBackup } from './migrations/backup'
 
 // Singletons mutated only by databaseManager.ts & initializeStorage().
 export let database: DatabaseSync | null = null
@@ -33,8 +35,13 @@ export function parseStoredNumberArray(value: string | null | undefined, minimum
 
 export function openDatabase(filePath: string): DatabaseSync {
   const target = new DatabaseSync(filePath)
-  ensureSchema(target)
-  return target
+  try {
+    migrateSchema(target, ensureSchema)
+    return target
+  } catch (error) {
+    target.close()
+    throw error
+  }
 }
 
 function validateYishanKanbanDatabase(target: DatabaseSync): void {
@@ -60,7 +67,11 @@ export function openExistingYishanKanbanDatabase(filePath: string): DatabaseSync
   const target = new DatabaseSync(filePath)
   try {
     validateYishanKanbanDatabase(target)
-    ensureSchema(target)
+    const schemaVersion = readSchemaVersion(target)
+    if (schemaVersion < CURRENT_SCHEMA_VERSION) {
+      createMigrationBackup(target, filePath, schemaVersion, CURRENT_SCHEMA_VERSION)
+    }
+    migrateSchema(target, ensureSchema)
     return target
   } catch (error) {
     target.close()

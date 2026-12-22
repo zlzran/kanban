@@ -1,0 +1,58 @@
+.app-shell.surface-preview-enabled {
+  --sidebar-width: 52px;
+  --window-controls-width: 90px;
+  --navigation-surface: var(--preview-project-surface);
+  --rail-surface: color-mix(in srgb, var(--navigation-surface) 95%, black);
+  --navigation-height: 47px;
+  background: var(--navigation-surface);
+}
+
+.app-shell.selection-default-theme {
+  --navigation-surface: #f8f9fa;
+  --rail-surface: #eceef0;
+}
+
+.app-shell .workspace.page-workspace {
+  background: var(--navigation-surface);
+}
+.app-shell .workspace .page-top-region {
+  padding-left: calc(var(--window-controls-width) - var(--sidebar-width));
+  background: var(--navigation-surface);
+  border-bottom: 0;
+}
+
+.app-shell .sidebar {
+  --rail-step: 41px;
+  margin-top: var(--navigation-height);
+  padding: 8px 0 18px;
+  box-shadow: none;
+  background: var(--rail-surface);
+  border: 0;
+}
+.app-shell .sidebar nav { margin: 0; gap: calc(var(--rail-step) - 36px); }
+.app-shell .sidebar-footer { margin-top: 5px; }
+.app-shell .sidebar :is(.brand-mark, .nav-button, .settings-button) {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background-clip: padding-box;
+  color: var(--text-secondary);
+  background: transparent;
+  box-shadow: none;
+}
+.app-shell .sidebar :is(.brand-mark, .nav-button, .settings-button):hover {
+  color: var(--control-primary-hover);
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent) content-box;
+  padding: 2px;
+}
+.app-shell .sidebar :is(.brand-mark, .nav-button, .settings-button).active {
+  color: var(--control-primary-hover);
+  padding: 2px;
+  background: color-mix(in srgb, var(--control-primary) 12%, transparent) content-box;
+}
+.sidebar .active > svg { fill: currentColor; }
+.sidebar .active > svg > .rail-cutout { stroke: var(--navigation-surface); fill: none; }

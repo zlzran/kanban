@@ -48,6 +48,21 @@ function requireIdentifier(value: unknown, label: string): string {
   return value
 }
 
+function parseBlockMetadata(value: unknown): import('../types/noteBlock').NoteBlockMetadata | undefined {
+  if (value === undefined) return undefined
+  if (!isRecord(value)) throw new TypeError('Invalid note block metadata')
+  const name = value.name === undefined ? '' : typeof value.name === 'string' ? value.name.trim() : null
+  const memo = value.memo === undefined ? '' : typeof value.memo === 'string' ? value.memo.trim() : null
+  if (name === null || name.length > 120 || memo === null || memo.length > 1000) throw new TypeError('Invalid note block metadata')
+  if (value.aliases !== undefined && (!Array.isArray(value.aliases) || value.aliases.length > 20
+    || value.aliases.some((alias) => typeof alias !== 'string' || !alias.trim() || alias.trim().length > 120))) {
+    throw new TypeError('Invalid note block aliases')
+  }
+  const aliases = value.aliases === undefined ? [] : [...new Set(value.aliases.map((alias) => alias.trim()))]
+  const metadata = { ...(name ? { name } : {}), ...(aliases.length ? { aliases } : {}), ...(memo ? { memo } : {}) }
+  return Object.keys(metadata).length ? metadata : undefined
+}
+
 function parseBlock(value: unknown, ids: Set<string>, count: { value: number }, depth: number): NoteBlock {
   if (!isRecord(value) || depth > MAX_DEPTH) throw new TypeError('Invalid note block')
   const id = requireIdentifier(value.id, 'block id')
@@ -88,6 +103,18 @@ function parseBlock(value: unknown, ids: Set<string>, count: { value: number }, 
         if (typeof inline.latex !== 'string') throw new TypeError('Invalid inline math')
         return { type: 'math_inline', latex: inline.latex } satisfies NoteInlineContent
       }
+      if (inline.type === 'image') {
+        const id = requireIdentifier(inline.id, 'inline image id')
+        if (ids.has(id)) throw new TypeError('Duplicate note block id')
+        ids.add(id)
+        count.value += 1
+        if (count.value > MAX_BLOCKS) throw new TypeError('Note block limit exceeded')
+        if (!isRecord(inline.props) || typeof inline.props.src !== 'string' || !inline.props.src) {
+          throw new TypeError('Invalid inline image')
+        }
+        const metadata = parseBlockMetadata(inline.metadata)
+        return { type: 'image', id, props: inline.props, ...(metadata ? { metadata } : {}) } satisfies NoteInlineContent
+      }
       throw new TypeError('Invalid inline content type')
     })
   })()
@@ -95,10 +122,12 @@ function parseBlock(value: unknown, ids: Set<string>, count: { value: number }, 
     if (!Array.isArray(value.children)) throw new TypeError('Invalid note block children')
     return value.children.map((child) => parseBlock(child, ids, count, depth + 1))
   })()
+  const metadata = parseBlockMetadata(value.metadata)
   return {
     id,
     type: value.type as NoteBlockType,
     ...(isRecord(value.props) ? { props: value.props } : {}),
+    ...(metadata && Object.keys(metadata).length ? { metadata } : {}),
     ...(content ? { content } : {}),
     ...(children ? { children } : {})
   }
@@ -123,6 +152,7 @@ function blockText(block: NoteBlock): string {
     if (inline.type === 'text') return [inline.text]
     if (inline.type === 'entity_reference') return [inline.label || '']
     if (inline.type === 'math_inline') return [inline.latex]
+    if (inline.type === 'image') return [typeof inline.props.alt === 'string' ? inline.props.alt : '']
     return ['\n']
   }).join('')
   const blockMath = block.type === 'math_block' && typeof block.props?.latex === 'string' ? block.props.latex : ''
@@ -143,9 +173,12 @@ export function indexNoteBlockDocument(noteId: string, document: NoteBlockDocume
         parentBlockId,
         blockType: block.type,
         sort,
-        textPreview: blockText(block).trim().slice(0, 500)
+        textPreview: blockText(block).trim().slice(0, 500),
+        name: block.metadata?.name || '',
+        aliases: block.metadata?.aliases || [],
+        memo: block.metadata?.memo || ''
       })
-      for (const inline of block.content || []) {
+      for (const [inlineSort, inline] of (block.content || []).entries()) {
         if (inline.type === 'entity_reference') references.push({
           sourceType: 'note_block',
           sourceId: block.id,
@@ -154,6 +187,11 @@ export function indexNoteBlockDocument(noteId: string, document: NoteBlockDocume
           targetType: inline.targetType,
           targetId: inline.targetId,
           kind: block.type === 'block_embed' ? 'embed' : 'inline'
+        })
+        else if (inline.type === 'image') blocks.push({
+          blockId: inline.id, noteId, parentBlockId: block.id, blockType: 'image', sort: inlineSort,
+          textPreview: typeof inline.props.alt === 'string' ? inline.props.alt : '',
+          name: inline.metadata?.name || '', aliases: inline.metadata?.aliases || [], memo: inline.metadata?.memo || ''
         })
       }
       if (block.type === 'block_embed' && typeof block.props?.targetId === 'string'
@@ -278,6 +316,13 @@ function inlineProjection(content: NoteInlineContent[] = []): { markdown: string
       const label = inline.label || inline.targetId
       markdown += `[${escapeMarkdownText(label)}](${referenceUrl('ref', inline.targetType, inline.targetId)})`
       plainText += label
+      continue
+    }
+    if (inline.type === 'image') {
+      const src = typeof inline.props.src === 'string' ? inline.props.src : ''
+      const alt = typeof inline.props.alt === 'string' ? inline.props.alt : ''
+      markdown += `![${escapeMarkdownText(alt)}](${src})`
+      plainText += alt
       continue
     }
     let value = escapeMarkdownText(inline.text)

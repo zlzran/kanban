@@ -36,9 +36,9 @@
 .habit-grid > header { min-height: 50px; border-bottom: 1px solid var(--border); color: var(--text-muted); background: color-mix(in srgb, var(--surface) 94%, var(--text) 6%); }
 .habit-grid > header > span, .habit-grid > header time, .habit-weekday-heading { display: grid; place-items: center; border-left: 1px solid var(--border); }
 .habit-grid > header > span:first-child { justify-items: start; padding-left: 14px; border-left: 0; }
-.habit-statistics-heading { display: flex !important; align-items: center; justify-content: flex-end; padding: 0 10px; }
+.habit-statistics-heading { display: flex !important; align-items: center; justify-content: flex-start; padding: 0 5px; }
 .habit-statistics-range-menu { display: block; }
-.habit-statistics-range-trigger { width: 104px; height: 26px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 7px; border: 0; border-radius: 6px; color: color-mix(in srgb, var(--text-muted) 82%, transparent); background: transparent; font: inherit; font-weight: 500; cursor: pointer; }
+.habit-statistics-range-trigger { width: auto; height: 26px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 7px; border: 0; border-radius: 6px; color: color-mix(in srgb, var(--text-muted) 82%, transparent); background: transparent; font: inherit; font-weight: 500; cursor: pointer; }
 .habit-statistics-range-trigger:hover, .habit-statistics-range-trigger.open { color: var(--text); background: color-mix(in srgb, var(--control-soft-hover) 58%, transparent); }
 .habit-statistics-range-trigger .anticon { flex: 0 0 auto; font-size: 9px; opacity: .64; transition: transform .12s ease; }
 .habit-statistics-range-trigger.open .anticon { transform: rotate(180deg); }
@@ -76,10 +76,6 @@
 .habit-grid.week .habit-name > div { gap: 1px; }
 .habit-grid.week .habit-management-trigger .more-icon { width: 15px; height: 15px; }
 .habit-grid.week .habit-checkin-visual { width: 22px; height: 22px; border-radius: 6px; font-size: var(--font-caption); }
-.habit-grid.week .habit-stats { gap: 3px; padding: 6px 10px; }
-.habit-grid.week .habit-stats-summary { gap: 8px; }
-.habit-grid.week .habit-stats-progress { height: 3px; }
-.habit-grid.week .habit-stats-details { gap: 8px; padding-top: 0; }
 .habit-grid.month { min-width: 900px; }
 .habit-grid.month > header, .habit-grid.month .habit-row { grid-template-columns: minmax(220px, 1fr) minmax(434px, auto) minmax(180px, .65fr); }
 .habit-grid.month .habit-date-grid { grid-template-columns: repeat(7, minmax(62px, 86px)); grid-auto-rows: 34px; border-right: 1px solid var(--border); }
@@ -109,15 +105,57 @@
 .habit-duration-input { min-width: 0; width: auto; padding: 0 5px; text-align: center; }
 .habit-grid.week .habit-duration-input { height: 26px; align-self: center; margin: 0 6px; padding: 0 3px; box-sizing: border-box; }
 .habit-duration-input.done { font-weight: 600; }
-.habit-stats { min-width: 0; align-self: start; display: grid; gap: 6px; padding: 12px 14px; text-align: left; }
-.habit-stats-summary { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; opacity: .55; }
-.habit-stats-summary strong { min-width: 0; color: color-mix(in srgb, var(--text-muted) 88%, var(--surface)); font-size: var(--font-body); font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.habit-stats-summary > b { color: color-mix(in srgb, var(--control-primary-hover) 58%, var(--text-muted)); font-size: var(--font-body); font-weight: 680; font-variant-numeric: tabular-nums; }
-.habit-stats-progress { height: 4px; overflow: hidden; border-radius: 999px; background: color-mix(in srgb, var(--control-primary) 13%, var(--surface)); }
+.habit-stats {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 5ch;
+  grid-template-rows: 1fr auto 1fr;
+  align-items: center;
+  column-gap: 8px;
+  padding: 3px 12px;
+  border-left: 1px solid var(--border-subtle);
+  text-align: left;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+.habit-stats-rate {
+  grid-area: 2 / 2;
+  text-align: right;
+  color: var(--control-primary-hover);
+  font-size: var(--font-body);
+  font-weight: 600;
+}
+.habit-stats-progress {
+  grid-area: 2 / 1;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
 .habit-stats-progress > i { display: block; height: 100%; border-radius: inherit; background: var(--control-primary); transition: width .18s ease; }
-.habit-stats-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-top: 1px; opacity: .55; }
-.habit-stats-details > span { min-width: 0; display: flex; align-items: baseline; gap: 5px; white-space: nowrap; }
-.habit-stats-details small { flex: 0 0 auto; color: color-mix(in srgb, var(--text-muted) 72%, var(--surface)); font-size: var(--font-caption); }
-.habit-stats-details b { overflow: hidden; color: color-mix(in srgb, var(--text-muted) 88%, var(--surface)); font-size: var(--font-body); font-weight: 600; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
-.habit-stats-details em { margin-left: 3px; color: color-mix(in srgb, var(--text-muted) 72%, var(--surface)); font-size: var(--font-caption); font-style: normal; font-weight: 500; }
+/* Reserve both detail rows so the progress bar stays centered on hover. */
+.habit-stats-days, .habit-stats-details {
+  grid-column: 1 / -1;
+  color: var(--text-muted);
+  opacity: .68;
+  font-size: var(--font-caption);
+  font-weight: 400;
+}
+.habit-stats-days { grid-row: 1; align-self: end; }
+.habit-stats-details {
+  grid-row: 3;
+  align-self: start;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 8px;
+}
+.habit-stats-details :is(span, small, b, em) { color: inherit; }
+.habit-row:not(:hover, :has(:focus-visible)) :is(.habit-stats-days, .habit-stats-details) {
+  visibility: hidden;
+}
+.habit-stats-details > span { display: flex; align-items: baseline; gap: 4px; overflow-wrap: anywhere; }
+.habit-stats-details small { flex: none; font-size: inherit; }
+.habit-stats-details b { font-weight: 500; }
+.habit-stats-details em { margin-left: 2px; font-style: normal; font-weight: 400; }
 .habit-empty { min-height: 180px; display: grid; place-content: center; gap: 6px; color: var(--text-muted); text-align: center; }

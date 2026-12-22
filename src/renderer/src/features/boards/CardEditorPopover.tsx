@@ -168,7 +168,7 @@ export function CardEditorPopover({ card, waiting, anchor, hasChildren, onChange
       message: hasChildren
         ? formatLocalized('“{title}”将移到已删除，其子卡片会随之隐藏；恢复父卡片后，子卡片仍保持删除前的状态。', '“{title}” will be moved to Deleted and its subcards will be hidden. Restoring the parent preserves their previous states.', { title })
         : formatLocalized('“{title}”将移到已删除，可在设置中恢复。', '“{title}” will be moved to Deleted and can be restored in Settings.', { title }),
-      cancelLabel: localize('保留卡片', 'Keep card'),
+      cancelLabel: localize('取消', 'Cancel'),
       confirmLabel: localize('确认删除', 'Confirm deletion'),
       danger: true
     })

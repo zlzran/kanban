@@ -2,7 +2,7 @@ import { expect, test } from './fixtures'
 import type { BoardCard, BoardState } from '../../src/shared/types'
 import { cardFixture } from '../contracts/cardFixture'
 
-test('Today hover actions do not overlap long titles or reasons in narrow cards', async ({ mainPage }) => {
+test('Today displays project cards directly and persists inline edits', async ({ mainPage }) => {
   await mainPage.getByRole('button', { name: '添加项目' }).click()
   await mainPage.getByRole('textbox', { name: '重命名项目' }).press('Enter')
   await createTask(mainPage, '卡片选中后 hover 按钮不能遮住这一段很长的标题文字')
@@ -15,21 +15,38 @@ test('Today hover actions do not overlap long titles or reasons in narrow cards'
   })
   await mainPage.reload()
   await mainPage.locator('.nav-button[aria-label="今天"]').click()
-  const card = mainPage.locator('.now-card.today')
+  const card = mainPage.locator('.now-today-list > .card-item')
   await expect(card).toBeVisible()
-  for (const width of [420, 260]) {
+  await expect(card.locator('.card-inline-display.title')).toBeVisible()
+  await expect(card.locator('.status-check')).toBeVisible()
+  for (const width of [420, 260, 210]) {
     await card.evaluate((element, width) => { element.style.width = `${width}px`; element.style.maxWidth = '100%' }, width)
+    const before = await card.boundingBox()
     await card.hover()
-    await expect(card.getByRole('button', { name: '更多', exact: true })).toHaveCSS('opacity', '1')
-    const bounds = await card.evaluate((element) => {
-      const title = element.querySelector('.now-card-title')!.getBoundingClientRect()
-      const reasons = element.querySelector('.now-card-reasons')!.getBoundingClientRect()
-      const actions = element.querySelector('.now-card-actions')!.getBoundingClientRect()
-      return { contentBottom: Math.max(title.bottom, reasons.bottom), actionsTop: actions.top, actionsRight: actions.right, right: element.getBoundingClientRect().right }
-    })
-    expect(bounds.actionsTop).toBeGreaterThanOrEqual(bounds.contentBottom)
-    expect(bounds.actionsRight).toBeLessThanOrEqual(bounds.right)
+    await expect(mainPage.locator('.today-card-preview')).toHaveCount(0)
+    expect(await card.boundingBox()).toEqual(before)
+    await expect(card.locator('.flag-button')).toBeVisible()
   }
+  await card.locator('.flag-button').click()
+  await expect(card.locator('.flag-button')).toHaveClass(/active/)
+  await card.locator('.card-inline-display.title').click()
+  await expect(card.locator('.card-inline-input.title')).toBeVisible()
+  const input = card.locator('.card-inline-input.title')
+  await input.fill('直接修改后的标题')
+  await input.press('Enter')
+  await expect(card.locator('.card-inline-display.title')).toHaveText('直接修改后的标题')
+  await expect.poll(() => mainPage.evaluate(async () => (await window.api.loadBoards()).boards
+    .some(board => board.cards.some(task => task.title === '直接修改后的标题' && task.flagged)))).toBe(true)
+  await card.hover()
+  await card.locator('.due-button').click({ timeout: 3000 })
+  const menu = mainPage.locator('.card-time-popover')
+  await menu.hover()
+  await expect(card).toBeVisible()
+  await card.hover()
+  await card.locator('.due-button').click({ timeout: 3000 })
+  await expect(menu).toHaveCount(0)
+  await mainPage.mouse.move(0, 0)
+  await expect(card).toBeVisible()
 })
 
 test('Today suggestion card omits task-start and project-location actions while its menu still toggles', async ({ mainPage }) => {
@@ -71,7 +88,7 @@ async function createTask(mainPage: import('@playwright/test').Page, title: stri
   await expect(mainPage.getByText(title, { exact: true })).toBeVisible()
 }
 
-test('Today stays before Important and keeps recent notes below its task list', async ({ mainPage }) => {
+test('Today stays before Important and shows recent notes below suggestions', async ({ mainPage }) => {
   await mainPage.locator('.nav-button[aria-label="今天"]').click()
   const tabs = mainPage.getByRole('navigation', { name: '今天与重要' }).getByRole('button')
   await expect(tabs).toHaveCount(2)
@@ -84,29 +101,33 @@ test('Today stays before Important and keeps recent notes below its task list', 
   expect((await notesHeading.boundingBox())!.y).toBeGreaterThan((await taskHeading.boundingBox())!.y)
 })
 
-test('recent notes stay inside the Today left column without overlapping suggestions', async ({ mainPage }) => {
+test('recent notes form two columns below suggestions alongside a full-height task list', async ({ mainPage }) => {
   await mainPage.locator('.nav-button[aria-label="今天"]').click()
   const recent = mainPage.locator('.now-recent-notes')
   await expect(recent).toBeVisible()
-  await recent.evaluate((list) => {
-    for (let index = 0; index < 12; index += 1) {
+  await recent.evaluate(panel => {
+    const grid = document.createElement('div')
+    for (let index = 0; index < 5; index++) {
       const note = document.createElement('button')
       note.className = 'now-recent-note'
-      note.textContent = '不会撑破左栏的超长笔记标题'.repeat(18)
-      list.appendChild(note)
+      note.innerHTML = '<i></i><span><strong>' + '超长笔记标题'.repeat(18) + '</strong></span>'
+      grid.append(note)
     }
+    panel.replaceChildren(grid)
   })
-  const bounds = await mainPage.locator('.now-layout').evaluate((element) => {
-    const left = element.querySelector('.now-today-panel')!.getBoundingClientRect()
-    const right = element.querySelector('.now-suggestions-panel')!.getBoundingClientRect()
-    const note = element.querySelector('.now-recent-note')!.getBoundingClientRect()
-    return { leftRight: left.right, rightLeft: right.left, noteLeft: note.left, noteRight: note.right,
-      scrollWidth: element.querySelector('.now-today-panel')!.scrollWidth,
-      clientWidth: element.querySelector('.now-today-panel')!.clientWidth }
-  })
-  expect(bounds.noteRight).toBeLessThanOrEqual(bounds.leftRight)
-  expect(bounds.leftRight).toBeLessThanOrEqual(bounds.rightLeft)
-  expect(bounds.scrollWidth).toBe(bounds.clientWidth)
+  for (const width of [1100, 860]) {
+    await mainPage.setViewportSize({ width, height: 720 })
+    const bounds = await mainPage.locator('.now-layout').evaluate(el => {
+      const left = el.querySelector('.now-today-panel')!.getBoundingClientRect()
+      const right = el.querySelector('.now-suggestions-panel')!.getBoundingClientRect()
+      const notes = el.querySelector('.now-recent-notes')!
+      const [first, second, third] = Array.from(notes.querySelectorAll('button'), b => b.getBoundingClientRect())
+      return [left.bottom === el.getBoundingClientRect().bottom, left.right < right.left,
+        right.bottom < notes.getBoundingClientRect().top, first.top === second.top, first.right < second.left,
+        third.left === first.left, third.top > first.top, notes.scrollWidth === notes.clientWidth]
+    })
+    expect(bounds.every(Boolean)).toBe(true)
+  }
 })
 
 test('Now separates review queues and keeps a persistent Today list', async ({ mainPage, electronApp }) => {
@@ -163,7 +184,7 @@ test('Now separates review queues and keeps a persistent Today list', async ({ m
     await window.api.createCards([...notes, ...oldTasks])
   })
 
-  await mainPage.getByRole('button', { name: '今天', exact: true }).click()
+  await mainPage.locator('.nav-button[aria-label="今天"]').click()
   await expect(mainPage.locator('.project-tab').filter({ hasText: '今天' })).toHaveClass(/active/)
   await expect(mainPage.getByRole('heading', { name: '今天要做' })).toBeVisible()
   await expect(mainPage.getByRole('heading', { name: '为你推荐' })).toBeVisible()
@@ -184,18 +205,19 @@ test('Now separates review queues and keeps a persistent Today list', async ({ m
   await expect(suggestions.first().locator('.now-card-reasons em').first()).toBeVisible()
 
   const todayTitle = await suggestions.first().locator('.now-card-title').innerText()
-  await suggestions.first().getByRole('button', { name: '添加到今天' }).click()
-  const todayCard = mainPage.locator('.now-card.today')
+  await suggestions.first().getByRole('button', { name: '加入今天' }).click()
+  const todayCard = mainPage.locator('.now-today-list > .card-item')
   await expect(todayCard.getByText(todayTitle, { exact: true })).toBeVisible()
-  await expect(todayCard.getByRole('button', { name: '上移' })).toHaveCSS('opacity', '0')
+  await expect(mainPage.locator('.today-card-preview')).toHaveCount(0)
   await todayCard.hover()
-  await expect(todayCard.getByRole('button', { name: '上移' })).toHaveCSS('opacity', '1')
+  await expect(todayCard.getByRole('button', { name: '上移' })).toBeVisible()
   await expect.poll(async () => mainPage.evaluate(async () =>
     (await window.api.loadBoards()).pageFilterSettings.nowTodayCardIds.length
   )).toBe(1)
 
   await mainPage.getByRole('button', { name: /临时急事/ }).click()
   const skippedTitle = await suggestions.first().locator('.now-card-title').innerText()
+  await suggestions.first().hover()
   await suggestions.first().getByRole('button', { name: '跳过' }).click()
   await expect(mainPage.getByText(skippedTitle, { exact: true })).toHaveCount(0)
   await expect(mainPage.getByRole('button', { name: '撤销' })).toBeVisible()
@@ -204,12 +226,12 @@ test('Now separates review queues and keeps a persistent Today list', async ({ m
   )).toBe(1)
 
   await mainPage.reload()
-  await mainPage.getByRole('button', { name: '今天', exact: true }).click()
-  const restoredTodayCard = mainPage.locator('.now-card.today')
+  await mainPage.locator('.nav-button[aria-label="今天"]').click()
+  const restoredTodayCard = mainPage.locator('.now-today-list > .card-item')
   await expect(restoredTodayCard.getByText(todayTitle, { exact: true })).toBeVisible()
   await expect(mainPage.getByText(skippedTitle, { exact: true })).toHaveCount(0)
   await restoredTodayCard.hover()
-  await restoredTodayCard.getByRole('button', { name: '完成' }).click()
+  await restoredTodayCard.locator('.status-check').click()
   await expect(mainPage.getByText(todayTitle, { exact: true })).toHaveCount(0)
   await expect(mainPage.getByText('移山看板渲染时出现错误')).toHaveCount(0)
   await electronApp.evaluate(({ BrowserWindow }) => {
@@ -231,7 +253,7 @@ test('clicking a recent note in the current project opens it directly in Notes v
   }))
   await mainPage.reload()
   await mainPage.locator('.nav-button[aria-label="今天"]').click()
-  await expect(mainPage.locator('.now-recent-note')).toHaveCount(5)
+  await expect(mainPage.locator('.now-recent-note')).toHaveCount(1)
   await mainPage.locator('.now-recent-notes').getByText('最近笔记 1', { exact: true }).click()
   const noteDialog = mainPage.getByRole('dialog', { name: '编辑笔记' })
   await expect(noteDialog).toHaveCount(0)
@@ -296,4 +318,70 @@ test('clicking a recent note that became deleted locates it in Data Management',
   await expect(mainPage.getByText('正在数据管理中定位“刚被删除的最近笔记”')).toBeVisible()
   await expect(mainPage.getByRole('button', { name: '返回原位置' })).toHaveCount(0)
   await expect(mainPage.getByRole('button', { name: '留在当前位置' })).toHaveCount(0)
+})
+
+test('Today explains collapsed children and offers to locate the parent', async ({ mainPage }) => {
+  await mainPage.getByRole('button', { name: '添加项目' }).click()
+  await mainPage.getByRole('textbox', { name: '重命名项目' }).press('Enter')
+  await createTask(mainPage, '今天的父任务')
+  await mainPage.evaluate(async child => {
+    const state = await window.api.loadBoards()
+    const parent = state.boards.flatMap(board => board.cards).find(card => card.title === '今天的父任务')!
+    await window.api.createCards([{ ...child, parentId: parent.id, boardId: parent.boardId }])
+    const date = new Date()
+    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+    await window.api.patchPageFilterSettings({ nowTodayDate: key, nowTodayCardIds: [parent.id] })
+  }, cardFixture({ id: 'today-child', title: '项目里的子任务' }))
+  await mainPage.reload()
+  await mainPage.locator('.nav-button[aria-label="今天"]').click()
+  const expand = mainPage.locator('.now-today-list').getByRole('button', { name: '展开子卡片' })
+  const dialog = mainPage.getByRole('dialog', { name: '这里无法展开子卡片' })
+  await expand.click()
+  await expect(dialog).toContainText('只显示加入今天的卡片')
+  await dialog.getByRole('button', { name: '留在今天' }).click()
+  await expect(dialog).toBeHidden()
+  await expand.click()
+  await dialog.getByRole('button', { name: '在项目中定位' }).click()
+  await expect(mainPage.locator('.boards-stage').getByText('今天的父任务', { exact: true })).toBeVisible()
+})
+
+test('Today drag order persists and list actions share the lower icon row', async ({ mainPage }) => {
+  await mainPage.getByRole('button', { name: '添加项目' }).click()
+  await mainPage.getByRole('textbox', { name: '重命名项目' }).press('Enter')
+  const titles = ['整理记录', '复盘计划', '更新清单']
+  for (const title of titles) await createTask(mainPage, title)
+  const ids = await mainPage.evaluate(async titles => {
+    const cards = (await window.api.loadBoards()).boards.flatMap(board => board.cards)
+    const ids = titles.map(title => cards.find(card => card.title === title)!.id)
+    const date = new Date()
+    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+    await window.api.patchPageFilterSettings({ nowTodayDate: key, nowTodayCardIds: ids })
+    return ids
+  }, titles)
+  const open = async () => {
+    await mainPage.reload()
+    await mainPage.locator('.nav-button[aria-label="今天"]').click()
+  }
+  await open()
+  const rows = mainPage.locator('.now-today-list > .card-item')
+  const labels = rows.locator('.card-inline-display.title')
+  await expect(labels).toHaveText(titles)
+  await rows.first().dragTo(rows.last())
+  await expect(labels).toHaveText([titles[1], titles[2], titles[0]])
+  await rows.nth(1).dragTo(rows.first(), { targetPosition: { x: 20, y: 5 } })
+  await expect(labels).toHaveText([titles[2], titles[1], titles[0]])
+  await expect.poll(() => mainPage.evaluate(async () =>
+    (await window.api.loadBoards()).pageFilterSettings.nowTodayCardIds)).toEqual([...ids].reverse())
+  await open()
+  await expect(labels).toHaveText([...titles].reverse())
+  await rows.first().evaluate(row => { row.style.width = '210px' })
+  await rows.first().hover()
+  const actions = rows.first().locator('.card-actions')
+  await expect(actions.getByRole('button', { name: '在项目中定位' })).toBeVisible()
+  await actions.getByRole('button', { name: '移出今天' }).click()
+  await expect(labels).toHaveText([titles[1], titles[0]])
+  await rows.first().evaluate(row => { row.style.width = '210px' })
+  await rows.first().hover()
+  await actions.getByRole('button', { name: '在项目中定位' }).click()
+  await expect(mainPage.locator('.boards-stage').getByText(titles[1], { exact: true })).toBeVisible()
 })

@@ -20,6 +20,13 @@ test('Habit week stays compact and month shows the full current month', async ({
   expect(weekRowBox?.height).toBeLessThanOrEqual(54)
   expect(weekCheckinBox?.height).toBeLessThanOrEqual(24)
 
+  const statsCenterOffset = await weekHabitRow.evaluate((row) => {
+    const bounds = row.getBoundingClientRect()
+    const progress = row.querySelector('.habit-stats-progress')!.getBoundingClientRect()
+    return Math.abs((progress.top + progress.bottom - bounds.top - bounds.bottom) / 2)
+  })
+  expect(statsCenterOffset).toBeLessThanOrEqual(1)
+
   await rangeSwitch.getByRole('button', { name: '本月' }).click()
   const daysInCurrentMonth = await mainPage.evaluate(() => {
     const now = new Date()
@@ -44,4 +51,41 @@ test('Habit week stays compact and month shows the full current month', async ({
   await mainPage.reload()
   await expect(mainPage.locator('.habit-grid.month')).toBeVisible()
   await expect(mainPage.getByRole('navigation', { name: '习惯范围' }).getByRole('button', { name: '本月' })).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('Habit totals appear on hover or focus without resizing the row', async ({ mainPage }) => {
+  await mainPage.keyboard.press('Control+Shift+H')
+  const add = mainPage.getByRole('button', { name: '添加习惯' })
+  await add.click()
+  await mainPage.getByPlaceholder('习惯名称').fill('计数详情测试')
+  await mainPage.locator('.habit-editor select').first().selectOption('count')
+  await mainPage.getByRole('button', { name: '保存', exact: true }).click()
+
+  const row = mainPage.locator('.habit-row').filter({ hasText: '计数详情测试' })
+  const details = row.locator('.habit-stats-details')
+  await add.hover()
+  await expect(row.getByRole('progressbar')).toBeVisible()
+  await expect(details).toBeHidden()
+  const days = row.locator('.habit-stats-days')
+  await expect(days).toBeHidden()
+  await expect(row.locator('.habit-stats-rate')).toBeVisible()
+  const layout = () => row.evaluate(element => ({
+    row: element.getBoundingClientRect().height,
+    table: element.closest('.habit-grid')!.getBoundingClientRect().height,
+    bar: element.querySelector('.habit-stats-progress')!.getBoundingClientRect().top
+  }))
+  const initial = await layout()
+  await row.locator('.habit-name').hover()
+  for (const detail of [days, details]) {
+    await expect(detail).toBeVisible()
+    await expect(detail).toHaveCSS('opacity', '0.68')
+  }
+  expect(await layout()).toEqual(initial)
+  await add.hover()
+  await expect(days).toBeHidden()
+  await expect(details).toBeHidden()
+  expect(await layout()).toEqual(initial)
+  await mainPage.keyboard.press('Tab')
+  await row.locator('button.habit-checkin:not(:disabled)').first().focus()
+  await expect(details).toBeVisible()
 })

@@ -3,7 +3,9 @@ import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { setDatabase } from '../../src/main/storage/connection'
 import { ensureSchema } from '../../src/main/storage/schema'
-import { applyCardMutationBatch, applyWorkspaceMutationBatch, createCards, saveNoteBlockDocument } from '../../src/main/storage/writer'
+import { migrateSchema } from '../../src/main/storage/migrations/runner'
+import { applyCardMutationBatch, applyWorkspaceMutationBatch, createCards, loadRecentNoteReferences, patchCard, saveNoteBlockDocument, saveRecentNoteReferences } from '../../src/main/storage/writer'
+import { searchNoteReferenceTargets } from '../../src/main/storage/reader'
 import { cardFixture } from './cardFixture'
 
 function batchDatabase(): DatabaseSync {
@@ -19,6 +21,27 @@ function batchDatabase(): DatabaseSync {
   setDatabase(database)
   return database
 }
+
+test('recent note references persist as a bounded workspace app-state record', () => {
+  const database = batchDatabase()
+  try {
+    assert.equal(saveRecentNoteReferences([
+      { targetType: 'note_block', targetId: 'block-1', noteId: 'note-1', title: 'Block', preview: 'Preview', path: 'Project / Note' },
+      { targetType: 'note_block', targetId: 'block-1', noteId: 'note-1', title: 'Duplicate', preview: '' },
+      ...Array.from({ length: 12 }, (_, index) => ({ targetType: 'card' as const, targetId: `card-${index}`, noteId: null,
+        title: `Card ${index}`, preview: '' }))
+    ]), true)
+    const loaded = loadRecentNoteReferences()
+    assert.equal(loaded.length, 8)
+    assert.deepEqual(loaded[0], {
+      targetType: 'note_block', targetId: 'block-1', noteId: 'note-1', title: 'Block', preview: 'Preview', path: 'Project / Note'
+    })
+    assert.equal((database.prepare("SELECT COUNT(*) AS count FROM app_state WHERE key='note_recent_references'").get() as { count: number }).count, 1)
+  } finally {
+    setDatabase(null)
+    database.close()
+  }
+})
 
 test('a failed card mutation batch rolls back every earlier patch', () => {
   const database = batchDatabase()
@@ -88,6 +111,96 @@ test('a generated note task and its stable block binding commit in one transacti
     assert.equal(database.prepare("SELECT COUNT(*) AS count FROM cards WHERE id='task-from-note'").get()?.count, 1)
     assert.equal(database.prepare(`SELECT COUNT(*) AS count FROM entity_references
       WHERE source_id='todo-1' AND target_id='task-from-note' AND reference_kind='task_binding'`).get()?.count, 1)
+  } finally {
+    setDatabase(null)
+    database.close()
+  }
+})
+
+test('a note document save returns the owning card version used by the next field patch', () => {
+  const database = batchDatabase()
+  try {
+    const note = cardFixture({ id: 'note-version', boardId: 'kanban-1', kind: 'note', cardType: 'note', contentMode: 'note' })
+    createCards([note])
+    const saved = saveNoteBlockDocument(note.id, {
+      document: { version: 1, documentId: note.id, blocks: [{ id: 'paragraph', type: 'paragraph' }] },
+      markdownProjection: 'Updated projection', plainTextProjection: 'Updated projection', expectedRevision: 0
+    })
+
+    assert.ok(saved.card)
+    assert.equal(saved.card.recordVersion, database.prepare("SELECT record_version FROM cards WHERE id='note-version'").get()?.record_version)
+    const patched = patchCard(note.id, { title: 'Updated title' }, saved.card.recordVersion)
+    assert.equal(patched.status, 'applied')
+    assert.equal(patched.card.title, 'Updated title')
+  } finally {
+    setDatabase(null)
+    database.close()
+  }
+})
+
+test('v1 notes without block properties retain their content and can save the next list edit', () => {
+  const database = batchDatabase()
+  try {
+    const note = cardFixture({ id: 'legacy-note', kind: 'note', cardType: 'note', contentMode: 'note' })
+    createCards([note])
+    const input = {
+      document: { version: 1 as const, documentId: note.id, blocks: [{
+        id: 'list', type: 'bullet_list' as const, children: [{
+          id: 'item', type: 'list_item' as const, children: [{
+            id: 'p', type: 'paragraph' as const, content: [{ type: 'text' as const, text: '原文' }]
+          }]
+        }]
+      }] },
+      markdownProjection: '- 原文', plainTextProjection: '原文', expectedRevision: 0
+    }
+    const first = saveNoteBlockDocument(note.id, input)
+    database.exec(`
+      DROP TRIGGER trg_note_blocks_fts_insert;
+      DROP TRIGGER trg_note_blocks_fts_update;
+      ALTER TABLE note_blocks DROP COLUMN block_name;
+      ALTER TABLE note_blocks DROP COLUMN aliases_json;
+      ALTER TABLE note_blocks DROP COLUMN memo;
+      INSERT OR REPLACE INTO metadata(key,value) VALUES('schema_version','1');
+    `)
+    const read = () => database.prepare('SELECT document_json, revision FROM note_documents WHERE note_id=?').get(note.id)
+    const before = read()
+    const edit = { ...input, expectedRevision: first.revision }
+    assert.throws(() => saveNoteBlockDocument(note.id, edit), /no column named block_name/)
+    assert.deepEqual(migrateSchema(database, ensureSchema).appliedVersions, [2])
+    assert.deepEqual(read(), before)
+    const saved = saveNoteBlockDocument(note.id, { ...edit, document: {
+      ...edit.document, blocks: [...edit.document.blocks, { id: 'more', type: 'paragraph', metadata: { name: '新增属性' } }]
+    } })
+    assert.equal(saved.revision, first.revision + 1)
+    assert.ok(database.prepare("SELECT 1 FROM note_blocks_fts WHERE block_id='more' AND text_preview LIKE '%新增属性%'").get())
+    assert.deepEqual(migrateSchema(database, ensureSchema).appliedVersions, [])
+  } finally {
+    setDatabase(null)
+    database.close()
+  }
+})
+
+test('block metadata is indexed for references without replacing the block text preview', () => {
+  const database = batchDatabase()
+  try {
+    const note = cardFixture({ id: 'metadata-note', boardId: 'kanban-1', title: 'Metadata note', kind: 'note', cardType: 'note', contentMode: 'note' })
+    createCards([note])
+    saveNoteBlockDocument(note.id, {
+      document: { version: 1, documentId: note.id, blocks: [{
+        id: 'named-block', type: 'paragraph', metadata: { name: '发布检查清单', aliases: ['上线检查'], memo: '每次发布前使用' },
+        content: [{ type: 'text', text: '确认数据库备份已经完成' }]
+      }] },
+      markdownProjection: '确认数据库备份已经完成', plainTextProjection: '确认数据库备份已经完成', expectedRevision: 0
+    })
+
+    const row = database.prepare("SELECT block_name, aliases_json, memo, text_preview FROM note_blocks WHERE block_id='named-block'").get()
+    assert.equal(row?.block_name, '发布检查清单')
+    assert.equal(row?.aliases_json, '["上线检查"]')
+    assert.equal(row?.memo, '每次发布前使用')
+    assert.equal(row?.text_preview, '确认数据库备份已经完成')
+    const result = searchNoteReferenceTargets('上线检查', 10).find((target) => target.targetId === 'named-block')
+    assert.equal(result?.title, '发布检查清单')
+    assert.equal(result?.preview, '确认数据库备份已经完成')
   } finally {
     setDatabase(null)
     database.close()

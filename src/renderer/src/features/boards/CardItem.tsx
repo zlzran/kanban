@@ -1,7 +1,7 @@
 import { formatLocalized, localize, localizeCardStatus, localizeGeneratedName, useLanguage } from '../../contexts/LanguageContext'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { FileTextOutlined, FolderOutlined, HourglassOutlined, PlusOutlined, RightOutlined, SyncOutlined, TagOutlined, TagsOutlined } from '@ant-design/icons'
+import { FileTextOutlined, FolderOutlined, HourglassOutlined, PlusOutlined, RightOutlined, SyncOutlined, TagOutlined, TagsOutlined } from '../../components/icons/Glyph'
 import { AssignIcon, CardActionIcon, CardTextIcon, ClockIcon, EyeIcon, FlagIcon, MoreIcon } from '../../components/icons/AppIcons'
 import { formatFocusDecimal, setScaledDragPreview } from '../../../../shared/utils'
 import { CARD_FILTER_OPTIONS, formatDue, resizeInlineTextarea } from './cardDisplayUtils'
@@ -23,6 +23,8 @@ interface CardItemProps {
   executionCheck?: import('../../../../shared/utils/executionContexts').ExecutionCheck
   dragging: boolean; dragTarget: boolean
   disableDrag?: boolean
+  todayOrderOnly?: boolean
+  todayDropEdge?: 'before' | 'after'
   childDisplay: ChildDisplay
   showRepeatTaskBadge?: boolean
   minimal?: boolean
@@ -433,7 +435,7 @@ function DeleteCardAction({ title, childCount, onDelete }: { title: string; chil
         ? formatLocalized('“{title}”将移到已删除，其 {count} 张子卡片会随之隐藏；恢复父卡片后，子卡片仍保持删除前的状态。', '“{title}” will be moved to Deleted, and its {count} child card(s) will be hidden. Restoring the parent preserves their previous states.', { title: title || localize('无标题', 'Untitled'), count: childCount })
         : formatLocalized('“{title}”将移到已删除，可在设置中恢复。', '“{title}” will be moved to Deleted and can be restored in Settings.', { title: title || localize('无标题', 'Untitled') })}</p>
       <div className="card-delete-popover-actions">
-        <button autoFocus onClick={() => setOpen(false)}>{localize("保留卡片", "Keep card")}</button>
+        <button autoFocus onClick={() => setOpen(false)}>{localize("取消", "Cancel")}</button>
         <button className="danger" onClick={() => { setOpen(false); onDelete() }}>{localize("确认删除", "Confirm deletion")}</button>
       </div>
     </div>}
@@ -930,17 +932,19 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
     if (props.autoEditField) props.onAutoEditComplete()
   }
 
-  return <article data-search-key={`card:${card.id}`} data-page-focus-type="card" data-page-focus-id={card.id}
+  const draggable = !props.virtualNoteGroup && !props.minimal && !editingField && !props.disableDrag
+    && (props.todayOrderOnly || !card.repeatInstance)
+  return <article data-today-drop={props.todayDropEdge} data-search-key={`card:${card.id}`} data-page-focus-type="card" data-page-focus-id={card.id}
     data-card-editor-trigger={props.minimal ? '' : undefined} className={`card-item status-${displayedStatus}${statusFeedback.cardIds.has(card.id) ? ' status-change-feedback' : ''}${card.kind === 'note' ? ' note-card' : ''}${props.virtualNoteGroup ? ' virtual-note-task-group-card' : ''}${props.minimal ? ' minimal' : ''}${props.embedded ? ' embedded-child' : ''}${props.focus ? ' focusing' : ''}${props.dragging ? ' dragging' : ''}${props.dragTarget ? ' drag-target' : ''}${props.selected ? ' current-page-focus' : ''}`}
     role={props.minimal ? 'button' : undefined} tabIndex={props.minimal ? 0 : undefined}
     aria-current={props.selected ? 'true' : undefined}
     onClick={props.minimal ? (event) => (props.onOpenDetails || props.onEdit)(event.currentTarget.getBoundingClientRect()) : undefined}
     onKeyDown={props.minimal ? (event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); (props.onOpenDetails || props.onEdit)(event.currentTarget.getBoundingClientRect()) } } : undefined}
-    draggable={!props.virtualNoteGroup && !props.minimal && !editingField && !props.disableDrag && !card.repeatInstance} onDragStart={(event) => {
-      if (props.disableDrag || card.repeatInstance) { event.preventDefault(); return }
+    draggable={draggable} onDragStart={(event) => {
+      if (!draggable) { event.preventDefault(); return }
       event.stopPropagation()
       event.dataTransfer.effectAllowed = 'move'
-      event.dataTransfer.setData('text/x-yishankanban-card', card.id)
+      event.dataTransfer.setData(props.todayOrderOnly ? 'application/x-yishankanban-today' : 'text/x-yishankanban-card', card.id)
       setScaledDragPreview(event, event.currentTarget)
       props.onDragStart()
     }} onDragEnd={(event) => { event.stopPropagation(); props.onDragEnd() }}
@@ -1112,9 +1116,6 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
         onRemove={() => props.onSetTags(card.tagIds.filter((tagId) => tagId !== tag.id))}
         onReplace={(tagId) => props.onSetTags([...card.tagIds.filter((currentId) => currentId !== tag.id && currentId !== tagId), tagId])} />)}
     </div>}
-    {!props.minimal && props.supplementaryActions && <div className="card-supplementary-actions">
-      {props.supplementaryActions}
-    </div>}
     {!props.minimal && !props.virtualNoteGroup && <div className="card-actions">
       <div className="card-actions-left">
         {card.kind === 'task' && card.sourceNoteBlockId && <SourceNoteBadge card={card} />}
@@ -1147,6 +1148,7 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
         <DeleteCardAction title={displayTitle} childCount={props.childCount} onDelete={props.onDelete} />
         {props.onAssign && props.assignmentProjects && props.assignmentBoards && <AssignmentAction
           projects={props.assignmentProjects} boards={props.assignmentBoards} mode={props.assignmentMode || 'board'} onAssign={props.onAssign} />}
+        {props.supplementaryActions}
       </div>
       <div className="card-actions-right">
         {card.kind === 'task' && !props.hideDueDateAction && !card.isDirectory && !card.repeatEnabled && <CardTimeAction card={card} onChange={props.onSetTime} iconOnly={props.compactTimeAction} />}

@@ -77,6 +77,8 @@ export interface WorkspaceRepository {
   saveNotesOutlineFolds(projectId: string, folds: import('../../shared/types').NotesOutlineFolds): Promise<boolean>
   loadNoteBlockFolds(noteId: string): Promise<string[]>
   saveNoteBlockFolds(noteId: string, blockIds: string[]): Promise<boolean>
+  loadRecentNoteReferences(): Promise<NoteReferenceTarget[]>
+  saveRecentNoteReferences(targets: NoteReferenceTarget[]): Promise<boolean>
   loadNoteDocument(noteId: string): Promise<StoredNoteDocument>
   loadNoteVersions(noteId: string, cursor?: { createdAt: string; id: string } | null, limit?: number): Promise<NoteVersionPage>
   createNoteVersion(noteId: string, name?: string | null): Promise<NoteVersion>

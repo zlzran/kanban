@@ -16,6 +16,7 @@
     "src/application/cards/applyCardPatch.ts",
     "src/application/kernel/contracts.ts",
     "src/main/storage/schema.ts",
+    "src/main/storage/migrations/**/*.ts",
     "src/main/storage/reminders.ts",
     "src/main/system/focusStateSync.ts",
     "src/renderer/src/domain/cardArrayChange.ts",

@@ -9,6 +9,33 @@ export interface BoardLayoutOptions {
   tunedBoardGapPixels?: number | null
 }
 
+export interface BoardHeightLimitOptions {
+  availableHeight: number
+  heightMode: BoardState['displaySettings']['boardHeight']
+  persistedHeight?: number | null
+  virtual: boolean
+}
+
+/**
+ * Virtual status/tag kanbans live in a horizontally scrolling viewport whose
+ * vertical overflow is intentionally clipped. They must therefore fit the
+ * viewport and let their own card list scroll; applying a persisted ordinary
+ * kanban height can strand the pagination sentinel below the reachable area.
+ */
+export function resolveBoardHeightLimit({
+  availableHeight,
+  heightMode,
+  persistedHeight,
+  virtual
+}: BoardHeightLimitOptions): number {
+  const safeAvailableHeight = Math.max(0, Math.floor(availableHeight))
+  if (virtual) return safeAvailableHeight
+  const multiplier = heightMode === 'small' ? 1 / 3
+    : heightMode === 'medium' ? 1 / 2
+      : heightMode === 'extra-large' ? 3 : 1
+  return persistedHeight ?? Math.floor(safeAvailableHeight * multiplier)
+}
+
 /** Shared layout variables for every surface that renders ordinary kanbans. */
 export function boardLayoutStyle({
   displaySettings,

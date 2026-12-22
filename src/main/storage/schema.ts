@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { ensureNoteBlockMetadata } from './migrations/002NoteBlockMetadata'
 
 export function ensureNoteVersionSchema(target: DatabaseSync): void {
   // The Go kernel and Electron can briefly be adjacent SQLite writers. Give
@@ -9,8 +10,12 @@ export function ensureNoteVersionSchema(target: DatabaseSync): void {
     id TEXT PRIMARY KEY,note_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,format TEXT NOT NULL,
     schema_version INTEGER NOT NULL DEFAULT 1,document_json TEXT,markdown TEXT NOT NULL DEFAULT '',
     plain_text TEXT NOT NULL DEFAULT '',source_revision INTEGER NOT NULL DEFAULT 0,kind TEXT NOT NULL,name TEXT,
-    pinned INTEGER NOT NULL DEFAULT 0,content_hash TEXT NOT NULL,created_at TEXT NOT NULL);
+    pinned INTEGER NOT NULL DEFAULT 0,content_hash TEXT NOT NULL,asset_manifest_json TEXT NOT NULL DEFAULT '[]',created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS idx_note_versions_note_created ON note_versions(note_id,created_at DESC,id DESC);`)
+  const columns = target.prepare('PRAGMA table_info(note_versions)').all() as Array<{ name: string }>
+  if (!columns.some((column) => column.name === 'asset_manifest_json')) {
+    target.exec("ALTER TABLE note_versions ADD COLUMN asset_manifest_json TEXT NOT NULL DEFAULT '[]'")
+  }
 }
 
 function ensureCardSearchIndex(target: DatabaseSync): void {
@@ -123,8 +128,9 @@ export function migrateLegacyInboxIds(target: DatabaseSync): void {
   }
 }
 
-// Pure schema setup + column migrations for a freshly-opened (or brand-new) db.
-// No access to global connection/state — operates entirely on its argument.
+// Frozen v1 compatibility baseline for a freshly-opened or historical db.
+// Do not add future structural changes here: add a numbered migration under
+// storage/migrations instead. No global connection/state access is allowed.
 export function ensureSchema(target: DatabaseSync): void {
   const hadReminderSettings = Boolean(target.prepare(
     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='card_reminder_settings'"
@@ -260,6 +266,9 @@ export function ensureSchema(target: DatabaseSync): void {
       block_type TEXT NOT NULL,
       sort REAL NOT NULL DEFAULT 0,
       text_preview TEXT NOT NULL DEFAULT '',
+      block_name TEXT NOT NULL DEFAULT '',
+      aliases_json TEXT NOT NULL DEFAULT '[]',
+      memo TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_note_blocks_note_parent_sort ON note_blocks(note_id, parent_block_id, sort, block_id);
@@ -310,6 +319,7 @@ export function ensureSchema(target: DatabaseSync): void {
       name TEXT,
       pinned INTEGER NOT NULL DEFAULT 0,
       content_hash TEXT NOT NULL,
+      asset_manifest_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_note_versions_note_created
@@ -602,6 +612,7 @@ export function ensureSchema(target: DatabaseSync): void {
     // new entity phase so historical reminder settings reach other devices.
     target.prepare("DELETE FROM metadata WHERE key IN ('sync_baseline_cursor','sync_baseline_complete')").run()
   }
+  ensureNoteBlockMetadata(target)
   ensureNoteVersionSchema(target)
   const noteBlockFtsCount = target.prepare('SELECT COUNT(*) AS count FROM note_blocks_fts').get() as { count: number }
   if (Number(noteBlockFtsCount.count) === 0) {
