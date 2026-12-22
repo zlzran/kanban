@@ -1552,12 +1552,27 @@ export function patchPageFilterSettings(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid page filter settings patch')
   const patch = value as Record<string, unknown>
   const allowed = new Set([
-    'collapsedCardIds', 'nowSkippedUntil', 'nowTodayDate', 'nowTodayCardIds', 'nowBoardOrder', 'nowBoardHeights', 'nowPrimaryCardId', 'nowPrimaryExpiresAt', 'habitView', 'settingsLocation', 'scheduleTab', 'calendarView', 'calendarProjectIds', 'scheduleProjectIds', 'overdueProjectIds', 'statisticsProjectIds',
+    'sidebarOrder', 'sidebarPinned', 'projectFocusEnabled', 'projectFocusIds', 'collapsedCardIds', 'nowSkippedUntil', 'nowTodayDate', 'nowTodayCardIds', 'nowBoardOrder', 'nowBoardHeights', 'nowPrimaryCardId', 'nowPrimaryExpiresAt', 'habitView', 'settingsLocation', 'scheduleTab', 'calendarView', 'calendarProjectIds', 'scheduleProjectIds', 'overdueProjectIds', 'statisticsProjectIds',
     'focusedProjectFilters', 'habitProjectIds', 'habitStatisticsRange',
     'calendarFilter', 'scheduleFilter', 'overdueFilter', 'calendarFlaggedOnly', 'scheduleFlaggedOnly', 'overdueFlaggedOnly',
     'importantProjectIds', 'tagProjectIds', 'tagFilter', 'childDisplaySettings', 'mergeRepeats', 'search'
   ])
   if (Object.keys(patch).some((key) => !allowed.has(key))) throw new TypeError('Invalid page filter settings patch field')
+  const sidebarIds = new Set(['boards', 'inbox', 'now', 'overdue', 'habits', 'tags', 'statistics'])
+  for (const key of ['sidebarOrder', 'sidebarPinned'] as const) {
+    const value = patch[key]
+    if (value !== undefined && (!Array.isArray(value) || value.length > sidebarIds.size
+      || value.some((id) => typeof id !== 'string' || !sidebarIds.has(id))
+      || new Set(value).size !== value.length)) throw new TypeError(`Invalid ${key}`)
+  }
+  if (patch.projectFocusEnabled !== undefined && typeof patch.projectFocusEnabled !== 'boolean') {
+    throw new TypeError('Invalid project focus state')
+  }
+  if (patch.projectFocusIds !== undefined && (!Array.isArray(patch.projectFocusIds)
+    || patch.projectFocusIds.length > 1000
+    || patch.projectFocusIds.some((id) => typeof id !== 'string' || !id || id.length > 128))) {
+    throw new TypeError('Invalid project focus ids')
+  }
   if (patch.collapsedCardIds !== undefined && (!Array.isArray(patch.collapsedCardIds)
     || patch.collapsedCardIds.length > 10000
     || patch.collapsedCardIds.some((id) => typeof id !== 'string' || !id || id.length > 128))) {
