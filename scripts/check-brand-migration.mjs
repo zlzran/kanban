@@ -2,11 +2,11 @@ import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { extname, join, relative } from 'node:path'
 
 const root = process.cwd()
-const roots = ['build', 'contracts', 'kernel', 'native', 'scripts', 'src', 'tests']
+const roots = ['.trae/specs', 'build', 'contracts', 'kernel', 'native', 'scripts', 'src', 'tests']
 const rootFiles = ['README.md', 'TESTING.md', 'package.json']
 const ignoredDirectories = new Set(['.git', 'node_modules', 'out', 'release', '.contract-test-dist'])
 const textExtensions = new Set(['.c', '.cc', '.css', '.go', '.h', '.html', '.json', '.md', '.mjs', '.pbxproj', '.plist', '.sh', '.swift', '.toml', '.ts', '.tsx', '.xcconfig', '.xcscheme'])
-const legacyPattern = /\bVistask\b|__cardex_(?:inbox|project_inbox)__|__CARDEX_INBOX__/gi
+const legacyPattern = /\bVistask\b|(?<![a-z])cardex(?![a-z])/gi
 const compatibilityFiles = new Set([
   'src/main/storage/databaseManager.ts',
   'src/main/storage/schema.ts',

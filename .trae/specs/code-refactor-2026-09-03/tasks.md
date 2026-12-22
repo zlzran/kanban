@@ -1,7 +1,7 @@
-# Cardex/Vistask 代码拆分重构 - 任务清单
+# Yishan 代码拆分重构 - 任务清单
 
 关联 spec：`.trae/specs/code-refactor-2026-09-03/spec.md`
-仓库根目录：/Users/ranshaoqiang/Documents/ChatGPT/Cardex
+仓库根目录：`.`（以当前 Git 仓库为准）
 
 ***
 
@@ -75,7 +75,7 @@ T01 shared (types/constants/utils/normalizers) ─┐
 
 2.1 创建目录 `src/main/storage/`
 2.2 types.ts：StoredCard / StoredProject / StoredTag / StoredBoard / StoredFocus / StoredThemePalette / StoredThemeSettings / StoredShortcutSettings / StoredState + BoardRow / ProjectRow / TagRow / CardRow
-2.3 connection.ts：database / databasePath / defaultDatabasePath / settingsPath 变量 + parseStoredNumberArray + openDatabase + openExistingVistaskDatabase + currentDatabase
+2.3 connection.ts：database / databasePath / defaultDatabasePath / settingsPath 变量 + parseStoredNumberArray + openDatabase + openExistingYishanKanbanDatabase + currentDatabase
 2.4 schema.ts：ensureSchema（含所有 CREATE TABLE + ALTER TABLE 迁移 + 兜底默认项目插入）
 2.5 normalizers.ts：normalizeState + normalizeShortcuts + normalizeThemePalette + normalizeThemeSettings（优先引用 shared/normalizers 对应函数，必要时做 Stored\* 适配层）
 2.6 writer.ts：saveStateTo（含整个 BEGIN/COMMIT 事务、所有 upsert/delete 语句）

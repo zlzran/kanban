@@ -1,7 +1,7 @@
-# Cardex/Vistask 代码拆分重构规格说明
+# Yishan 代码拆分重构规格说明
 
 创建日期：2026-09-03
-仓库根目录：/Users/ranshaoqiang/Documents/ChatGPT/Cardex
+仓库根目录：`.`（以当前 Git 仓库为准）
 
 ***
 
@@ -26,7 +26,7 @@
 
 ## 2. 用户与目标
 
-**用户**：Cardex/Vistask 的主要维护者（使用基于 LLM 的代码助手）。
+**用户**：Yishan 的主要维护者（使用基于 LLM 的代码助手）。
 
 **主要目标**：
 
