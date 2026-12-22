@@ -1,4 +1,5 @@
 import type {
+  Board,
   BoardCard,
   BoardState,
   CardTag,
@@ -59,6 +60,92 @@ function appStateChanges(before: HistoryPersistenceState, after: HistoryPersiste
     : [{ key: candidate.key, patch: candidate.after as Record<string, unknown> }])
 }
 
+/** Replay only fields owned by this edit. A different newer value in
+ * the same field requires reconciliation before we can safely proceed. */
+function replayCard(current: BoardCard, source: BoardCard, target: BoardCard): BoardCard {
+  if (source === target) return current
+  const patch = cardMutationPatchBetween(source, target)
+  const { addTagIds, removeTagIds, focusMinutes: _minutes, pomodoroCount: _count, ...fields } = patch
+  if (source.content !== target.content && target.cardType !== 'note' && target.kind !== 'note') fields.content = target.content
+  const changes: Partial<BoardCard> = { ...fields } as Partial<BoardCard>
+  if (source.boardId !== target.boardId || source.parentId !== target.parentId || source.sort !== target.sort) {
+    Object.assign(changes, { boardId: target.boardId, parentId: target.parentId, sort: target.sort })
+  }
+  for (const key of Object.keys(changes) as (keyof BoardCard)[]) {
+    if (!sameValue(current[key], source[key]) && !sameValue(current[key], target[key])) throw new Error('HISTORY_CONFLICT')
+  }
+  if (addTagIds || removeTagIds) {
+    const tags = new Set(current.tagIds)
+    for (const id of removeTagIds ?? []) tags.delete(id)
+    for (const id of addTagIds ?? []) tags.add(id)
+    changes.tagIds = [...tags]
+  }
+  return Object.keys(changes).length ? { ...current, ...changes } : current
+}
+
+/** Rows absent from both ends of an operation were never part of that edit.
+ * Keep later pages in the renderer and out of the SQLite deletion batch.
+ * Match ids globally so moving a card does not duplicate it in its old kanban.
+ */
+export function preserveLaterHistoryPages(current: Board[], source: Board[], target: Board[]): Board[] {
+  const sourceBoards = mapById(source)
+  const targetBoards = mapById(target)
+  const currentBoards = mapById(current)
+  const sourceCards = new Map<string, BoardCard>()
+  const targetCards = new Map<string, BoardCard>()
+  for (const board of source) {
+    if (board.cards === targetBoards.get(board.id)?.cards) continue
+    for (const card of board.cards) sourceCards.set(card.id, card)
+  }
+  for (const board of target) {
+    if (board.cards === sourceBoards.get(board.id)?.cards) continue
+    for (const card of board.cards) targetCards.set(card.id, card)
+  }
+  const latest = new Map<string, BoardCard>()
+  for (const board of current) {
+    if (sourceBoards.get(board.id)?.cards === targetBoards.get(board.id)?.cards) continue
+    for (const card of board.cards) latest.set(card.id, card)
+  }
+  for (const [id, from] of sourceCards) {
+    if (targetCards.has(id) || !targetBoards.has(from.boardId)) continue
+    const live = latest.get(id)
+    if (!live || live.content !== from.content || live.boardId !== from.boardId ||
+      live.parentId !== from.parentId || Object.keys(cardMutationPatchBetween(from, live)).length) {
+      throw new Error('HISTORY_CONFLICT')
+    }
+  }
+  const merged = target.map((board) => {
+    const resident = currentBoards.get(board.id)
+    if (!resident) return board
+    if (sourceBoards.get(board.id)?.cards === board.cards) {
+      return sourceBoards.get(board.id) === board ? resident : { ...board, cards: resident.cards }
+    }
+    const cards: BoardCard[] = []
+    for (const card of board.cards) {
+      // An untouched sibling may have been moved or deleted by a later sync.
+      const from = sourceCards.get(card.id)
+      const live = latest.get(card.id)
+      if (!from) {
+        if (live) throw new Error('HISTORY_CONFLICT')
+        cards.push(card)
+      } else if (live) {
+        const restored = replayCard(live, from, card)
+        if (restored.boardId === board.id || from.boardId === card.boardId) cards.push(restored)
+      } else if (from !== card) {
+        throw new Error('HISTORY_CONFLICT')
+      }
+    }
+    for (const card of resident.cards) {
+      if (!sourceCards.has(card.id) && !targetCards.has(card.id)) cards.push(card)
+    }
+    return { ...board, cards }
+  })
+  for (const board of current) {
+    if (!sourceBoards.has(board.id) && !targetBoards.has(board.id)) merged.push(board)
+  }
+  return merged
+}
+
 /**
  * Build the exact SQLite transaction for one history transition.
  *
@@ -78,7 +165,7 @@ export function buildHistoryMutationBatch(
 
   const projects = after.projects.flatMap((next) => {
     const previous = beforeProjects.get(next.id)
-    if (!previous) return []
+    if (!previous || previous === next) return []
     const patch = projectPatch(previous, next)
     return Object.keys(patch).length ? [{ projectId: next.id, patch }] : []
   })
@@ -98,7 +185,7 @@ export function buildHistoryMutationBatch(
   }).map((board) => board.id))
   const boards = after.boards.flatMap((next) => {
     const previous = beforeBoards.get(next.id)
-    if (!previous) return []
+    if (!previous || previous === next) return []
     const patch = boardMutationPatchBetween(previous, next)
     return Object.keys(patch).length ? [{ boardId: next.id, patch }] : []
   })
@@ -109,7 +196,7 @@ export function buildHistoryMutationBatch(
   const removedTagIds = before.tags.filter((tag) => !afterTags.has(tag.id)).map((tag) => tag.id)
   const tags = after.tags.flatMap((next) => {
     const previous = beforeTags.get(next.id)
-    if (!previous) return []
+    if (!previous || previous === next) return []
     const patch = tagPatch(previous, next)
     return Object.keys(patch).length ? [{ tagId: next.id, patch }] : []
   })
@@ -117,10 +204,25 @@ export function buildHistoryMutationBatch(
   // Compare cards only inside kanbans that exist on both sides, plus genuinely
   // new kanbans. Kanbans evicted because their project was archived/deleted are
   // renderer residency changes; their SQLite cards must remain untouched.
-  const comparableBeforeBoards = before.boards.filter((board) => afterBoards.has(board.id))
-  const comparableAfterBoards = after.boards.filter((board) => beforeBoards.has(board.id) || createdBoardIds.has(board.id))
-  const beforeCards = mapById(comparableBeforeBoards.flatMap((board) => board.cards))
-  const afterCards = mapById(comparableAfterBoards.flatMap((board) => board.cards))
+  // Immutable snapshots share unchanged arrays and card objects. Skip the
+  // same slots on both sides, retaining global id matching for moves.
+  const beforeCards = new Map<string, BoardCard>()
+  const afterCards = new Map<string, BoardCard>()
+  for (const board of before.boards) {
+    const next = afterBoards.get(board.id)
+    if (!next || next.cards === board.cards) continue
+    board.cards.forEach((card, index) => {
+      if (card !== next.cards[index]) beforeCards.set(card.id, card)
+    })
+  }
+  for (const board of after.boards) {
+    const previous = beforeBoards.get(board.id)
+    if (!previous && !createdBoardIds.has(board.id)) continue
+    if (previous?.cards === board.cards) continue
+    board.cards.forEach((card, index) => {
+      if (card !== previous?.cards[index]) afterCards.set(card.id, card)
+    })
+  }
   const creates = [...afterCards.values()].filter((card) => !beforeCards.has(card.id))
   const deletes = [...beforeCards.values()].filter((card) => !afterCards.has(card.id)
     && !removedBoardIds.has(card.boardId)).map((card) => card.id)
@@ -129,7 +231,7 @@ export function buildHistoryMutationBatch(
 
   for (const [id, next] of afterCards) {
     const previous = beforeCards.get(id)
-    if (!previous) continue
+    if (!previous || previous === next) continue
     const patch = cardMutationPatchBetween(previous, next)
     if (previous.content !== next.content && next.cardType !== 'note' && next.kind !== 'note') patch.content = next.content
     const positionChanged = previous.boardId !== next.boardId || previous.parentId !== next.parentId || previous.sort !== next.sort
@@ -171,14 +273,20 @@ export function historyMutationBatchHasChanges(batch: WorkspaceMutationBatch): b
 export function applyHistoryMutationResult(state: BoardState, result: WorkspaceMutationBatchResult): BoardState {
   const authoritative = mapById(result.cards)
   const deletedIds = new Set(result.deletedIds)
+  if (!authoritative.size && !deletedIds.size) return state
+  const affected = new Set(result.cards.map(card => card.boardId))
   return {
     ...state,
-    boards: state.boards.map((board) => ({
-      ...board,
-      cards: board.cards.flatMap((card): BoardCard[] => {
-        if (deletedIds.has(card.id)) return []
-        return [authoritative.get(card.id) || card]
-      })
-    }))
+    boards: state.boards.map(board => {
+      if (!affected.has(board.id) && !deletedIds.size) return board
+      if (!board.cards.some(card => authoritative.has(card.id) || deletedIds.has(card.id))) return board
+      const cards: BoardCard[] = []
+      for (const card of board.cards) {
+        if (deletedIds.has(card.id)) continue
+        const committed = authoritative.get(card.id)
+        cards.push(committed && (committed.recordVersion ?? 0) >= (card.recordVersion ?? 0) ? committed : card)
+      }
+      return { ...board, cards }
+    })
   }
 }

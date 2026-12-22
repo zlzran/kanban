@@ -4,6 +4,7 @@ import type { Board, BoardCard, CardTag, Project } from '../../src/shared/types'
 import { DEFAULT_FILTER } from '../../src/shared/constants'
 import {
   buildHistoryMutationBatch,
+  preserveLaterHistoryPages,
   historyMutationBatchHasChanges,
   type HistoryPersistenceState
 } from '../../src/renderer/src/domain/historyPersistence'
@@ -106,4 +107,73 @@ test('renderer-only changes do not create a reversible mutation', () => {
   const batch = buildHistoryMutationBatch(state({ boards: [board([note])] }), state({ boards: [board([projected])] }))
 
   assert.equal(historyMutationBatchHasChanges(batch), false)
+})
+
+test('undo and redo never delete cards or kanbans loaded after the edit', () => {
+  const original = cardFixture({ id: 'edited', boardId: 'kanban' })
+  const edited = { ...original, title: 'Changed' }
+  const extra = cardFixture({ id: 'paged', boardId: 'kanban' })
+  const discovered = board([], 'discovered')
+  for (const [from, to] of [[edited, original], [original, edited]]) {
+    const current = state({ boards: [board([from, extra]), discovered] })
+    const target = state({ boards: [board([to])] })
+    target.boards = preserveLaterHistoryPages(current.boards, [board([from])], target.boards)
+    const batch = buildHistoryMutationBatch(current, target)
+    assert.equal(batch.cards.deletes, undefined)
+    assert.equal(batch.permanentDeletes, undefined)
+    assert.deepEqual(batch.cards.patches.map(item => item.cardId), ['edited'])
+  }
+})
+
+test('history skips unchanged card arrays and detects moves across kanbans', () => {
+  const untouched = board([cardFixture({ id: 'unused' })], 'other')
+  const card = cardFixture({ id: 'moved', boardId: 'a' })
+  Object.defineProperty(untouched.cards[0], 'id', { get() { throw new Error('unrelated card read') } })
+  const before = state({ boards: [untouched, board([card], 'a'), board([], 'b')] })
+  const after = state({ boards: [untouched, board([], 'a'), board([{ ...card, boardId: 'b' }], 'b')] })
+  const batch = buildHistoryMutationBatch(before, after)
+  assert.equal(batch.cards.deletes, undefined)
+  assert.deepEqual(batch.cards.creates, [])
+  assert.equal(batch.cards.positions?.[0].boardId, 'b')
+})
+
+test('history preserves refreshed siblings but still reverses an actual creation', () => {
+  const sibling = cardFixture({ id: 'sibling', boardId: 'kanban' })
+  const refreshed = { ...sibling, title: 'Updated elsewhere', recordVersion: 3 }
+  const created = cardFixture({ id: 'created', boardId: 'kanban' })
+  const current = state({ boards: [board([refreshed, created])] })
+  const deleted = cardFixture({ id: 'deleted-elsewhere', boardId: 'kanban' })
+  const boards = preserveLaterHistoryPages(current.boards, [board([sibling, deleted, created])], [board([sibling, deleted])])
+  assert.equal(boards[0].cards[0], refreshed)
+  const batch = buildHistoryMutationBatch(current, { ...current, boards })
+  assert.deepEqual(batch.cards.deletes, ['created'])
+  assert.deepEqual(batch.cards.creates, [])
+  assert.deepEqual(batch.cards.patches, [])
+})
+
+test('undo reverses the title and tag delta only, preserving a later body and tags', () => {
+  const old = cardFixture({ title: 'old', tagIds: ['original'] })
+  const edited = { ...old, title: 'edited', tagIds: ['added'] }
+  const current = { ...edited, recordVersion: 8, content: 'later', tagIds: ['added','other'] }
+  const target = preserveLaterHistoryPages([board([current])], [board([edited])], [board([old])])
+  assert.equal(target[0].cards[0].title,'old')
+  assert.equal(target[0].cards[0].content,'later')
+  assert.equal(target[0].cards[0].recordVersion,8)
+  assert.deepEqual(target[0].cards[0].tagIds.sort(),['original','other'])
+  assert.throws(() => preserveLaterHistoryPages([board([{ ...current, title: 'remote' }])],
+    [board([edited])], [board([old])]), /HISTORY_CONFLICT/)
+})
+
+test('undo a move retains an intervening edit without recreating or deleting the card', () => {
+  const old = cardFixture({boardId:'one'})
+  const moved = {...old,boardId:'two'}
+  const current = [board([], 'one'), board([{ ...moved, content:'later' }],'two')]
+  const target = preserveLaterHistoryPages(current, [board([], 'one'),board([moved],'two')],
+    [board([old],'one'),board([],'two')])
+  assert.equal(target[0].cards[0].content, 'later')
+  assert.equal(target[1].cards.length,0)
+  const batch = buildHistoryMutationBatch(state({boards:current}),state({boards:target}))
+  assert.deepEqual(batch.cards.creates,[])
+  assert.equal(batch.cards.deletes,undefined)
+  assert.equal(batch.cards.positions?.[0].boardId,'one')
 })

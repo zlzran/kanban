@@ -18,7 +18,7 @@ import {
   takeUndoSnapshot
 } from '../domain/history'
 import { classifyCardArrayChange } from '../domain/cardArrayChange'
-import { workspaceRepository } from '../platform/electronWorkspaceRepository'
+import { captureWorkspaceGuard, workspaceRepository } from '../platform/electronWorkspaceRepository'
 import {
   applyHistoryMutationResult,
   buildHistoryMutationBatch,
@@ -109,72 +109,64 @@ export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
     historyModeRef.current = 'ignore'
   }, [])
 
-  const undo = useCallback((): void => {
+  const replay = useCallback((direction: 'undo' | 'redo'): void => {
     if (historyPersistencePendingRef.current) return
-    const operation = undoStackRef.current.at(-1)
-    if (!operation) {
-      showImportantNotice(localize('没有可撤回的操作', 'Nothing to undo'))
-      return
-    }
-    historyPersistencePendingRef.current = true
+    const undoing = direction === 'undo'
+    const stack = undoing ? undoStackRef.current : redoStackRef.current
+    const operation = stack.at(-1)
     const current = currentStateRef.current
-    if (!current) {
-      historyPersistencePendingRef.current = false
+    if (!current) return
+    if (!operation) {
+      showImportantNotice(undoing ? localize('没有可撤回的操作', 'Nothing to undo')
+        : localize('没有可取消撤销的操作', 'Nothing to redo'))
       return
     }
-    const target = applyUndoSnapshot(current, operation.inverse)
+    const source = undoing ? operation.forward : operation.inverse
+    const destination = undoing ? operation.inverse : operation.forward
+    const active = captureWorkspaceGuard()
+    let target: BoardState
+    try {
+      target = applyUndoSnapshot(current, destination, source)
+    } catch {
+      showImportantNotice(localize('相关卡片已变更，无法安全执行此操作。请检查最新内容。',
+        'A card changed elsewhere. Review the latest content before trying again.'))
+      return
+    }
     const batch = buildHistoryMutationBatch(takeUndoSnapshot(current), takeUndoSnapshot(target))
-    void workspaceRepository.applyWorkspaceMutationBatch(batch).then((result) => {
-      // The durable commit is complete. Release the guard before publishing the
-      // new UI so an immediate redo cannot be dropped after the undone value is
-      // already visible.
-      historyPersistencePendingRef.current = false
-      if (undoStackRef.current.at(-1) !== operation) return
-      undoStackRef.current.pop()
-      redoStackRef.current.push(operation)
-      historyModeRef.current = 'undo'
-      setState(applyHistoryMutationResult(target, result))
-      setBoardDisplaySelections(operation.inverse.boardDisplaySettings)
-      showHistoryNotice(formatLocalized('已撤销：{operation}', 'Undid: {operation}', { operation: operation.description }))
-    }).catch((error) => {
-      console.error('撤回操作保存失败', error)
-      showImportantNotice(localize('撤回未能保存，请刷新后重试。', 'The undo could not be saved. Refresh and try again.'))
+    historyPersistencePendingRef.current = true
+    void workspaceRepository.applyWorkspaceMutationBatch(batch).then(result => {
+      if (!active() || stack !== (undoing ? undoStackRef.current : redoStackRef.current)) return
+      const index = stack.indexOf(operation)
+      if (index < 0) return
+      const interveningEdit = index !== stack.length - 1
+      stack.splice(index, 1)
+      if (!interveningEdit) (undoing ? redoStackRef : undoStackRef).current.push(operation)
+      historyModeRef.current = direction
+      setState(latest => {
+        if (!latest || !active()) return latest
+        if (latest === current) return applyHistoryMutationResult(target, result)
+        try {
+          return applyHistoryMutationResult(applyUndoSnapshot(latest, destination, source), result)
+        } catch {
+          // A newer change won after SQLite committed. Keep that version.
+          return applyHistoryMutationResult(latest, result)
+        }
+      })
+      setBoardDisplaySelections(destination.boardDisplaySettings)
+      showHistoryNotice(undoing
+        ? formatLocalized('已撤销：{operation}', 'Undid: {operation}', { operation: operation.description })
+        : formatLocalized('已取消撤销：{operation}', 'Redid: {operation}', { operation: operation.description }))
+    }).catch(error => {
+      if (!active()) return
+      console.error('历史操作保存失败', error)
+      showImportantNotice(undoing ? localize('撤回未能保存，请刷新后重试。', 'The undo could not be saved. Refresh and try again.')
+        : localize('重做未能保存，请刷新后重试。', 'The redo could not be saved. Refresh and try again.'))
     }).finally(() => {
       historyPersistencePendingRef.current = false
     })
   }, [setBoardDisplaySelections, setState, showHistoryNotice, showImportantNotice])
-
-  const redo = useCallback((): void => {
-    if (historyPersistencePendingRef.current) return
-    const operation = redoStackRef.current.at(-1)
-    if (!operation) {
-      showImportantNotice(localize('没有可取消撤销的操作', 'Nothing to redo'))
-      return
-    }
-    historyPersistencePendingRef.current = true
-    const current = currentStateRef.current
-    if (!current) {
-      historyPersistencePendingRef.current = false
-      return
-    }
-    const target = applyUndoSnapshot(current, operation.forward)
-    const batch = buildHistoryMutationBatch(takeUndoSnapshot(current), takeUndoSnapshot(target))
-    void workspaceRepository.applyWorkspaceMutationBatch(batch).then((result) => {
-      historyPersistencePendingRef.current = false
-      if (redoStackRef.current.at(-1) !== operation) return
-      redoStackRef.current.pop()
-      undoStackRef.current.push(operation)
-      historyModeRef.current = 'redo'
-      setState(applyHistoryMutationResult(target, result))
-      setBoardDisplaySelections(operation.forward.boardDisplaySettings)
-      showHistoryNotice(formatLocalized('已取消撤销：{operation}', 'Redid: {operation}', { operation: operation.description }))
-    }).catch((error) => {
-      console.error('重做操作保存失败', error)
-      showImportantNotice(localize('重做未能保存，请刷新后重试。', 'The redo could not be saved. Refresh and try again.'))
-    }).finally(() => {
-      historyPersistencePendingRef.current = false
-    })
-  }, [setBoardDisplaySelections, setState, showHistoryNotice, showImportantNotice])
+  const undo = useCallback(() => replay('undo'), [replay])
+  const redo = useCallback(() => replay('redo'), [replay])
 
   // Notice-timer cleanup on unmount.
   useEffect(() => () => {
@@ -193,11 +185,11 @@ export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
     if (!previous || !state) return
     // Loading or evicting a SQLite page changes only the resident data window.
     // It is not a user operation and must never become an undo snapshot.
-    if (previous.deferredHydrationVersion !== state.deferredHydrationVersion) return
     if (historyModeRef.current) {
       historyModeRef.current = null
       return
     }
+    if (previous.deferredHydrationVersion !== state.deferredHydrationVersion) return
     const inverse = takeUndoSnapshot(previous)
     const forward = takeUndoSnapshot(state)
     if (sameUndoSnapshot(inverse, forward)) return
@@ -220,7 +212,7 @@ export function useUndoRedo(params: UseUndoRedoParams): UseUndoRedoResult {
     const mergeKey = operationMergeKey(inverse, forward, metadataCardIds)
     const createdAt = Date.now()
     const last = undoStackRef.current.at(-1)
-    if (last && last.mergeKey === mergeKey && createdAt - last.createdAt < HISTORY_MERGE_WINDOW_MS) {
+    if (!historyPersistencePendingRef.current && last && last.mergeKey === mergeKey && createdAt - last.createdAt < HISTORY_MERGE_WINDOW_MS) {
       last.forward = forward
       last.createdAt = createdAt
       last.description = OPERATION_COMPLETION_NOTICES_ENABLED ? describeOperation(last.inverse, forward) : ''
