@@ -24,7 +24,7 @@ In English UI copy, use **kanban**, not **board**, except for internal code iden
 
 ## macOS and iOS compatibility
 
-The current release ships macOS only. Maintain the existing iOS project and shared contracts. Defer new iOS screens and distribution to the iOS release. Compatibility work must preserve Mac interactions and does not require switching production writes to Go or adding a cloud provider.
+The current release ships macOS only. Maintain the existing iOS project and shared contracts. Develop iOS features toward Mac parity internally. Keep iOS distribution separate from the Mac release. Compatibility work must preserve Mac interactions and does not require switching production writes to Go or adding a cloud provider.
 
 1. For every new shared field, define its meaning, default when absent, and representation in SQLite, TypeScript, Go Kernel, and Swift where applicable. Regenerate affected contracts from their source.
 2. For every business rule change, compare the macOS production path with Go Kernel and update affected implementations together. Verify equivalent outcomes for the same inputs, especially recurrence generation, habit dates, focus accounting, and note-task bindings.
@@ -34,12 +34,20 @@ The current release ships macOS only. Maintain the existing iOS project and shar
 6. Isolate Mac-specific APIs, shortcuts, menus, and window behavior behind platform adapters. Keep shared business rules independent of desktop UI and runtime APIs.
 7. Core changes must pass relevant cross-platform checks before release. Run `npm run check:kernel-contracts` and `npm run test:kernel:compat`, plus `npm run test:kernel:swift` for Swift contract changes and `npm run check:ios:note-recovery` for note editor or bootstrap changes. Add regression tests for affected Mac → Kernel → Mac round trips using disposable workspaces. Report any checks that could not run.
 
+- New iOS workspaces start offline. Generate their SQL from the current Mac schema with node scripts/generate-ios-workspace.cjs after compiling contract tests. Validate creation, reopening and cross-device edits with isolated fixtures. Never run the simulator smoke flow against a personal workspace.
+
 ## Data safety
 
 - The product has no user-managed workspace snapshots. Keep workspace backup import/export, migration backups, per-note history, and S3 device provisioning independent.
 
 - Keep display, board layout, theme, shortcuts, active focus timer, navigation, recent references, and note folds local to the device. Share focus records and approved business preferences. Keep the Mac and Kernel preference allowlists aligned across incremental writes, pulls, checkpoints, and S3 bootstrap copies. Never strip settings from a live database or a user backup.
 - Apply remote changes atomically per entity. A rejected change must leave its previous document, indexes, and references intact.
+- New recurrence instances use the same rule id and trigger slot on Mac and Kernel. Preserve floating local times and normalize explicit offsets to UTC. Never rename existing instances.
+- Key habit check-ins by habit id and calendar date. Write the entity and its outgoing sync operation in one transaction. Retry check-ins whose habit has not arrived.
+- Give each focus credit its own sync operation. Never merge additive deltas as replacement fields. Replaying an operation must not increase the total twice.
+- Preserve baseRevision and entityVersion from incoming change packs through the Swift bridge and SQLite inbox. Baselines and patches must use identical field paths for conflict detection. Record field revisions on acknowledgement and remote apply. Explicit resolution applies only the selected fields.
+- Queue a new note card before its document and blocks. Preserve the original queue position when merging edits into a pending creation. Sync generated task origins independently of hierarchy.
+- Discover image references in nested note blocks as well as card content. Verify attachment hashes before accepting downloaded bytes and cover adjacent edits and deleted blocks in multi-device tests.
 
 - Workspaces are user-selected SQLite files and may live at arbitrary paths.
 - Opening a workspace must use it in place; never silently copy or relocate it.
@@ -86,13 +94,16 @@ The authoritative model is `cardType: task | note | directory | recurrence_rule`
 
 ## Views and navigation
 
+- Today opens with up to six smart suggestions. Exclude tasks already on Today and active skips before applying limits. Keep daily positions stable when refilling, allow newly urgent important work to enter, and rotate on request. Recommendation history stays local to the workspace and must not enter shared preferences.
+- Skipping once reserves a random position from 6 through 30 among subsequent smart suggestions. Count new replacements and rotations, excluding unchanged cards and simple refreshes. Recheck eligibility before showing a deferred card.
+
 - Project focus limits the candidates in page project filters. Check only explicit page selections. Clearing them queries the full visible focus scope without changing focus. Keep focused and ordinary selections separate per page.
 
 - Projects, view selection, pin state, filters, and page focus are persistent and should survive refresh/restart.
 - The system inbox and project inboxes are mutually exclusive. The system inbox contains cards with neither a project nor a kanban and is shown on the sidebar Inbox page. Every project separately owns one fixed project inbox kanban for cards that belong to that project but have no ordinary kanban. A project inbox appears first when visible and cannot be renamed, reordered, moved, archived, or deleted. Its project-level visibility setting hides only the kanban surface; it does not move or delete its cards.
 - The card action assignment icon appears only in inboxes: in the system inbox it is labeled “Assign project” and selects a project plus kanban; in a project inbox it is labeled “Assign kanban” and selects an ordinary kanban in that project. Other views do not show this shortcut icon.
 - In both system and project inbox card action rows, the assignment icon sits immediately to the right of the delete icon.
-- Task view can show task, directory-style, and unarchived note cards. Task view and Status view are permanent project-toolbar actions. Notes view appears there automatically only while the project has at least one non-archived, non-deleted note, determined through a narrow SQLite existence query. These three built-in views do not appear in View management; pinning there applies only to custom tag views.
+- Task view can show task, directory-style, and unarchived note cards. Newly created projects start in Task view with only Task view pinned. Preserve existing projects' saved pins and legacy defaults. View management allows pinning Task, Status, Notes and custom tag views. Keep at least one built-in view pinned.
 - Cards added from a project status view or tag view are stored in that project's inbox kanban, then initialized with the selected status or tag dimensions. `waiting` remains a derived state and cannot be assigned directly.
 - A tag view may optionally map each displayed tag combination to an execution status. The mapping is event-driven: apply it only when a drag in that exact tag view actually changes the card's tag combination. Do not reconcile existing mismatches on load, refresh, view entry, mapping edits, or background work. An unmapped target changes tags only.
 - Status view reads the selected project's active cards through its own stable-cursor SQLite query. It must not depend on cards previously hydrated by Task view or on virtual status-kanban ids to trigger real-kanban pagination.
@@ -145,6 +156,8 @@ The authoritative model is `cardType: task | note | directory | recurrence_rule`
 - Today and Week calculate overlap lanes from each date column's actual rendered width. Simultaneous or intersecting entries split horizontally when each lane can retain a useful title/time width; narrow columns reduce the lane count and overflow entries remain discoverable. Duration height remains truthful. The time axis remains the Today creation control, and only the timeline's outer scrollbar is used.
 
 ## Focus timer
+
+- Start new focus sessions from task cards or global focus. Project and kanban headers display read-only totals. Preserve historical records, existing session controls and end-of-session assignment.
 
 - Timer authority belongs in the Electron main process.
 - The status bar, Dock icon, and in-app banner are display outputs of the same timer state.

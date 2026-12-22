@@ -660,7 +660,7 @@
 }
 
 .notes-workspace .note-editor {
-  width: min(1120px, 100%); padding: 8px clamp(18px, 2.5vw, 36px) 0;
+  width: 100%; padding: 8px clamp(18px, 2.5%, 36px) 0;
 }
 .notes-workspace .note-editor > header {
   width: 100%; min-height: 40px; border: 0;
@@ -673,6 +673,9 @@
 }
 .note-block-toolbar .anticon { font-size: 13px; }
 .note-block-toolbar .note-block-toolbar-divider { height: 13px; background: var(--border-subtle); margin-inline: 4px; }
+.note-block-selection-menu { flex-wrap: wrap; max-width: min(350px, calc(100vw - 16px)); }
+.note-block-selection-menu:has(.note-extra-formats) { width: min(350px, calc(100vw - 16px)); }
+.note-extra-formats select { width: 86px; height: 27px; font-size: var(--font-small); }
 .note-extra-formats {
   order: 1; flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 3px;
   padding: 3px; border-radius: var(--radius-sm); background: var(--control-soft);
@@ -696,6 +699,10 @@
 
 .note-block-toolbar {
   min-height: 32px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   border-bottom-color: var(--border-subtle);
 }
 

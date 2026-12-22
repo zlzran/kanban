@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { cardFixture } from '../contracts/cardFixture'
 import { expect, test } from './fixtures'
+import { openProjectView } from './openProjectView'
 
 test('note task actions stay available without card-note conversion entries', async ({ mainPage }) => {
   await mainPage.getByRole('button', { name: '添加项目' }).click()
@@ -66,7 +67,7 @@ test('note task actions stay available without card-note conversion entries', as
   }, { note, task })
 
   await mainPage.reload()
-  await mainPage.getByRole('button', { name: '笔记视图' }).click()
+  await openProjectView(mainPage, '笔记视图')
   await mainPage.locator(`[data-notes-note-id="${noteId}"]`).click()
 
   const action = mainPage.locator('.note-task-binding-action')
@@ -79,11 +80,7 @@ test('note task actions stay available without card-note conversion entries', as
   expect((await editor.boundingBox())!.width).toBeGreaterThanOrEqual(width)
   await mainPage.getByRole('button', { name: '展开笔记目录' }).click()
   await expect(sidebar).toBeVisible()
-  const formats = mainPage.getByRole('button', { name: '更多格式' })
-  await formats.click()
-  await expect(mainPage.getByRole('button', { name: '行内公式' })).toBeVisible()
-  await formats.click()
-  await expect(mainPage.locator('.note-extra-formats')).toHaveCount(0)
+  await expect(mainPage.locator('.note-block-toolbar').getByRole('button', { name: '更多格式' })).toHaveCount(0)
   await expect(action).toHaveAccessibleName('待办菜单')
   await expect(action.locator('svg')).toBeVisible()
   await expect(action).toHaveText('')
@@ -109,6 +106,11 @@ test('note task actions stay available without card-note conversion entries', as
   await mainPage.keyboard.press('Meta+A')
   const selectionToolbar = mainPage.getByRole('toolbar', { name: '所选文字格式' })
   await expect(selectionToolbar).toBeVisible()
+  const formats = selectionToolbar.getByRole('button', { name: '更多格式' })
+  await formats.click()
+  await expect(selectionToolbar.getByRole('button', { name: '行内公式' })).toBeVisible()
+  await formats.click()
+  await expect(mainPage.locator('.note-extra-formats')).toHaveCount(0)
   await expect(selectionToolbar.getByRole('button', { name: '转为任务' })).toHaveCount(0)
 
   await action.dispatchEvent('mousedown', { button: 0 })
@@ -164,7 +166,7 @@ test('non-empty note todos create and bind their task automatically', async ({ m
   }, { note })
 
   await mainPage.reload()
-  await mainPage.getByRole('button', { name: '笔记视图' }).click()
+  await openProjectView(mainPage, '笔记视图')
   await mainPage.locator('.notes-title-select').filter({ hasText: '自动绑定笔记' }).first().click()
   const item = mainPage.locator('li[data-type="taskItem"][data-id="auto-item"]')
   await item.locator('p').click()
@@ -176,7 +178,8 @@ test('non-empty note todos create and bind their task automatically', async ({ m
   await expect(menu.getByRole('button', { name: '绑定任务' })).toHaveCount(0)
 })
 
-test('confirming one empty bound todo preserves the rest of the note', async ({ mainPage }) => {
+for (const scenario of ['first', 'middle', 'only'] as const) {
+test(`confirming one empty bound todo preserves the rest of the note and caret (${scenario})`, async ({ mainPage }) => {
   await mainPage.getByRole('button', { name: '添加项目' }).click()
   const projectTitle = mainPage.getByRole('textbox', { name: '重命名项目' })
   await projectTitle.fill('待办删除范围测试')
@@ -214,13 +217,15 @@ test('confirming one empty bound todo preserves the rest of the note', async ({ 
     createdAt: timestamp,
     updatedAt: timestamp
   })
-  await mainPage.evaluate(async ({ note, task }) => {
+  await mainPage.evaluate(async ({ note, task, scenario }) => {
     await window.api.createCards([note, task])
     await window.api.saveNoteBlockDocument(note.id, {
       document: {
         version: 1,
         documentId: note.id,
-        blocks: [{
+        blocks: [...(scenario === 'first' ? [] : [{
+          id: 'previous', type: 'paragraph' as const, content: [{ type: 'text' as const, text: '上一行' }]
+        }]), {
           id: 'todo-list',
           type: 'task_list',
           children: [{
@@ -228,12 +233,12 @@ test('confirming one empty bound todo preserves the rest of the note', async ({ 
             type: 'task_list_item',
             props: { checked: false, bindingState: 'active', reopenStatus: 'staged', boundTaskId: task.id, boundTaskTitle: task.title },
             children: [{ id: 'delete-text', type: 'paragraph', content: [{ type: 'text', text: '删除目标待办' }] }]
-          }, {
+          }, ...(scenario === 'only' ? [] : [{
             id: 'other-empty-item',
-            type: 'task_list_item',
+            type: 'task_list_item' as const,
             props: { checked: false },
-            children: [{ id: 'other-empty-text', type: 'paragraph' }]
-          }]
+            children: [{ id: 'other-empty-text', type: 'paragraph' as const }]
+          }])]
         }, {
           id: 'preserved-paragraph',
           type: 'paragraph',
@@ -244,10 +249,10 @@ test('confirming one empty bound todo preserves the rest of the note', async ({ 
       plainTextProjection: '删除目标待办\n必须保留的正文',
       expectedRevision: 0
     })
-  }, { note, task })
+  }, { note, task, scenario })
 
   await mainPage.reload()
-  await mainPage.getByRole('button', { name: '笔记视图' }).click()
+  await openProjectView(mainPage, '笔记视图')
   await mainPage.locator('.notes-title-select').filter({ hasText: '不能被删除的笔记' }).first().click()
 
   const editor = mainPage.locator('.note-block-prosemirror')
@@ -263,7 +268,7 @@ test('confirming one empty bound todo preserves the rest of the note', async ({ 
   await expect(confirmation).toHaveCount(0)
   await expect(mainPage.getByRole('dialog', { name: '删除空白待办？' })).toHaveCount(0)
   await expect(editor.getByText('必须保留的正文', { exact: true })).toBeVisible()
-  await expect(editor.locator('li[data-type="taskItem"]')).toHaveCount(1)
+  await expect(editor.locator('li[data-type="taskItem"]')).toHaveCount(scenario === 'only' ? 0 : 1)
   await expect(mainPage.getByRole('textbox', { name: '笔记标题' })).toHaveValue('不能被删除的笔记')
   await expect.poll(async () => mainPage.evaluate(async (taskId) => {
     const context = await window.api.loadCardContext(taskId)
@@ -271,7 +276,11 @@ test('confirming one empty bound todo preserves the rest of the note', async ({ 
     return card?.lifecycleStatus === 'deleted' || card?.status === 'deleted'
   }, taskId)).toBe(true)
   await mainPage.keyboard.type('光标测试')
-  await expect(editor.locator('li[data-type="taskItem"][data-id="other-empty-item"]')).toContainText('光标测试')
+  if (scenario === 'first') {
+    await expect(editor.locator('li[data-type="taskItem"][data-id="other-empty-item"]')).toContainText('光标测试')
+  } else {
+    await expect(editor.locator('p').first()).toHaveText('上一行光标测试')
+  }
 
   await expect.poll(async () => mainPage.evaluate(async ({ noteId, taskId }) => {
     const [noteContext, taskContext, document] = await Promise.all([
@@ -289,6 +298,8 @@ test('confirming one empty bound todo preserves the rest of the note', async ({ 
   }, { noteId, taskId })).toEqual({
     noteDeleted: false,
     taskDeleted: true,
-    blockIds: ['todo-list', 'other-empty-item', 'preserved-paragraph']
+    blockIds: [...(scenario === 'first' ? [] : ['previous']),
+      ...(scenario === 'only' ? [] : ['todo-list', 'other-empty-item']), 'preserved-paragraph']
   })
 })
+}

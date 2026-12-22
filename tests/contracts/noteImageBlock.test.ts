@@ -74,8 +74,9 @@ test('the editor treats an image as an ordinary inline atom', () => {
 })
 
 test('image-leading and text-leading list items share the same marker styling', () => {
+  assert.match(noteStyles, /width: calc\(var\(--note-list-marker-gutter\) - 9px\)/)
+  assert.match(noteStyles, /ul:not\(\[data-type='taskList'\]\) > li::before \{\s*content: '';\s*top:\s*calc\(\.86em - 3px\);\s*left: -15px;\s*width: 6px;/)
   assert.match(noteStyles, /--note-block-gutter-width:\s*34px;[\s\S]*?--note-list-marker-gutter:\s*var\(--note-block-gutter-width\)/)
-  assert.match(noteStyles, /:is\(ul:not\(\[data-type='taskList'\]\), ol\) > li::before \{[\s\S]*?top:\s*calc\(\.86em - 3px\);/)
   assert.match(noteStyles, /ul:not\(\[data-type='taskList'\]\) > li::before \{[\s\S]*?content:\s*'';[\s\S]*?width:\s*6px;[\s\S]*?height:\s*6px;[\s\S]*?border-radius:\s*50%;[\s\S]*?background:\s*currentColor;/)
   assert.match(noteStyles, /ol > li::before \{[\s\S]*?content:\s*counter\(list-item\) '\.';[\s\S]*?top:\s*0;[\s\S]*?line-height:\s*1\.72;/)
   assert.doesNotMatch(noteStyles, /li:has\(> p:first-child > img:first-child\)/)
@@ -92,7 +93,10 @@ test('task controls and list folds occupy stable slots in the shared block gutte
   assert.match(noteStyles, /ul\[data-type='taskList'\] \{ padding-left:\s*var\(--note-list-marker-gutter\);/)
   assert.match(noteStyles, /ul\[data-type='taskList'\] > li > label \{ position:\s*absolute; left:\s*-23px;/)
   assert.match(noteStyles, /\.note-block-list-fold-toggle \{ position:\s*absolute; left:\s*calc\(-1 \* var\(--note-block-gutter-width\)\);/)
-  assert.match(editorSource, /blockAction\.anchor\.left - 34/)
+  assert.match(editorSource, /blockAction\.anchor\.left - 62/)
+  assert.match(editorSource, /event\.clientX < anchor\.left - 74 \|\| event\.clientX > anchor\.left \+ 12/)
+  assert.match(editorSource, /blockActionHoverTimerRef\.current = window\.setTimeout\([\s\S]*?220\)/)
+  assert.match(noteStyles, /\.note-block-action-trigger \{[^}]*background:\s*transparent;[^}]*opacity:\s*\.56;/)
 })
 
 test('block focus is a renderer-only view with a navigable ancestor breadcrumb', () => {
@@ -106,7 +110,14 @@ test('revision conflicts offer explicit latest-version and keep-current resoluti
   assert.match(editorSource, /localize\('版本冲突', 'Version conflict'\)/)
   assert.match(editorSource, /localize\('加载最新版本', 'Load latest'\)/)
   assert.match(editorSource, /localize\('保留当前内容', 'Keep current'\)/)
-  assert.match(editorSource, /loadNoteDocument\(noteId\)[\s\S]*?revisionRef\.current = latest\.revision[\s\S]*?saveNoteBlockDocument\(noteId, saveInput, revisionRef\)/)
+  assert.match(editorSource, /loadNoteDocument\(noteId\)[\s\S]*?revisionRef\.current = latest\.revision[\s\S]*?saveDocument\(saveInput\)/)
+})
+
+test('a revision-only race rebases once without overwriting divergent content', () => {
+  assert.match(editorSource, /sameNoteDocument\(latest\.document, lastCommittedDocumentRef\.current\)/)
+  assert.match(editorSource, /sameNoteDocument\(latest\.document, input\.document\)/)
+  assert.match(editorSource, /workspaceRepository\.saveNoteBlockDocument\(noteId, \{[\s\S]*?expectedRevision: latest\.revision/)
+  assert.match(editorSource, /if \(!isNoteVersionConflict\(error\)\) throw error/)
 })
 
 test('block properties round-trip through editor attributes and remain optional', () => {

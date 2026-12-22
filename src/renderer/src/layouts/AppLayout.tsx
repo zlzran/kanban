@@ -69,7 +69,6 @@ export interface AppLayoutProps {
   onDeleteProject: (projectId: string) => void
   projectPrivacy: ProjectPrivacyState
   onProjectPrivacyChange: (state: ProjectPrivacyState) => void
-  onStartProjectFocus: (projectId: string) => void
   onStartGlobalFocus: (durationMinutes?: number) => void
   onToggleFocusRun: () => void
   onStopFocus: () => void
@@ -90,7 +89,7 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
     focus, globalFocusDurationMinutes, inAppFocusBannerEnabled, globalFocusStatistics, focusHeading, focusTargetTitle, shortcuts, searchShortcut, visitHistoryShortcut,
     onViewChange, sidebarOrder, sidebarPinned, onSidebarLayoutChange, visitHistory, onVisitHistoryEntry, projectFocusEnabled, projectFocusIds, onProjectFocusChange,
     onSelectActiveProject, onAddProject, onRenameProject, onProjectRenameComplete, onReorderProjects,
-    onRenameRequestHandled, onTagViewChange, onViewPinValidationFailure, onRenameRequest, onArchiveProject, onDeleteProject, projectPrivacy, onProjectPrivacyChange, onStartProjectFocus, onStartGlobalFocus,
+    onRenameRequestHandled, onTagViewChange, onViewPinValidationFailure, onRenameRequest, onArchiveProject, onDeleteProject, projectPrivacy, onProjectPrivacyChange, onStartGlobalFocus,
     onToggleFocusRun, onStopFocus, onLocateFocusCard, onOpenSearch, onOpenReminderCard, onFocusTargetPointerDown,
     children, overlays
   } = props
@@ -148,7 +147,6 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
                 cardCount={visibleProjectCardCount}
                 focusMinutes={projectFocusMinutes}
                 pomodoroCount={projectPomodoroCount}
-                focusActive={focus?.targetType === 'project' && focus.cardId === selectedProject?.id}
                 tags={activeTags}
                 tagViewSettings={tagViewSettings}
                 onTagViewChange={onTagViewChange}
@@ -158,7 +156,6 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
                 onDelete={onDeleteProject}
                 privateProjectIds={new Set(projectPrivacy.privateProjectIds)}
                 onTogglePrivate={requestProjectPrivacy}
-                onStartFocus={onStartProjectFocus}
               />
             </>
           )}

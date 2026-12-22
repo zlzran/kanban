@@ -8,6 +8,28 @@ import Security
 import FoundationXML
 #endif
 
+enum NoteSyncImages {
+  static func names(_ payloads: [[String: JSONValue]]) throws -> Set<String> {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.withoutEscapingSlashes]
+    let regex = try NSRegularExpression(pattern: #"yishankanban-attachment://image/([a-f0-9]{64}\.(?:png|jpg|gif|webp|avif))"#)
+    var names = Set<String>()
+    for payload in payloads {
+      let text = String(decoding: try encoder.encode(payload), as: UTF8.self)
+      for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+        if let range = Range(match.range(at: 1), in: text) { names.insert(String(text[range])) }
+      }
+    }
+    return names
+  }
+
+  static func validate(_ bytes: Data, name: String) throws {
+    guard !bytes.isEmpty, bytes.count <= 20 * 1024 * 1024,
+          SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == String(name.prefix(64))
+      else { throw YishanKanbanS3SyncError.invalidResponse }
+  }
+}
+
 // The final database path is the commit marker. Everything needed to open it
 // must be durable before publication; a failed attempt remains retryable.
 enum IOSBootstrapPublication {
@@ -85,8 +107,8 @@ public enum YishanKanbanS3SyncError: LocalizedError {
     case .invalidConfiguration: return "S3 配置不完整，请检查地址、区域、存储桶和密钥。"
     case .invalidResponse: return "S3 返回了无法识别的数据。"
     case .accessDenied: return "无法访问这个 S3 存储位置，请检查密钥和存储桶权限。"
-    case .noBootstrap: return "这个远端工作空间还没有可供新设备下载的快照。请先在 Mac 上完成一次同步。"
-    case .corruptBootstrap: return "下载的工作空间快照校验失败，请重新同步后再试。"
+    case .noBootstrap: return "这个工作空间还没有可供新设备下载的初始数据。请先在 Mac 上完成一次同步。"
+    case .corruptBootstrap: return "下载的工作空间数据校验失败，请重新同步后再试。"
     case .remoteChanged: return "远端同步数据暂时不完整，请稍后重试。"
     }
   }
@@ -268,6 +290,33 @@ public actor YishanKanbanS3SyncService {
     }
   }
 
+  #if YISHAN_SMOKE && targetEnvironment(simulator)
+  func useLoopbackStore(port: UInt16) throws {
+    store = try YishanKanbanS3ObjectStore(settings: YishanKanbanS3Settings(
+      endpoint: "http://127.0.0.1:\(port)", bucket: "test", pathStyle: true,
+      accessKeyId: "simulator", secretAccessKey: "local-only"))
+  }
+  #endif
+
+  public func createLocalWorkspace(id: String, name: String,
+      initialize: @Sendable (String, String, String) -> Bool) throws -> URL {
+    guard UUID(uuidString: id) != nil, !name.isEmpty else { throw CocoaError(.fileWriteInvalidFileName) }
+    let root = try managedWorkspaceRoot()
+    let folder = root.appendingPathComponent(id, isDirectory: true)
+    let draft = root.appendingPathComponent(".creating-" + UUID().uuidString, isDirectory: true)
+    try fileManager.createDirectory(at: draft, withIntermediateDirectories: false)
+    defer { try? fileManager.removeItem(at: draft) }
+    guard initialize(draft.appendingPathComponent("data.sqlite").path, id, name) else {
+      throw CocoaError(.fileWriteUnknown)
+    }
+    let now = ISO8601DateFormatter().string(from: Date())
+    let metadata = WorkspaceMetadata(version: 1, id: id, name: name, createdAt: now, lastOpenedAt: now)
+    try encoder.encode(metadata).write(to: draft.appendingPathComponent("workspace.json"), options: .atomic)
+    setWorkspaceSyncEnabled(id, enabled: false)
+    try fileManager.moveItem(at: draft, to: folder)
+    return folder.appendingPathComponent("data.sqlite")
+  }
+
   public func listLocalWorkspaces() -> [YishanKanbanLocalSyncWorkspace] {
     guard let root = try? managedWorkspaceRoot(),
           let folders = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil,
@@ -352,6 +401,8 @@ public actor YishanKanbanS3SyncService {
       try Task.checkCancellation()
       try await ensureWorkspaceIdentity(initialIdentity.workspaceId)
       if !pulled.changes.isEmpty || pulled.nextCursor != nil {
+        try await transferImages(pulled.changes.map(\.payload), workspaceId: identity.workspaceId, store: store, upload: false)
+        try await ensureWorkspaceIdentity(initialIdentity.workspaceId)
         try await client.stageRemoteSyncBatch(pulled)
       }
       var remaining = false
@@ -375,9 +426,38 @@ public actor YishanKanbanS3SyncService {
     throw YishanKanbanS3SyncError.remoteChanged
   }
 
+  private func transferImages(_ payloads: [[String: JSONValue]], workspaceId: String,
+                              store: YishanKanbanS3ObjectStore, upload: Bool) async throws {
+    let names = try NoteSyncImages.names(payloads)
+    if names.isEmpty { return }
+    let folder = try managedWorkspaceRoot().appendingPathComponent(workspaceId).appendingPathComponent("assets/images")
+    if !upload { try fileManager.createDirectory(at: folder, withIntermediateDirectories: true) }
+    for name in names {
+      try Task.checkCancellation()
+      let url = folder.appendingPathComponent(name)
+      let key = "yishankanban-sync/workspaces/\(workspaceId)/assets/images/\(name)"
+      if upload {
+        if let existing = try await store.get(key) {
+          try NoteSyncImages.validate(existing, name: name)
+          continue
+        }
+        let bytes = try Data(contentsOf: url)
+        try NoteSyncImages.validate(bytes, name: name)
+        try await store.put(key, data: bytes, ifNoneMatch: true)
+      } else {
+        if let local = try? Data(contentsOf: url), (try? NoteSyncImages.validate(local, name: name)) != nil { continue }
+        guard let bytes = try await store.get(key) else { throw YishanKanbanS3SyncError.invalidResponse }
+        try NoteSyncImages.validate(bytes, name: name)
+        try bytes.write(to: url, options: .atomic)
+      }
+    }
+  }
+
   private func push(_ operations: [SyncOperation], identity: SyncIdentity,
                     store: YishanKanbanS3ObjectStore) async throws {
     let prefix = "yishankanban-sync/workspaces/\(identity.workspaceId)"
+    try await transferImages(operations.map(\.payload), workspaceId: identity.workspaceId, store: store, upload: true)
+    try await ensureWorkspaceIdentity(identity.workspaceId)
     let manifestKey = "\(prefix)/manifests/\(deviceId).json"
     let existing: DeviceManifest? = try await decodeOptional(await store.get(manifestKey))
     let sequence = (existing?.latestSequence ?? 0) + 1
@@ -424,7 +504,8 @@ public actor YishanKanbanS3SyncService {
           let operation = pack.operations[position.offset]
           changes.append(RemoteSyncChange(changeId: operation.operationId, revision: operation.syncRevision,
             entityType: operation.entityType, entityId: operation.entityId, operation: operation.operation,
-            payload: operation.payload, deviceId: pack.deviceId, changedAt: pack.createdAt))
+            payload: operation.payload, deviceId: pack.deviceId, changedAt: pack.createdAt,
+            baseRevision: operation.baseRevision, entityVersion: operation.entityVersion))
           position.offset += 1
           progressed = true
         }
@@ -540,6 +621,7 @@ public actor YishanKanbanS3SyncService {
           options: .regularExpression) != nil else { continue }
         let target = destination.appendingPathComponent(name)
         if !fileManager.fileExists(atPath: target.path), let bytes = try await store.get(key) {
+          try NoteSyncImages.validate(bytes, name: name)
           try bytes.write(to: target, options: .atomic)
         }
         count += 1

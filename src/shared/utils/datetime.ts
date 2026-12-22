@@ -180,12 +180,20 @@ export function repeatOccurrencesInRange(
   return occurrences
 }
 
+// A floating rule follows the local wall clock. Zoned rules identify an instant.
+function occurrenceTimestamp(root: BoardCard, date: Date): string {
+  return /(?:Z|[+-]\d\d:\d\d)$/i.test(root.repeatStart || '')
+    ? date.toISOString().replace(/\.000Z$/, 'Z') : dateTimeInputValue(date)
+}
+
 export function createRepeatOccurrenceCard(
   root: BoardCard,
   occurrence: Date,
   sort: number,
   timestamp = new Date().toISOString()
 ): BoardCard {
+  const triggerAt = occurrenceTimestamp(root, occurrence)
+  const slot = (triggerAt.length === 16 ? triggerAt + ':00' : triggerAt).replace(/[-T:]/g, '')
   return {
     kind: 'task',
     cardType: 'task',
@@ -194,7 +202,7 @@ export function createRepeatOccurrenceCard(
     lifecycleStatus: 'normal',
     generatedByRuleId: root.id,
     noteArchivedAt: null,
-    id: uid(),
+    id: `occ_${root.id}_${slot}`,
     boardId: root.boardId,
     parentId: root.id,
     title: root.title,
@@ -206,9 +214,9 @@ export function createRepeatOccurrenceCard(
     status: 'in_progress',
     flagged: false,
     dueAt: root.repeatDueEnabled
-      ? dateTimeInputValue(repeatOccurrence(occurrence, root.repeatDueInterval, 1, root.repeatDueUnit))
+      ? occurrenceTimestamp(root, repeatOccurrence(occurrence, root.repeatDueInterval, 1, root.repeatDueUnit))
       : null,
-    triggerAt: dateTimeInputValue(occurrence),
+    triggerAt,
     availableAt: null,
     startedAt: null,
     repeatEnabled: false,
@@ -239,8 +247,6 @@ export function createRepeatOccurrenceCard(
     updatedAt: timestamp
   }
 }
-
-import { uid } from './uid'
 
 export function expandRepeatCards(state: BoardState, at = new Date(), targetBoardIds?: ReadonlySet<string>): BoardState {
   let changed = false
@@ -284,20 +290,22 @@ export function expandRepeatCards(state: BoardState, at = new Date(), targetBoar
       }
       const start = new Date(recoveredStart)
       if (Number.isNaN(start.getTime())) continue
-      const existingByDue = new Map<string, BoardCard>()
+      const existingByTrigger = new Map<string, BoardCard>()
       for (const child of children) {
         const triggerAt = child.triggerAt || child.dueAt
-        if (triggerAt) existingByDue.set(dateTimeInputValue(new Date(triggerAt)), child)
+        if (!triggerAt) continue
+        const trigger = new Date(triggerAt)
+        if (Number.isFinite(trigger.getTime())) existingByTrigger.set(occurrenceTimestamp(root, trigger), child)
       }
       const materializeOccurrence = (occurrence: Date): BoardCard => {
-        const dueAt = dateTimeInputValue(occurrence)
+        const dueAt = occurrenceTimestamp(root, occurrence)
         const timestamp = new Date().toISOString()
         maxSort += 1
         const child = createRepeatOccurrenceCard(root, occurrence, maxSort, timestamp)
         cards.push(child)
         children.push(child)
         childrenByParentId.set(root.id, children)
-        existingByDue.set(dueAt, child)
+        existingByTrigger.set(dueAt, child)
         changed = true
         boardChanged = true
         return child
@@ -343,8 +351,8 @@ export function expandRepeatCards(state: BoardState, at = new Date(), targetBoar
           && new Date(child.triggerAt).getTime() >= start.getTime())) {
           const occurrence = nextRepeatOccurrence(root, start, futureCursor)
           futureCursor = occurrence
-          const dueAt = dateTimeInputValue(occurrence)
-          const existing = existingByDue.get(dueAt)
+          const dueAt = occurrenceTimestamp(root, occurrence)
+          const existing = existingByTrigger.get(dueAt)
           if (existing) {
             if (existing.status !== 'done' && existing.status !== 'staged' && existing.status !== 'abandoned' && existing.status !== 'deleted'
               && !activeChildren.some((card) => card.id === existing.id)) activeChildren.push(existing)
@@ -356,8 +364,8 @@ export function expandRepeatCards(state: BoardState, at = new Date(), targetBoar
         continue
       }
       for (const occurrence of repeatOccurrences(root, start, at)) {
-        const dueAt = dateTimeInputValue(occurrence)
-        if (existingByDue.has(dueAt)) continue
+        const dueAt = occurrenceTimestamp(root, occurrence)
+        if (existingByTrigger.has(dueAt)) continue
         materializeOccurrence(occurrence)
       }
       let activeChildren = children.filter((card) => card.status !== 'done' && card.status !== 'staged'
@@ -366,8 +374,8 @@ export function expandRepeatCards(state: BoardState, at = new Date(), targetBoar
       while (activeChildren.length < 2 || !activeChildren.some((child) => child.triggerAt && new Date(child.triggerAt).getTime() > at.getTime())) {
         const occurrence = nextRepeatOccurrence(root, start, futureCursor)
         futureCursor = occurrence
-        const dueAt = dateTimeInputValue(occurrence)
-        if (existingByDue.has(dueAt)) continue
+        const dueAt = occurrenceTimestamp(root, occurrence)
+        if (existingByTrigger.has(dueAt)) continue
         activeChildren = [...activeChildren, materializeOccurrence(occurrence)]
       }
       autoAbandonExpiredOccurrences()

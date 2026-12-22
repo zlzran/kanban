@@ -159,3 +159,19 @@
 .habit-stats-details b { font-weight: 500; }
 .habit-stats-details em { margin-left: 2px; font-style: normal; font-weight: 400; }
 .habit-empty { min-height: 180px; display: grid; place-content: center; gap: 6px; color: var(--text-muted); text-align: center; }
+
+.habit-row .habit-date-grid { position: relative; }
+.habit-schedule-hint {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding-inline: 12px;
+  color: color-mix(in srgb, var(--text-muted) 58%, transparent);
+  font-size: var(--font-body);
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-align: center;
+  pointer-events: none;
+}
+.habit-schedule-hint ~ * { visibility: hidden; }

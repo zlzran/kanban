@@ -5,6 +5,19 @@ import type { BoardState } from '../../src/shared/types'
 import { childPageStatuses, recurrenceInstanceIdOf } from '../../src/shared/utils/cardModel'
 import { cardFixture } from './cardFixture'
 
+test('two offline devices agree on rule occurrence identity across offsets and local clocks', () => {
+  const rule = cardFixture({ id: 'rule-A', repeatStart: '2026-02-01T08:00', repeatEnabled: true })
+  const at = new Date(2026, 1, 1, 8)
+  const first = createRepeatOccurrenceCard(rule, at, 1)
+  const second = createRepeatOccurrenceCard(rule, at, 22)
+  assert.equal(first.id, second.id)
+  assert.equal(first.id, 'occ_rule-A_20260201080000')
+  assert.notEqual(first.id, createRepeatOccurrenceCard({ ...rule, id: 'rule-B' }, at, 1).id)
+  const absolute = createRepeatOccurrenceCard({ ...rule, repeatStart: '2026-02-01T08:00:00+08:00' }, new Date('2026-02-01T00:00Z'), 2)
+  assert.equal(absolute.id, 'occ_rule-A_20260201000000Z')
+  assert.equal(Date.parse(absolute.triggerAt!), Date.parse('2026-02-01T00:00Z'))
+})
+
 test('monthly recurrence clamps the anchor day to the last day of a short month', () => {
   const result = repeatOccurrence(new Date(2025, 0, 31, 8), 1, 1, 'month')
   assert.deepEqual(

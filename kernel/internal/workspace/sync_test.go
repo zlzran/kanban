@@ -23,7 +23,7 @@ func TestKernelSyncStagesNotesAndAppliesCoreEntities(t *testing.T) {
 	CREATE TABLE note_blocks(block_id TEXT PRIMARY KEY,note_id TEXT NOT NULL REFERENCES note_documents(note_id) ON DELETE CASCADE,parent_block_id TEXT,block_type TEXT NOT NULL,sort REAL NOT NULL DEFAULT 0,text_preview TEXT NOT NULL DEFAULT '',block_name TEXT NOT NULL DEFAULT '',aliases_json TEXT NOT NULL DEFAULT '[]',memo TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
 	CREATE TABLE note_block_versions(id TEXT PRIMARY KEY,block_id TEXT NOT NULL,note_id TEXT NOT NULL,parent_block_id TEXT,block_type TEXT NOT NULL,sort REAL NOT NULL,block_json TEXT NOT NULL,source_device_id TEXT,reason TEXT NOT NULL,created_at TEXT NOT NULL);
 	CREATE TABLE entity_references(source_type TEXT NOT NULL,source_id TEXT NOT NULL,source_note_id TEXT,target_type TEXT NOT NULL,target_id TEXT NOT NULL,reference_kind TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(source_type,source_id,target_type,target_id,reference_kind));
-	CREATE TABLE sync_inbox(change_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,operation TEXT NOT NULL,payload_json TEXT NOT NULL,device_id TEXT,changed_at TEXT NOT NULL,applied_at TEXT,apply_error TEXT);
+	CREATE TABLE sync_inbox(change_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,operation TEXT NOT NULL,payload_json TEXT NOT NULL,device_id TEXT,changed_at TEXT NOT NULL,applied_at TEXT,apply_error TEXT,base_revision INTEGER NOT NULL DEFAULT 0,entity_version INTEGER NOT NULL DEFAULT 1);
 	CREATE TABLE sync_conflicts(id TEXT PRIMARY KEY,change_id TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,conflicting_fields_json TEXT NOT NULL,local_payload_json TEXT NOT NULL,remote_payload_json TEXT NOT NULL,created_at TEXT NOT NULL,resolved_at TEXT);`)
 	db.Close()
 	if err != nil {
@@ -50,7 +50,7 @@ func TestKernelSyncStagesNotesAndAppliesCoreEntities(t *testing.T) {
 		t.Fatal(err)
 	}
 	batch := SyncPullBatch{NextCursor: ptr("cursor-2"), Changes: []RemoteSyncChange{
-		{ChangeID: "change-habit", Revision: 8, EntityType: "habit", EntityID: created.Habit.ID, Operation: "patch", Payload: map[string]any{"title": "Remote", "updatedAt": "2026-10-06T00:00:00Z"}, DeviceID: "remote", ChangedAt: "2026-10-06T00:00:00Z"},
+		{ChangeID: "change-habit", Revision: 8, BaseRevision: 7, EntityVersion: 2, EntityType: "habit", EntityID: created.Habit.ID, Operation: "patch", Payload: map[string]any{"title": "Remote", "updatedAt": "2026-10-06T00:00:00Z"}, DeviceID: "remote", ChangedAt: "2026-10-06T00:00:00Z"},
 		{ChangeID: "change-note", Revision: 9, EntityType: "note_document", EntityID: "note-1", Operation: "upsert", Payload: map[string]any{"format": "blocks_v1", "schemaVersion": 1.0}, DeviceID: "remote", ChangedAt: "2026-10-06T00:00:01Z"},
 		{ChangeID: "change-block", Revision: 10, EntityType: "note_block", EntityID: "block-1", Operation: "upsert", Payload: map[string]any{"noteId": "note-1", "parentBlockId": nil, "blockType": "paragraph", "sort": 0.0, "block": map[string]any{"id": "block-1", "type": "paragraph", "content": []any{map[string]any{"type": "text", "text": "Remote note"}}}}, DeviceID: "remote", ChangedAt: "2026-10-06T00:00:02Z"},
 	}}
@@ -101,7 +101,7 @@ func TestKernelSyncStagesNotesAndAppliesCoreEntities(t *testing.T) {
 	// on subsequent passes while delayed rows remain available for retry.
 	blockedThenFresh := SyncPullBatch{Changes: []RemoteSyncChange{
 		{ChangeID: "change-block-waiting", Revision: 11, EntityType: "note_block", EntityID: "block-waiting", Operation: "upsert", Payload: map[string]any{"noteId": "note-missing", "parentBlockId": nil, "blockType": "paragraph", "sort": 0.0, "block": map[string]any{"id": "block-waiting", "type": "paragraph"}}, DeviceID: "remote", ChangedAt: "2026-10-06T00:00:03Z"},
-		{ChangeID: "change-habit-after-waiting", Revision: 12, EntityType: "habit", EntityID: created.Habit.ID, Operation: "patch", Payload: map[string]any{"title": "Applied after waiting dependency", "updatedAt": "2026-10-06T00:00:04Z"}, DeviceID: "remote", ChangedAt: "2026-10-06T00:00:04Z"},
+		{ChangeID: "change-habit-after-waiting", Revision: 12, BaseRevision: 8, EntityType: "habit", EntityID: created.Habit.ID, Operation: "patch", Payload: map[string]any{"title": "Applied after waiting dependency", "updatedAt": "2026-10-06T00:00:04Z"}, DeviceID: "remote", ChangedAt: "2026-10-06T00:00:04Z"},
 	}}
 	if err = repository.StageRemoteSyncBatch(blockedThenFresh); err != nil {
 		t.Fatal(err)
@@ -118,12 +118,45 @@ func TestKernelSyncStagesNotesAndAppliesCoreEntities(t *testing.T) {
 	if err != nil || updated.Title != "Applied after waiting dependency" {
 		t.Fatalf("fresh row was not applied: %#v %v", updated, err)
 	}
+	stale := RemoteSyncChange{
+		ChangeID: "stale", Revision: 13, BaseRevision: 8, EntityVersion: 3, EntityType: "habit",
+		EntityID: created.Habit.ID, Operation: "patch", DeviceID: "other", ChangedAt: "2026-10-06T00:00:05Z",
+		Payload: map[string]any{"title": "Concurrent", "color": "#abcdef"},
+	}
+	if err = repository.StageRemoteSyncBatch(SyncPullBatch{Changes: []RemoteSyncChange{stale}}); err != nil {
+		t.Fatal(err)
+	}
+	result, err = repository.ApplyStagedCoreSync(1)
+	if err != nil || result.Conflicts != 1 || result.Applied != 1 {
+		t.Fatalf("stale update must record one conflict: %#v %v", result, err)
+	}
+	var fields string
+	err = repository.db.QueryRow(`SELECT conflicting_fields_json FROM sync_conflicts JOIN sync_inbox USING(change_id)
+		WHERE change_id='stale' AND base_revision=8 AND entity_version=3`).Scan(&fields)
+	if err != nil || fields != `["title"]` {
+		t.Fatalf("unexpected conflict fields %q %v", fields, err)
+	}
+	updated, err = readHabit(repository.db, created.Habit.ID)
+	if err != nil || updated.Title != "Applied after waiting dependency" || updated.Color != "#abcdef" {
+		t.Fatalf("different field should still merge: %#v %v", updated, err)
+	}
+	var conflictID string
+	if err := repository.db.QueryRow("SELECT id FROM sync_conflicts WHERE change_id='stale'").Scan(&conflictID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.ResolveSyncConflict(conflictID, "use_remote"); err != nil {
+		t.Fatal(err)
+	}
+	updated, err = readHabit(repository.db, created.Habit.ID)
+	if err != nil || updated.Title != "Concurrent" || updated.Color != "#abcdef" {
+		t.Fatalf("explicit resolution did not apply: %#v %v", updated, err)
+	}
 }
 
 func dbForSyncFailure(repository *Repository) (sql.Result, error) {
 	return repository.db.Exec(`CREATE TRIGGER reject_block BEFORE INSERT ON note_blocks BEGIN SELECT RAISE(ABORT,'test'); END;
-	INSERT INTO sync_inbox(change_id,revision,entity_type,entity_id,operation,payload_json,device_id,changed_at)
-	SELECT 'fail-block',11,entity_type,entity_id,operation,replace(payload_json,'Remote note','Failed note'),device_id,changed_at
+	INSERT INTO sync_inbox(change_id,revision,entity_type,entity_id,operation,payload_json,device_id,changed_at,base_revision)
+	SELECT 'fail-block',11,entity_type,entity_id,operation,replace(payload_json,'Remote note','Failed note'),device_id,changed_at,10
 	FROM sync_inbox WHERE change_id='change-block'`)
 }
 
@@ -134,7 +167,7 @@ func TestKernelSyncConsumesLegacyGlobalFocusCardPatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec(`CREATE TABLE sync_inbox(change_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,operation TEXT NOT NULL,payload_json TEXT NOT NULL,device_id TEXT,changed_at TEXT NOT NULL,applied_at TEXT,apply_error TEXT);
+	_, err = db.Exec(`CREATE TABLE sync_inbox(change_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,operation TEXT NOT NULL,payload_json TEXT NOT NULL,device_id TEXT,changed_at TEXT NOT NULL,applied_at TEXT,apply_error TEXT,base_revision INTEGER NOT NULL DEFAULT 0,entity_version INTEGER NOT NULL DEFAULT 1);
 		CREATE TABLE sync_conflicts(id TEXT PRIMARY KEY,change_id TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,conflicting_fields_json TEXT NOT NULL,local_payload_json TEXT NOT NULL,remote_payload_json TEXT NOT NULL,created_at TEXT NOT NULL,resolved_at TEXT);
 		INSERT INTO sync_inbox(change_id,revision,entity_type,entity_id,operation,payload_json,device_id,changed_at,applied_at)
 		VALUES('legacy-global-focus',1,'card','__global_focus__','patch','{"focusMinutesDelta":3.2,"pomodoroCountDelta":0}','legacy-client','2026-10-14T12:00:00Z',NULL);`)
@@ -171,7 +204,7 @@ func TestRemoteProjectDeletionRemovesOwnedKanbansAndCards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec(`CREATE TABLE sync_inbox(change_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,operation TEXT NOT NULL,payload_json TEXT NOT NULL,device_id TEXT,changed_at TEXT NOT NULL,applied_at TEXT,apply_error TEXT);
+	_, err = db.Exec(`CREATE TABLE sync_inbox(change_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,operation TEXT NOT NULL,payload_json TEXT NOT NULL,device_id TEXT,changed_at TEXT NOT NULL,applied_at TEXT,apply_error TEXT,base_revision INTEGER NOT NULL DEFAULT 0,entity_version INTEGER NOT NULL DEFAULT 1);
 		CREATE TABLE sync_outbox(operation_id TEXT PRIMARY KEY,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,operation TEXT NOT NULL,payload_json TEXT NOT NULL,created_at TEXT NOT NULL,synced_at TEXT,coalesce_key TEXT,base_revision INTEGER NOT NULL DEFAULT 0,entity_version INTEGER NOT NULL DEFAULT 1,device_id TEXT,retry_count INTEGER NOT NULL DEFAULT 0,next_attempt_at TEXT,last_error TEXT);
 		CREATE UNIQUE INDEX idx_sync_project_delete_outbox ON sync_outbox(coalesce_key) WHERE synced_at IS NULL AND coalesce_key IS NOT NULL;
 		CREATE TABLE sync_conflicts(id TEXT PRIMARY KEY,change_id TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,conflicting_fields_json TEXT NOT NULL,local_payload_json TEXT NOT NULL,remote_payload_json TEXT NOT NULL,created_at TEXT NOT NULL,resolved_at TEXT);
@@ -212,7 +245,7 @@ func TestRemoteLegacyTaskNoteParentBecomesSemanticRelation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = setup.Exec(`CREATE TABLE sync_inbox(change_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,operation TEXT NOT NULL,payload_json TEXT NOT NULL,device_id TEXT,changed_at TEXT NOT NULL,applied_at TEXT,apply_error TEXT);
+	_, err = setup.Exec(`CREATE TABLE sync_inbox(change_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,operation TEXT NOT NULL,payload_json TEXT NOT NULL,device_id TEXT,changed_at TEXT NOT NULL,applied_at TEXT,apply_error TEXT,base_revision INTEGER NOT NULL DEFAULT 0,entity_version INTEGER NOT NULL DEFAULT 1);
 		CREATE TABLE sync_outbox(operation_id TEXT PRIMARY KEY,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,operation TEXT NOT NULL,payload_json TEXT NOT NULL,created_at TEXT NOT NULL,synced_at TEXT,coalesce_key TEXT,base_revision INTEGER NOT NULL DEFAULT 0,entity_version INTEGER NOT NULL DEFAULT 1,device_id TEXT,retry_count INTEGER NOT NULL DEFAULT 0,next_attempt_at TEXT,last_error TEXT);
 		CREATE UNIQUE INDEX idx_sync_outbox_pending_entity ON sync_outbox(coalesce_key) WHERE synced_at IS NULL AND coalesce_key IS NOT NULL;
 		CREATE TABLE sync_conflicts(id TEXT PRIMARY KEY,change_id TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,conflicting_fields_json TEXT NOT NULL,local_payload_json TEXT NOT NULL,remote_payload_json TEXT NOT NULL,created_at TEXT NOT NULL,resolved_at TEXT);
@@ -268,6 +301,35 @@ func TestRemoteLegacyTaskNoteParentBecomesSemanticRelation(t *testing.T) {
 	if source != "task-1" || target != "note-1" || kind != "supporting_note" {
 		t.Fatalf("unexpected relation %q %q %q", source, target, kind)
 	}
+	t.Run("remote task origin stays separate from hierarchy", func(t *testing.T) {
+		change := RemoteSyncChange{
+			ChangeID: "origin", Revision: 4, EntityType: "card", EntityID: "task-1", Operation: "patch",
+			Payload:  map[string]any{"sourceNoteId": "note-1", "sourceNoteBlockId": "item", "sourceNoteMissing": false},
+			DeviceID: "mac", ChangedAt: now,
+		}
+		if err := repository.StageRemoteSyncBatch(SyncPullBatch{Changes: []RemoteSyncChange{change}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repository.ApplyStagedCoreSync(10); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		err := repository.db.QueryRow(`SELECT COUNT(*) FROM cards WHERE id='task-1' AND parent_id IS NULL
+			AND source_note_id='note-1' AND source_note_block_id='item' AND source_note_missing=0`).Scan(&count)
+		if err != nil || count != 1 {
+			t.Fatalf("remote task origin not preserved: %d, %v", count, err)
+		}
+	})
 }
 
 func ptr(value string) *string { return &value }
+
+func TestPreferencePatchPreservesLiteralKeysAndSkipsOnlyConflicts(t *testing.T) {
+	current := map[string]any{"p.1": map[string]any{"sort": "local"}}
+	patch := map[string]any{"p.1": map[string]any{"sort": "remote", "visible": true}}
+	mergeSyncObject(current, patch, "patch", []string{"patch.p.1.sort"})
+	got := current["p.1"].(map[string]any)
+	if got["sort"] != "local" || got["visible"] != true || len(current) != 1 {
+		t.Fatalf("unexpected preference merge: %#v", current)
+	}
+}

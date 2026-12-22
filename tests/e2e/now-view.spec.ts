@@ -130,6 +130,77 @@ test('recent notes form two columns below suggestions alongside a full-height ta
   }
 })
 
+test('Smart picks distinguish failed queries from older category-only responses', async ({ mainPage, electronApp }) => {
+  await mainPage.getByRole('button', { name: '添加项目' }).click()
+  await mainPage.getByRole('textbox', { name: '重命名项目' }).press('Enter')
+  await createTask(mainPage, '兼容推荐')
+  const legacy = await mainPage.evaluate(async () => {
+    const state = await window.api.loadBoards()
+    const card = state.boards.flatMap(b => b.cards).find(c => c.title === '兼容推荐')!
+    await window.api.patchCard(card.id, { flagged: true })
+    const page = await window.api.loadNowCards({ projectIds: [], now: new Date().toISOString() }, 36)
+    delete page.smartIds
+    return page
+  })
+  await electronApp.evaluate(({ ipcMain }, page) => {
+    ipcMain.removeHandler('global-cards:load-now')
+    let failed = false
+    ipcMain.handle('global-cards:load-now', () => {
+      if (!failed) { failed = true; throw new Error('simulated query failure') }
+      return page
+    })
+  }, legacy)
+  await mainPage.locator('.nav-button[aria-label="今天"]').click()
+  await mainPage.locator('.now-suggestions-panel').getByRole('button', { name: '重试' }).click()
+  await expect(mainPage.locator('.now-card-title').filter({hasText:'兼容推荐'})).toBeVisible()
+  await expect(mainPage.getByText(/暂按分类顺序显示/)).toBeVisible()
+})
+
+test('Smart picks rotate, survive reload and respect extended skips', async ({ mainPage }) => {
+  await mainPage.getByRole('button', { name: '添加项目' }).click()
+  await mainPage.getByRole('textbox', { name: '重命名项目' }).press('Enter')
+  await createTask(mainPage, '普通任务')
+  await mainPage.evaluate(async () => {
+    const state = await window.api.loadBoards()
+    const template = state.boards.flatMap(b => b.cards).find(c => c.title === '普通任务')!
+    await window.api.createCards(Array.from({length: 12}, (_,i) => ({
+      ...template, id: crypto.randomUUID(), title: '普通任务 ' + i, sort: i + 10
+    })))
+  })
+  const open = mainPage.locator('.nav-button[aria-label="今天"]')
+  await open.click()
+  const titles = mainPage.locator('.now-card.suggestion .now-card-title')
+  await expect(titles).toHaveCount(6)
+  const first = await titles.allInnerTexts()
+  await titles.first().hover()
+  await mainPage.locator('.now-skip-action').first().click()
+  await mainPage.getByRole('button', {name:'本次跳过'}).click()
+  await expect(titles).not.toContainText([first[0]])
+  await expect(titles).toHaveCount(6)
+  await mainPage.getByRole('button', { name: '撤销', exact:true }).click()
+  await expect(titles).toHaveText(first)
+  await mainPage.getByRole('button', {name:'换一批'}).click()
+  await expect.poll(async () => (await titles.allInnerTexts()).filter(t => first.includes(t))).toHaveLength(0)
+  const second = await titles.allInnerTexts()
+  await mainPage.reload()
+  await open.click()
+  await expect(titles).toHaveText(second)
+  for (const label of ['跳过 7 天','不再推荐']) {
+    await titles.first().hover()
+    await mainPage.locator('.now-skip-action').first().click()
+    await mainPage.getByRole('button', {name:label, exact:true}).click()
+    await expect.poll(async () => mainPage.evaluate(async () =>
+      Object.keys((await window.api.loadBoards()).pageFilterSettings.nowSkippedUntil).length
+    )).toBe(label === '不再推荐' ? 2 : 1)
+    await expect(titles).toHaveCount(6)
+  }
+  const dates = await mainPage.evaluate(async () => Object.values((await window.api.loadBoards()).pageFilterSettings.nowSkippedUntil).sort())
+  expect(Date.parse(dates[0]) - Date.now()).toBeGreaterThan(6 * 86400000)
+  expect(dates[1]).toMatch(/^9999/)
+  await mainPage.getByRole('button', {name:'恢复全部跳过项'}).click()
+  await expect(mainPage.getByRole('button', {name:'恢复全部跳过项'})).toHaveCount(0)
+})
+
 test('Now separates review queues and keeps a persistent Today list', async ({ mainPage, electronApp }) => {
   test.setTimeout(60_000)
   await mainPage.getByRole('button', { name: '添加项目' }).click()
@@ -189,7 +260,7 @@ test('Now separates review queues and keeps a persistent Today list', async ({ m
   await expect(mainPage.getByRole('heading', { name: '今天要做' })).toBeVisible()
   await expect(mainPage.getByRole('heading', { name: '为你推荐' })).toBeVisible()
   const suggestionTabs = mainPage.getByRole('navigation', { name: '选择任务类型' }).getByRole('button')
-  await expect(suggestionTabs.first()).toContainText('紧急重要')
+  await expect(suggestionTabs.first()).toContainText('智能推荐')
   await expect(suggestionTabs.first()).toHaveAttribute('aria-pressed', 'true')
   await expect(mainPage.getByRole('navigation', { name: '选择任务类型' }).getByRole('button', { name: /全部/ })).toHaveCount(0)
   await expect(mainPage.getByRole('button', { name: /最近进行/ })).toBeVisible()
@@ -219,6 +290,7 @@ test('Now separates review queues and keeps a persistent Today list', async ({ m
   const skippedTitle = await suggestions.first().locator('.now-card-title').innerText()
   await suggestions.first().hover()
   await suggestions.first().getByRole('button', { name: '跳过' }).click()
+  await mainPage.getByRole('button', { name: '今天跳过' }).click()
   await expect(mainPage.getByText(skippedTitle, { exact: true })).toHaveCount(0)
   await expect(mainPage.getByRole('button', { name: '撤销' })).toBeVisible()
   await expect.poll(async () => mainPage.evaluate(async () =>

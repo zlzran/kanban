@@ -195,14 +195,14 @@ func TestNowCardsUseSharedRecommendationRulesAndPreserveTodayChoices(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page.Total != 4 || len(page.Candidates) != 4 || len(page.RecentNoteIDs) != 1 || page.RecentNoteIDs[0] != "note-1" {
+	if page.Total != 3 || len(page.Candidates) != 3 || len(page.RecentNoteIDs) != 1 || page.RecentNoteIDs[0] != "note-1" {
 		t.Fatalf("unexpected now page: %#v", page)
 	}
 	byID := map[string]NowCandidate{}
 	for _, candidate := range page.Candidates {
 		byID[candidate.CardID] = candidate
 	}
-	if byID["root-1"].Queue != "quadrant_1" || byID["root-2"].Queue != "focused_unfinished" ||
+	if byID["root-1"].Queue != "quadrant_1" || byID["root-2"].CardID != "" ||
 		byID["root-3"].Queue != "backlog" || byID["root-4"].Queue != "backlog" {
 		t.Fatalf("unexpected now queues: %#v", byID)
 	}

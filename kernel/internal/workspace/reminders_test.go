@@ -141,7 +141,7 @@ func TestReminderSettingsSyncAsCardScopedEntity(t *testing.T) {
 		CREATE UNIQUE INDEX idx_reminder_sync_outbox ON sync_outbox(coalesce_key) WHERE synced_at IS NULL AND coalesce_key IS NOT NULL;
 		CREATE TABLE sync_inbox(change_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,entity_type TEXT NOT NULL,
 			entity_id TEXT NOT NULL,operation TEXT NOT NULL,payload_json TEXT NOT NULL,device_id TEXT,changed_at TEXT NOT NULL,
-			applied_at TEXT,apply_error TEXT);
+			applied_at TEXT,apply_error TEXT,base_revision INTEGER NOT NULL DEFAULT 0,entity_version INTEGER NOT NULL DEFAULT 1);
 		CREATE TABLE sync_conflicts(id TEXT PRIMARY KEY,change_id TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,
 			conflicting_fields_json TEXT NOT NULL,local_payload_json TEXT NOT NULL,remote_payload_json TEXT NOT NULL,
 			created_at TEXT NOT NULL,resolved_at TEXT);

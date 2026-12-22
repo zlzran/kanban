@@ -2,6 +2,54 @@
 import YishanKanbanKernelContract
 import XCTest
 
+final class WorkspaceTimeTests: XCTestCase {
+  func testFloatingAndAbsoluteDatesRoundTrip() throws {
+    let zone = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+    let start = try XCTUnwrap(WorkspaceTime.parse("2026-01-02T08:00", zone: zone))
+    XCTAssertEqual(start, WorkspaceTime.parse("2026-01-02T00:00:00Z", zone: zone))
+    for value in ["2026-01-02T08:00", "2026-01-02T08:00:00+08:00", "2026-01-02T00:00:00.123Z"] {
+      let date = try XCTUnwrap(WorkspaceTime.parse(value, zone: zone))
+      XCTAssertEqual(WorkspaceTime.encode(date, original: value, zone: zone), value)
+    }
+    XCTAssertEqual(WorkspaceTime.encode(start.addingTimeInterval(61), original: "2026-01-02T08:00", zone: zone), "2026-01-02T08:01:01")
+    XCTAssertNil(WorkspaceTime.parse("2026-02-30T08:00", zone: zone))
+  }
+}
+
+final class TodaySuggestionsTests: XCTestCase {
+  func testPositionsRotationAndDeferredReplacement() {
+    var batch = TodaySuggestions()
+    let ids = (1...20).map { String($0) }
+    batch.update(day: "today", ranked: ids, important: [], rotate: false)
+    XCTAssertEqual(batch.ids, Array(ids.prefix(6)))
+    batch.update(day: "today", ranked: ids, important: [], rotate: false, skip: "2", distance: 6)
+    XCTAssertEqual(batch.ids, ["1", "7", "3", "4", "5", "6"])
+    batch.update(day: "today", ranked: ids, important: [], rotate: false)
+    XCTAssertEqual(batch.remaining["2"], 5)
+    batch.update(day: "today", ranked: ids, important: [], rotate: true)
+    XCTAssertEqual(batch.ids, ["8", "9", "10", "11", "2", "12"])
+    batch.update(day: "today", ranked: ids, important: ["20"], rotate: false)
+    XCTAssertEqual(batch.ids.last, "20")
+    batch.update(day: "next", ranked: ids, important: [], rotate: false)
+    XCTAssertEqual(batch.ids, Array(ids.prefix(6)))
+  }
+}
+
+final class NoteSyncImagesTests: XCTestCase {
+  func testNestedImageReferencesAndContentValidation() throws {
+    let name = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad.png"
+    let url = "yishankanban-attachment://image/" + name
+    let inline = JSONValue.object(["props": .object(["src": .string(url)])])
+    let names = try NoteSyncImages.names([
+      ["block": .object(["content": .array([inline, inline])])],
+      ["content": .string("yishankanban-attachment://image/../bad.png")]
+    ])
+    XCTAssertEqual(names, [name])
+    XCTAssertNoThrow(try NoteSyncImages.validate(Data("abc".utf8), name: name))
+    XCTAssertThrowsError(try NoteSyncImages.validate(Data("corrupt".utf8), name: name))
+  }
+}
+
 private actor AuthoritativeCardTransport: KernelTransport {
   let card: BoardCard
   private(set) var operations: [String] = []

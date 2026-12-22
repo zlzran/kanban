@@ -46,10 +46,33 @@ test('kanban execution mode icon switches directly between parallel and sequenti
   await expect(mainPage.getByRole('button', { name: '切换为顺序执行' })).toBeVisible()
 })
 
-test('calendar-created card remains after a renderer reload', async ({ mainPage }) => {
+test('calendar week keeps the created card in its visible time slot after reload', async ({ mainPage }) => {
+  await mainPage.getByRole('button', { name: '计划' }).click()
+  await mainPage.getByRole('button', { name: '日历', exact: true }).click()
+  await mainPage.getByRole('navigation', { name: '日历范围' }).getByRole('button', { name: '本周' }).click()
+  const column = mainPage.locator('.view-week .calendar-time-column').nth(5)
+  const event = column.getByText('日历持久化回归测试')
+  const slot = column.locator('.calendar-grid-add-slots button').nth(new Date().getHours() < 12 ? 44 : 2)
+  await expect(slot).toBeVisible()
+  await slot.click()
+  const dialog = mainPage.getByRole('dialog', { name: '添加日历卡片' })
+  await dialog.getByPlaceholder('输入卡片标题').fill('日历持久化回归测试')
+  await dialog.getByRole('button', { name: '确认添加' }).click()
+  await expect(event).toBeVisible()
+  await expect(event).toBeInViewport()
+
+  await mainPage.reload()
+  await mainPage.getByRole('button', { name: '计划' }).click()
+  await mainPage.getByRole('button', { name: '日历', exact: true }).click()
+  await expect(event).toBeVisible()
+  await expect(event).toBeInViewport()
+})
+
+for (const tomorrow of [false, true]) test(`calendar-created card remains after a renderer reload (${tomorrow ? 'tomorrow' : 'today'})`, async ({ mainPage }) => {
   await mainPage.getByRole('button', { name: '计划' }).click()
   await mainPage.getByRole('button', { name: '日历', exact: true }).click()
   await mainPage.getByRole('navigation', { name: '日历范围' }).getByRole('button', { name: '今天' }).click()
+  if (tomorrow) await mainPage.getByRole('button', { name: '后一天' }).click()
   const slot = mainPage.locator('.calendar-grid-add-slots button').first()
   await expect(slot).toBeVisible()
   await slot.click()
@@ -61,7 +84,7 @@ test('calendar-created card remains after a renderer reload', async ({ mainPage 
   await mainPage.reload()
   await mainPage.getByRole('button', { name: '计划' }).click()
   await mainPage.getByRole('button', { name: '日历', exact: true }).click()
-  await mainPage.getByRole('navigation', { name: '日历范围' }).getByRole('button', { name: '今天' }).click()
+  if (!tomorrow) await mainPage.getByRole('navigation', { name: '日历范围' }).getByRole('button', { name: '今天' }).click()
   await expect(mainPage.getByText('日历持久化回归测试')).toBeVisible()
 })
 

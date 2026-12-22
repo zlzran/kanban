@@ -33,7 +33,31 @@ npm run build:kernel:ios
 
 Then open `native/ios/YishanKanbanIOS/YishanKanbanIOS.xcodeproj` in Xcode, select the `YishanKanbanIOS` scheme and an iPhone or iPad simulator, and press Run. The welcome screen uses the system Files picker to select an existing `.yishankanban` or `.sqlite` workspace. The selected database is opened in place; the app does not copy, relocate, or delete it.
 
-The welcome screen also offers **从 S3 拉取工作空间**. Enter the same endpoint, region, bucket, prefix and test credentials configured on macOS. The app discovers published workspaces, downloads the latest verified bootstrap into Application Support, gives the restored database a new replica id, then consumes entity change packs after the bootstrap cursor. S3 credentials are stored in the device Keychain. A Mac must complete at least one S3 synchronization with the current build before an older remote workspace has a bootstrap available.
+Choose **新建本地工作空间** to create an offline workspace, a first project, its inbox, a 待办 kanban and an optional task. A hidden staging folder is published only after the kernel can open its SQLite database. Use **切换工作空间** to return to the local list. New local workspaces have sync disabled.
+
+The initial database schema comes from a fresh in-memory Mac workspace. After schema changes run `npm run test:contracts`, then `node scripts/generate-ios-workspace.cjs` and rebuild the mobile bridge. The cross-platform suite checks the generated SQL for drift.
+
+### Simulator round trip
+
+From the repository root, build the mobile framework first. The following commands use a simulator-only compilation flag, a temporary simulator and an in-memory Mac storage instance. The test launches the app, creates a workspace, receives the task through a local HTTP S3 fixture, renames it on the Mac side and sends eight more tasks back. It validates the simulator database and saves two screenshots. The fixture binds only to loopback. It does not verify a hosted provider's authentication or run the Electron UI.
+
+```sh
+npm run test:contracts
+xcodebuild -project native/ios/YishanKanbanIOS/YishanKanbanIOS.xcodeproj \
+  -scheme YishanKanbanIOS -configuration Debug -sdk iphonesimulator \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/yk-device-dev \
+  SWIFT_ACTIVE_COMPILATION_CONDITIONS=YISHAN_SMOKE CODE_SIGNING_ALLOWED=NO build
+node scripts/test-ios-loopback.cjs \
+  /tmp/yk-device-dev/Build/Products/Debug-iphonesimulator/YishanKanbanIOS.app \
+  com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro \
+  com.apple.CoreSimulator.SimRuntime.iOS-18-3 /tmp/yk-loop.png
+```
+
+For the tablet layout use `com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-8GB` and a separate screenshot path.
+
+### Cloud import
+
+The welcome screen also offers **从云端导入**. Enter the same endpoint, region, bucket, prefix and test credentials configured on macOS. The app discovers published workspaces, downloads the latest verified bootstrap into Application Support, gives the restored database a new replica id, then consumes entity change packs after the bootstrap cursor. S3 credentials are stored in the device Keychain. A Mac must complete at least one S3 synchronization with the current build before an older remote workspace has a bootstrap available.
 
 The SQLite bootstrap is only for provisioning a new device. Normal iOS/macOS synchronization remains entity-level and uses immutable change packs; the clients do not repeatedly replace each other's database files.
 

@@ -175,7 +175,7 @@ func (repository *Repository) ResolveSyncConflict(id, resolution string) (*SyncE
 		return nil, ErrInvalidScopedRead
 	}
 	var operationID, pendingJSON string
-	if tx.QueryRow(`SELECT operation_id,payload_json FROM sync_outbox WHERE entity_type=? AND entity_id=? AND synced_at IS NULL LIMIT 1`, entityType, entityID).Scan(&operationID, &pendingJSON) == nil {
+	if tx.QueryRow(`SELECT operation_id,payload_json FROM sync_outbox WHERE entity_type=? AND entity_id=? AND synced_at IS NULL ORDER BY coalesce_key IS NULL LIMIT 1`, entityType, entityID).Scan(&operationID, &pendingJSON) == nil {
 		pending := map[string]any{}
 		_ = json.Unmarshal([]byte(pendingJSON), &pending)
 		if syncContainsString(fields, "__delete__") {
@@ -214,9 +214,12 @@ func (repository *Repository) ResolveSyncConflict(id, resolution string) (*SyncE
 	if syncContainsString(fields, "__delete__") {
 		chosenOperation = "delete"
 	}
-	change, _, err := applyCoreRemoteChange(tx, changeID, revision, entityType, entityID, chosenOperation, string(encoded), deviceID, changedAt)
+	change, conflict, err := applyCoreRemoteChange(tx, changeID, revision, -1, entityType, entityID, chosenOperation, string(encoded), deviceID, changedAt)
 	if err != nil {
 		return nil, err
+	}
+	if conflict {
+		return nil, ErrInvalidScopedRead
 	}
 	if _, err = tx.Exec(`UPDATE sync_conflicts SET resolved_at=? WHERE id=?`, now, id); err != nil {
 		return nil, err

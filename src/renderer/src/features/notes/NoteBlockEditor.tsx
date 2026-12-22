@@ -31,7 +31,7 @@ import { EntityReferenceEmbedExtension } from './EntityReferenceEmbedExtension'
 import { NoteReferencePicker } from './NoteReferencePicker'
 import { noteImageInitialRatio } from './noteImageSizing'
 import { finishBlockReveal, navigateToReference, notifyReferenceRelationsChanged, pendingRevealForNote } from './referenceNavigation'
-import { BoldIcon, ItalicIcon, StrikeIcon, HighlightIcon, QuoteIcon, CheckSquareOutlined, LinkOutlined, OrderedListOutlined, PictureOutlined, RedoOutlined, UndoOutlined, UnorderedListOutlined } from '../../components/icons/Glyph'
+import { BoldIcon, ItalicIcon, StrikeIcon, HighlightIcon, QuoteIcon, CheckSquareOutlined, OrderedListOutlined, RedoOutlined, UndoOutlined, UnorderedListOutlined } from '../../components/icons/Glyph'
 import { VersionHistoryIcon } from '../../components/icons/AppIcons'
 import { showAppAlert, showAppConfirm } from '../../components/feedback/AppDialogPopover'
 import { isNoteGeneratedTaskOwnedByBlock } from '../../../../shared/utils/noteTaskBinding'
@@ -41,6 +41,9 @@ const IMAGE_WIDTH_OPTIONS = [25, 50, 75, 100] as const
 function isNoteVersionConflict(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error || '')
   return /changed elsewhere|其他位置更新|version conflict|revision|\bconflict\b/i.test(message)
+}
+function sameNoteDocument(left: StoredNoteDocument['document'], right: StoredNoteDocument['document']): boolean {
+  return JSON.stringify(left) === JSON.stringify(right)
 }
 const NOTE_METADATA_NODE_TYPES = ['paragraph', 'heading', 'bulletList', 'orderedList', 'listItem', 'taskList', 'taskItem',
   'blockquote', 'codeBlock', 'image', 'horizontalRule', 'table', 'tableRow', 'tableCell', 'tableHeader', 'details',
@@ -63,7 +66,7 @@ export const noteBlockLowlight = createLowlight(common)
 const BLOCK_REFERENCE_PATTERN = /^\[([^\]]+)\]\(yishankanban-ref:\/\/(note|note_block|card)\/([^\s)]+)\)$/
 const INTERNAL_BLOCK_CLIPBOARD_PATTERN = /data-yishankanban-note-blocks="([A-Za-z0-9+/=]+)"/
 const TASK_REFERENCE_TARGET_TYPES: NoteReferenceTarget['targetType'][] = ['card']
-type SlashCommandId = 'paragraph' | 'heading1' | 'heading2' | 'heading3' | 'heading4' | 'heading5' | 'heading6' | 'bulletList' | 'orderedList' | 'taskList' | 'blockquote' | 'codeBlock' | 'horizontalRule' | 'table' | 'details' | 'blockMath' | 'image'
+type SlashCommandId = 'paragraph' | 'heading1' | 'heading2' | 'heading3' | 'heading4' | 'heading5' | 'heading6' | 'bulletList' | 'orderedList' | 'taskList' | 'blockquote' | 'codeBlock' | 'horizontalRule' | 'table' | 'details' | 'blockMath' | 'image' | 'inlineMath' | 'reference'
 type TextBlockConversion = 'paragraph' | `heading${1 | 2 | 3 | 4 | 5 | 6}`
 type SlashMenuState = { query: string; from: number; to: number; anchor: DOMRect; selected: number }
 type SelectionMenuState = { text: string; anchor: DOMRect }
@@ -343,6 +346,14 @@ function convertCurrentListLevel(editor: Editor, targetKind: ListKind): boolean 
 
 function toggleListKind(editor: Editor | null, targetKind: ListKind): void {
   if (!editor) return
+  const { doc, selection } = editor.state
+  // Select-all includes the editor's empty continuation paragraph after a list.
+  if (selection.from === 0 && selection.to === doc.content.size && doc.childCount === 2 &&
+      doc.firstChild && LIST_KINDS.has(doc.firstChild.type.name as ListKind) &&
+      doc.lastChild?.type.name === 'paragraph' && !doc.lastChild.content.size) {
+    editor.commands.setTextSelection({ from: TextSelection.atStart(doc).from,
+      to: TextSelection.near(doc.resolve(doc.firstChild.nodeSize), -1).from })
+  }
   if (convertCurrentListLevel(editor, targetKind)) return
   const chain = editor.chain().focus()
   if (targetKind === 'bulletList') chain.toggleBulletList().run()
@@ -469,6 +480,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
   onOpenVersionHistory?: () => void
 }): React.JSX.Element {
   const revisionRef = useRef(source.revision)
+  const lastCommittedDocumentRef = useRef(source.document)
   const editVersionRef = useRef(0)
   const saveTimerRef = useRef<number | null>(null)
   const dirtyRef = useRef(false)
@@ -544,6 +556,8 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
   const referencePreviewTimerRef = useRef<number | null>(null)
   const draggedBlockRef = useRef<{ blockIds: string[]; blocks: LocatedBlock[]; parent: ProseMirrorNode } | null>(null)
   const dragTargetElementRef = useRef<HTMLElement | null>(null)
+  const blockActionHoverTimerRef = useRef<number | null>(null)
+  const blockActionHoverIdRef = useRef<string | null>(null)
   const [blockAction, setBlockAction] = useState<{ blockId: string; pos: number; nodeSize: number; label: string; anchor: DOMRect; open: boolean; context?: boolean } | null>(null)
   const [blockCopyState, setBlockCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
   const [focusedBlock, setFocusedBlock] = useState<FocusedBlock | null>(null)
@@ -601,22 +615,22 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     const { $from } = currentEditor.state.selection
     if (!currentEditor.state.selection.empty || !$from.parent.isTextblock) { setSlashMenu(null); return }
     const text = $from.parent.textBetween(0, $from.parentOffset, undefined, '\ufffc')
-    const match = /^\s*\/([^\s/]*)$/.exec(text)
+    const match = /^\s*[\/／]([^\s/／]*)$/.exec(text)
     if (!match) { setSlashMenu(null); return }
-    const from = $from.start() + text.lastIndexOf('/')
+    const from = $from.pos - match[1].length - 1
     const coordinates = currentEditor.view.coordsAtPos($from.pos)
     setSlashMenu((current) => ({
       query: match[1].toLocaleLowerCase(),
       from,
       to: $from.pos,
       anchor: new DOMRect(coordinates.left, coordinates.bottom, 0, 0),
-      selected: current && current.from === from ? current.selected : 0
+      selected: current && current.from === from && current.query === match[1].toLocaleLowerCase() ? current.selected : 0
     }))
   }, [])
 
   const refreshSelectionMenu = useCallback((currentEditor: NonNullable<ReturnType<typeof useEditor>>): void => {
     const { from, to, empty } = currentEditor.state.selection
-    if (empty) { setSelectionMenu(null); return }
+    if (empty) { setSelectionMenu(null); setMoreFormats(false); return }
     const text = currentEditor.state.doc.textBetween(from, to, '\n', '\n').trim()
     if (!text) { setSelectionMenu(null); return }
     try {
@@ -676,6 +690,29 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       ? { createdBoundTasks: [...pendingCreatedBoundTasksRef.current.values()] }
       : {})
   }), [noteId])
+
+  const saveDocument = useCallback(async (input: SaveNoteBlockDocumentInput): Promise<StoredNoteDocument> => {
+    try {
+      const saved = await workspaceRepository.saveNoteBlockDocument(noteId, input, revisionRef)
+      lastCommittedDocumentRef.current = saved.document
+      return saved
+    } catch (error) {
+      if (!isNoteVersionConflict(error)) throw error
+      const latest = await workspaceRepository.loadNoteDocument(noteId)
+      // Internal mirroring, a clean duplicate editor, or a delayed response
+      // can advance only the revision token. Rebase and retry that case once;
+      // a real content divergence still goes to the explicit conflict UI.
+      if (!sameNoteDocument(latest.document, lastCommittedDocumentRef.current)
+        && !sameNoteDocument(latest.document, input.document)) throw error
+      revisionRef.current = latest.revision
+      const saved = await workspaceRepository.saveNoteBlockDocument(noteId, {
+        ...input,
+        expectedRevision: latest.revision
+      }, revisionRef)
+      lastCommittedDocumentRef.current = saved.document
+      return saved
+    }
+  }, [noteId])
 
   const acknowledgeCreatedBoundTasks = useCallback((input: SaveNoteBlockDocumentInput): void => {
     for (const card of input.createdBoundTasks || []) {
@@ -794,7 +831,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       // non-empty todos never depend on Enter or blur to create their task.
       synchronizeBoundTasksRef.current(updatedEditor)
       const saveInput = buildSaveInput(updatedEditor)
-      void workspaceRepository.saveNoteBlockDocument(noteId, saveInput, revisionRef).then((saved) => {
+      void saveDocument(saveInput).then((saved) => {
         acknowledgeCreatedBoundTasks(saveInput)
         revisionRef.current = saved.revision
         // An earlier save can finish while the IME is still composing the
@@ -818,7 +855,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         }
       })
     }, SAVE_DELAY_MS)
-  }, [acknowledgeCreatedBoundTasks, buildSaveInput, captureBoundTaskChecks, flushPendingBoundTaskMutations, noteId, refreshDocumentOutline, refreshSelectionMenu, refreshSlashMenu])
+  }, [acknowledgeCreatedBoundTasks, buildSaveInput, captureBoundTaskChecks, flushPendingBoundTaskMutations, noteId, refreshDocumentOutline, refreshSelectionMenu, refreshSlashMenu, saveDocument])
 
   const commitTodoRemoval = useCallback(async (
     currentEditor: NonNullable<ReturnType<typeof useEditor>>,
@@ -867,7 +904,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       }
       return nextTextPosition === null
     })
-    const resolvedCaretPosition = nextTextPosition ?? previousTextPosition
+    const resolvedCaretPosition = previousTextPosition ?? nextTextPosition
       ?? TextSelection.atStart(deletionTransaction.doc).from
     deletionTransaction.setSelection(TextSelection.create(deletionTransaction.doc, resolvedCaretPosition))
     currentEditor.view.dispatch(deletionTransaction.scrollIntoView())
@@ -881,7 +918,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     setSaveState('saving')
     try {
       const saveInput = buildSaveInput(currentEditor)
-      const saved = await workspaceRepository.saveNoteBlockDocument(noteId, saveInput, revisionRef)
+      const saved = await saveDocument(saveInput)
       acknowledgeCreatedBoundTasks(saveInput)
       revisionRef.current = saved.revision
       if (editVersion === editVersionRef.current) {
@@ -930,7 +967,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         message: localize('待办已经从笔记中删除，但对应任务仍被保留，请稍后手动处理。', 'The todo was removed from the note, but its linked task was kept. You can handle it manually later.')
       })
     }
-    const caretBlockId = nextTextBlockId ?? previousTextBlockId
+    const caretBlockId = previousTextPosition !== null ? previousTextBlockId : nextTextBlockId
     let focusAttempts = 0
     const restoreCaret = (): void => {
       const activeEditor = editorInstanceRef.current
@@ -954,7 +991,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       activeEditor.setEditable(true)
       const range = document.createRange()
       range.selectNodeContents(target)
-      range.collapse(nextTextBlockId !== null)
+      range.collapse(previousTextPosition === null)
       const selection = window.getSelection()
       selection?.removeAllRanges()
       selection?.addRange(range)
@@ -962,7 +999,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     }
     window.requestAnimationFrame(restoreCaret)
     return true
-  }, [acknowledgeCreatedBoundTasks, buildSaveInput, noteId])
+  }, [acknowledgeCreatedBoundTasks, buildSaveInput, noteId, saveDocument])
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -1243,6 +1280,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
           ? [] : [{ taskId, blockId }])
         if (removedBindings.length) {
           const requestedDocument = updatedEditor.state.doc
+          const removalPosition = updatedEditor.state.selection.from
           applyingBoundTaskStateRef.current = true
           updatedEditor.view.dispatch(updatedEditor.state.tr.replaceWith(
             0,
@@ -1267,7 +1305,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
             if (!confirmed) return
             try {
               await commitTodoRemoval(updatedEditor, requestedDocument, previousDocument, removedBindings,
-                updatedEditor.state.selection.head)
+                removalPosition)
             } catch (error) {
               console.error('Delete bound note todo failed', error)
               await showAppAlert({
@@ -1333,7 +1371,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       const latest = await workspaceRepository.loadNoteDocument(noteId)
       revisionRef.current = latest.revision
       const saveInput = buildSaveInput(editor)
-      const saved = await workspaceRepository.saveNoteBlockDocument(noteId, saveInput, revisionRef)
+      const saved = await saveDocument(saveInput)
       acknowledgeCreatedBoundTasks(saveInput)
       revisionRef.current = saved.revision
       dirtyRef.current = false
@@ -1342,7 +1380,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     } catch (error) {
       setSaveState(isNoteVersionConflict(error) ? 'conflict' : 'error')
     }
-  }, [acknowledgeCreatedBoundTasks, buildSaveInput, editor, noteId])
+  }, [acknowledgeCreatedBoundTasks, buildSaveInput, editor, noteId, saveDocument])
 
   useEffect(() => {
     if (!autoFocusAtEnd || !editor || initialFocusAppliedRef.current) return
@@ -1620,9 +1658,11 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
             continue
           }
           let found: { pos: number; nodeSize: number } | null = null
-          currentEditor.state.doc.descendants((node, pos) => {
+          currentEditor.state.doc.descendants((node, pos, parent, index) => {
             if (node.type.name === 'taskItem' && node.attrs.id === empty.blockId) {
-              found = { pos, nodeSize: node.nodeSize }
+              found = parent?.type.name === 'taskList' && parent.childCount === 1 && index === 0
+                ? { pos: pos - 1, nodeSize: parent.nodeSize }
+                : { pos, nodeSize: node.nodeSize }
               return false
             }
             return true
@@ -2135,7 +2175,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       const editVersion = editVersionRef.current
       const saveInput = buildSaveInput(editor)
       try {
-        const saved = await workspaceRepository.saveNoteBlockDocument(noteId, saveInput, revisionRef)
+        const saved = await saveDocument(saveInput)
         acknowledgeCreatedBoundTasks(saveInput)
         revisionRef.current = saved.revision
         if (editVersion === editVersionRef.current) {
@@ -2168,7 +2208,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       window.removeEventListener('beforeunload', flushBeforeUnload)
       submitFinalDraft()
     }
-  }, [acknowledgeCreatedBoundTasks, buildSaveInput, editor, flushPendingBoundTaskMutations, noteId])
+  }, [acknowledgeCreatedBoundTasks, buildSaveInput, editor, flushPendingBoundTaskMutations, noteId, saveDocument])
 
   useEffect(() => {
     if (!editor) return
@@ -2243,20 +2283,41 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
   useEffect(() => {
     if (!editor) return
     const editorElement = editor.view.dom
+    const cancelBlockHover = (): void => {
+      if (blockActionHoverTimerRef.current !== null) window.clearTimeout(blockActionHoverTimerRef.current)
+      blockActionHoverTimerRef.current = null
+      blockActionHoverIdRef.current = null
+    }
     const trackBlock = (event: PointerEvent): void => {
       if (blockAction?.open) return
       const element = (event.target as Element).closest<HTMLElement>('[data-id]')
       const blockId = element?.dataset.id
-      if (!element || !blockId || !editorElement.contains(element)) { setBlockAction(null); return }
+      if (!element || !blockId || !editorElement.contains(element)) { cancelBlockHover(); setBlockAction(null); return }
+      const anchor = element.getBoundingClientRect()
+      // The handle belongs to the outer block gutter. Moving through text or
+      // over a list marker must not keep summoning it; approach the left edge
+      // deliberately to reveal block operations.
+      if (event.clientX < anchor.left - 74 || event.clientX > anchor.left + 12) {
+        cancelBlockHover()
+        setBlockAction(null)
+        return
+      }
+      if (blockActionHoverIdRef.current === blockId) return
+      cancelBlockHover()
+      blockActionHoverIdRef.current = blockId
       try {
         const pos = editor.view.posAtDOM(element, 0)
         const node = editor.state.doc.nodeAt(pos)
         if (!node) return
-        setBlockAction({ blockId, pos, nodeSize: node.nodeSize, label: (element.textContent || localize('内容块', 'Block')).trim().slice(0, 80), anchor: element.getBoundingClientRect(), open: false })
-      } catch { setBlockAction(null) }
+        blockActionHoverTimerRef.current = window.setTimeout(() => {
+          blockActionHoverTimerRef.current = null
+          setBlockAction({ blockId, pos, nodeSize: node.nodeSize, label: (element.textContent || localize('内容块', 'Block')).trim().slice(0, 80), anchor, open: false })
+        }, 220)
+      } catch { cancelBlockHover(); setBlockAction(null) }
     }
     const clearBlock = (event: PointerEvent): void => {
       if (blockAction?.open || (event.relatedTarget as Element | null)?.closest?.('.note-block-action-trigger, .note-block-action-menu')) return
+      cancelBlockHover()
       setBlockAction(null)
     }
     const openBlockContextMenu = (event: MouseEvent): void => {
@@ -2388,6 +2449,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       editorElement.removeEventListener('dragover', dragOver)
       editorElement.removeEventListener('drop', drop)
       window.removeEventListener('dragend', dragEnd)
+      cancelBlockHover()
       clearDragTarget()
     }
   }, [blockAction?.open, editor])
@@ -2463,7 +2525,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     { id: 'heading4', label: localize('四级标题', 'Heading 4'), hint: '#### ' },
     { id: 'heading5', label: localize('五级标题', 'Heading 5'), hint: '##### ' },
     { id: 'heading6', label: localize('六级标题', 'Heading 6'), hint: '###### ' },
-    { id: 'bulletList', label: localize('无序列表', 'Bullet list'), hint: '- ' },
+    { id: 'bulletList', label: localize('无序列表', 'Bullet list'), hint: '* / - / +' },
     { id: 'orderedList', label: localize('有序列表', 'Ordered list'), hint: '1. ' },
     { id: 'taskList', label: localize('待办列表', 'Task list'), hint: '[ ] ' },
     { id: 'blockquote', label: localize('引用块', 'Blockquote'), hint: '> ' },
@@ -2473,6 +2535,8 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     ,{ id: 'details', label: localize('折叠块', 'Toggle block'), hint: localize('可展开内容', 'Collapsible') }
     ,{ id: 'blockMath', label: localize('块公式', 'Block equation'), hint: '$$…$$' }
     ,{ id: 'image', label: localize('图片', 'Image'), hint: localize('选择或拖入图片', 'Choose or drop') }
+    ,{ id: 'inlineMath', label: localize('行内公式', 'Inline equation'), hint: '$…$' }
+    ,{ id: 'reference', label: localize('插入内容引用', 'Insert content reference'), hint: '@' }
   ]
   const filteredSlashCommands = slashCommands.filter((command) => !slashMenu?.query
     || `${command.label} ${command.id}`.toLocaleLowerCase().includes(slashMenu.query))
@@ -2480,9 +2544,15 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
   const runSlashCommand = useCallback((id: SlashCommandId): void => {
     if (!editor || !slashMenu) return
     const chain = editor.chain().focus().deleteRange({ from: slashMenu.from, to: slashMenu.to })
-    if (id === 'blockMath') {
+    if (id === 'reference') {
       chain.run()
-      setMathEditor({ kind: 'block', value: '' })
+      setReferenceAnchor(slashMenu.anchor)
+      setSlashMenu(null)
+      return
+    }
+    if (id === 'blockMath' || id === 'inlineMath') {
+      chain.run()
+      setMathEditor({ kind: id === 'blockMath' ? 'block' : 'inline', value: '' })
       setSlashMenu(null)
       return
     }
@@ -2509,6 +2579,11 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     else if (id === 'table') chain.insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
     else chain.setDetails().run()
     setSlashMenu(null)
+  }, [editor, slashMenu])
+
+  useEffect(() => {
+    if (slashMenu) editor?.view.dom.ownerDocument.querySelector('.note-block-slash-menu .selected')
+      ?.scrollIntoView({ block: 'nearest' })
   }, [editor, slashMenu])
 
   const insertImageFile = async (file: File): Promise<void> => {
@@ -2588,7 +2663,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
   useEffect(() => {
     if (!editor || !slashMenu) return
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (!['ArrowDown', 'ArrowUp', 'Enter', 'Escape'].includes(event.key)) return
+      if (event.isComposing || event.keyCode === 229 || !['ArrowDown', 'ArrowUp', 'Enter', 'Escape'].includes(event.key)) return
       event.preventDefault()
       event.stopPropagation()
       if (event.key === 'Escape') { setSlashMenu(null); return }
@@ -2637,54 +2712,6 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
 
   return <div className="note-block-editor-shell">
     <div className="note-block-toolbar" role="toolbar" aria-label={localize('块编辑工具', 'Block editing tools')}>
-      <select aria-label={localize('段落样式', 'Text style')} value={editor?.isActive('heading', { level: 1 }) ? 'h1'
-        : editor?.isActive('heading', { level: 2 }) ? 'h2'
-          : editor?.isActive('heading', { level: 3 }) ? 'h3'
-            : editor?.isActive('heading', { level: 4 }) ? 'h4'
-              : editor?.isActive('heading', { level: 5 }) ? 'h5'
-                : editor?.isActive('heading', { level: 6 }) ? 'h6' : 'p'}
-        onChange={(event) => {
-          const value = event.target.value
-          if (value === 'p') editor?.chain().focus().setParagraph().run()
-          else editor?.chain().focus().setHeading({ level: Number(value.slice(1)) as 1 | 2 | 3 | 4 | 5 | 6 }).run()
-        }}>
-        <option value="p">{localize('正文', 'Paragraph')}</option>
-        <option value="h1">{localize('一级标题', 'Heading 1')}</option>
-        <option value="h2">{localize('二级标题', 'Heading 2')}</option>
-        <option value="h3">{localize('三级标题', 'Heading 3')}</option>
-        <option value="h4">{localize('四级标题', 'Heading 4')}</option>
-        <option value="h5">{localize('五级标题', 'Heading 5')}</option>
-        <option value="h6">{localize('六级标题', 'Heading 6')}</option>
-      </select>
-      <span className="note-block-toolbar-divider" aria-hidden="true" />
-      <button type="button" aria-label={localize('粗体', 'Bold')} title={localize('粗体', 'Bold')} className={editor?.isActive('bold') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleBold().run()}><BoldIcon /></button>
-      <button type="button" aria-label={localize('斜体', 'Italic')} title={localize('斜体', 'Italic')} className={editor?.isActive('italic') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleItalic().run()}><ItalicIcon /></button>
-      <span className="note-block-toolbar-divider" aria-hidden="true" />
-      <button type="button" aria-label={localize('无序列表', 'Bullet list')} title={localize('无序列表', 'Bullet list')} className={editor?.isActive('bulletList') ? 'active' : ''} onClick={() => toggleListKind(editor, 'bulletList')}><UnorderedListOutlined /></button>
-      <button type="button" aria-label={localize('有序列表', 'Ordered list')} title={localize('有序列表', 'Ordered list')} className={editor?.isActive('orderedList') ? 'active' : ''} onClick={() => toggleListKind(editor, 'orderedList')}><OrderedListOutlined /></button>
-      <button type="button" aria-label={localize('任务列表', 'Task list')} title={localize('任务列表', 'Task list')} className={editor?.isActive('taskList') ? 'active' : ''} onClick={() => toggleListKind(editor, 'taskList')}><CheckSquareOutlined /></button>
-      <button type="button" aria-label={localize('链接', 'Link')} title={localize('链接', 'Link')} className={editor?.isActive('link') || linkOpen ? 'active' : ''} onClick={openLinkEditor}><LinkOutlined /></button>
-      <button type="button" aria-label={localize('插入图片', 'Insert image')} title={localize('插入图片', 'Insert image')} className={imageUploading ? 'active' : ''} disabled={imageUploading}
-        onClick={() => imageInputRef.current?.click()}><PictureOutlined /></button>
-      <button type="button" className={moreFormats ? 'active' : ''} aria-expanded={moreFormats}
-        onClick={() => setMoreFormats(value => !value)}>{localize('更多格式', 'More formats')}</button>
-      {moreFormats && <div className="note-extra-formats">
-        <button type="button" aria-label={localize('删除线', 'Strike')} title={localize('删除线', 'Strike')} className={editor?.isActive('strike') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleStrike().run()}><StrikeIcon /></button>
-        <button type="button" aria-label={localize('行内代码', 'Inline code')} title={localize('行内代码', 'Inline code')} className={editor?.isActive('code') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleCode().run()}>{'</>'}</button>
-        <button type="button" aria-label={localize('高亮', 'Highlight')} title={localize('高亮', 'Highlight')} className={editor?.isActive('highlight') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleHighlight().run()}><HighlightIcon /></button>
-        <button type="button" aria-label={localize('下标', 'Subscript')} title={localize('下标', 'Subscript')} className={editor?.isActive('subscript') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleSubscript().run()}>{localize('X₂', 'X₂')}</button>
-        <button type="button" aria-label={localize('上标', 'Superscript')} title={localize('上标', 'Superscript')} className={editor?.isActive('superscript') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleSuperscript().run()}>{localize('X²', 'X²')}</button>
-        <button type="button" aria-label={localize('行内公式', 'Inline equation')} title={localize('行内公式', 'Inline equation')} onClick={() => setMathEditor({ kind: 'inline', value: '' })}>∑</button>
-        <button type="button" aria-label={localize('引用', 'Blockquote')} title={localize('引用', 'Blockquote')} className={editor?.isActive('blockquote') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleBlockquote().run()}><QuoteIcon /></button>
-        <button type="button" aria-label={localize('代码块', 'Code block')} title={localize('代码块', 'Code block')} className={editor?.isActive('codeBlock') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleCodeBlock().run()}>{'{ }'}</button>
-        <button type="button" aria-label={localize('分隔线', 'Horizontal rule')} title={localize('分隔线', 'Horizontal rule')} onClick={() => editor?.chain().focus().setHorizontalRule().run()}>―</button>
-        <button type="button" aria-label={localize('清除格式', 'Clear formatting')} title={localize('清除格式', 'Clear formatting')} onClick={() => editor?.chain().focus().unsetAllMarks().clearNodes().run()}>{localize('Tx', 'Tx')}</button>
-      </div>}
-      <button type="button" aria-label={localize('插入内容引用', 'Insert content reference')} title={localize('插入内容引用', 'Insert content reference')} className={referenceAnchor ? 'active' : ''}
-        onClick={(event) => {
-          const anchor = event.currentTarget.getBoundingClientRect()
-          setReferenceAnchor((current) => current ? null : anchor)
-        }}>＠</button>
       <button type="button" aria-label={localize('撤销', 'Undo')} title={localize('撤销', 'Undo')} disabled={!editor?.can().undo()} onClick={() => editor?.chain().focus().undo().run()}><UndoOutlined /></button>
       <button type="button" aria-label={localize('重做', 'Redo')} title={localize('重做', 'Redo')} disabled={!editor?.can().redo()} onClick={() => editor?.chain().focus().redo().run()}><RedoOutlined /></button>
       <button type="button" aria-label={localize('文档大纲', 'Document outline')} className={outlineOpen ? 'active' : ''}
@@ -2807,7 +2834,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         }}>{heading.text}</button>) : <p>{localize('添加标题后会在这里生成大纲', 'Add headings to build an outline')}</p>}</div>
     </aside>}
     {blockAction && createPortal(<>
-      {!blockAction.context && <button type="button" draggable className="note-block-action-trigger" style={{ left: Math.max(8, blockAction.anchor.left - 34), top: blockAction.anchor.top }}
+      {!blockAction.context && <button type="button" draggable className="note-block-action-trigger" style={{ left: Math.max(8, blockAction.anchor.left - 62), top: blockAction.anchor.top + 1 }}
         onDragStart={(event) => {
           const blockIds = selectedBlockIds.includes(blockAction.blockId) ? selectedBlockIds : [blockAction.blockId]
           const blocks = locateBlocks(blockIds)
@@ -2940,8 +2967,8 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     </section>, document.body)}
     {editor && selectionMenu && createPortal(<div className="note-block-selection-menu app-floating-menu app-floating-menu-portal" role="toolbar"
       aria-label={localize('所选文字格式', 'Selected text formatting')}
-      style={{ left: Math.max(8, Math.min(selectionMenu.anchor.left, window.innerWidth - 360)), top: Math.max(8, selectionMenu.anchor.top - 42) }}
-      onPointerDown={(event) => event.preventDefault()}>
+      style={{ left: Math.max(8, Math.min(selectionMenu.anchor.left, window.innerWidth - 360)), top: Math.max(8, selectionMenu.anchor.top - (moreFormats ? 118 : 42)) }}
+      onPointerDown={(event) => { if (!(event.target instanceof HTMLSelectElement)) event.preventDefault() }}>
       <button type="button" className={editor.isActive('bold') ? 'active' : ''} aria-label={localize('粗体', 'Bold')}
         onClick={() => editor.chain().focus().toggleBold().run()}><BoldIcon /></button>
       <button type="button" className={editor.isActive('italic') ? 'active' : ''} aria-label={localize('斜体', 'Italic')}
@@ -2954,12 +2981,45 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         onClick={() => editor.chain().focus().toggleCode().run()}>{'</>'}</button>
       <button type="button" className={editor.isActive('link') ? 'active' : ''} aria-label={localize('链接', 'Link')}
         onClick={openLinkEditor}>↗</button>
+      <button type="button" aria-label={localize('更多格式', 'More formats')} aria-expanded={moreFormats}
+        onClick={() => setMoreFormats(value => !value)}>…</button>
+      {moreFormats && <div className="note-extra-formats">
+        <select aria-label={localize('段落样式', 'Text style')} value={editor?.isActive('heading', { level: 1 }) ? 'h1'
+          : editor?.isActive('heading', { level: 2 }) ? 'h2'
+            : editor?.isActive('heading', { level: 3 }) ? 'h3'
+              : editor?.isActive('heading', { level: 4 }) ? 'h4'
+                : editor?.isActive('heading', { level: 5 }) ? 'h5'
+                  : editor?.isActive('heading', { level: 6 }) ? 'h6' : 'p'}
+          onChange={(event) => {
+            const value = event.target.value
+            if (value === 'p') editor?.chain().focus().setParagraph().run()
+            else editor?.chain().focus().setHeading({ level: Number(value.slice(1)) as 1 | 2 | 3 | 4 | 5 | 6 }).run()
+          }}>
+          <option value="p">{localize('正文', 'Paragraph')}</option>
+          <option value="h1">{localize('一级标题', 'Heading 1')}</option>
+          <option value="h2">{localize('二级标题', 'Heading 2')}</option>
+          <option value="h3">{localize('三级标题', 'Heading 3')}</option>
+          <option value="h4">{localize('四级标题', 'Heading 4')}</option>
+          <option value="h5">{localize('五级标题', 'Heading 5')}</option>
+          <option value="h6">{localize('六级标题', 'Heading 6')}</option>
+        </select>
+        <button type="button" aria-label={localize('无序列表', 'Bullet list')} title={localize('无序列表', 'Bullet list')} className={editor?.isActive('bulletList') ? 'active' : ''} onClick={() => toggleListKind(editor, 'bulletList')}><UnorderedListOutlined /></button>
+        <button type="button" aria-label={localize('有序列表', 'Ordered list')} title={localize('有序列表', 'Ordered list')} className={editor?.isActive('orderedList') ? 'active' : ''} onClick={() => toggleListKind(editor, 'orderedList')}><OrderedListOutlined /></button>
+        <button type="button" aria-label={localize('任务列表', 'Task list')} title={localize('任务列表', 'Task list')} className={editor?.isActive('taskList') ? 'active' : ''} onClick={() => toggleListKind(editor, 'taskList')}><CheckSquareOutlined /></button>
+          <button type="button" aria-label={localize('下标', 'Subscript')} title={localize('下标', 'Subscript')} className={editor?.isActive('subscript') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleSubscript().run()}>{localize('X₂', 'X₂')}</button>
+          <button type="button" aria-label={localize('上标', 'Superscript')} title={localize('上标', 'Superscript')} className={editor?.isActive('superscript') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleSuperscript().run()}>{localize('X²', 'X²')}</button>
+          <button type="button" aria-label={localize('行内公式', 'Inline equation')} title={localize('行内公式', 'Inline equation')} onClick={() => setMathEditor({ kind: 'inline', value: '' })}>∑</button>
+          <button type="button" aria-label={localize('引用', 'Blockquote')} title={localize('引用', 'Blockquote')} className={editor?.isActive('blockquote') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleBlockquote().run()}><QuoteIcon /></button>
+          <button type="button" aria-label={localize('代码块', 'Code block')} title={localize('代码块', 'Code block')} className={editor?.isActive('codeBlock') ? 'active' : ''} onClick={() => editor?.chain().focus().toggleCodeBlock().run()}>{'{ }'}</button>
+          <button type="button" aria-label={localize('清除格式', 'Clear formatting')} title={localize('清除格式', 'Clear formatting')} onClick={() => editor?.chain().focus().unsetAllMarks().clearNodes().run()}>{localize('Tx', 'Tx')}</button>
+      </div>}
     </div>, document.body)}
     {slashMenu && createPortal(<div className="note-block-slash-menu app-floating-menu app-floating-menu-portal" role="listbox"
       aria-label={localize('插入内容块', 'Insert block')}
       style={{ left: Math.max(8, Math.min(slashMenu.anchor.left, window.innerWidth - 292)), top: Math.max(8, Math.min(slashMenu.anchor.top + 5, window.innerHeight - 360)) }}>
       <header>{localize('插入内容块', 'Insert block')}<small>{localize('输入关键词筛选', 'Type to filter')}</small></header>
       {filteredSlashCommands.length ? filteredSlashCommands.map((command, index) => <button type="button" role="option"
+        disabled={command.id === 'image' && imageUploading}
         aria-selected={index === slashMenu.selected} className={index === slashMenu.selected ? 'selected' : ''} key={command.id}
         onPointerDown={(event) => event.preventDefault()} onClick={() => runSlashCommand(command.id)}>
         <strong>{command.label}</strong><span>{command.hint}</span>

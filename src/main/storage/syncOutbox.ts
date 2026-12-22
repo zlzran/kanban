@@ -54,7 +54,8 @@ export function enqueueSyncChange(target: DatabaseSync, entityType: SyncEntityTy
     : target.prepare(`SELECT record_version, sync_revision FROM ${descriptor.table} WHERE ${descriptor.key} = ?`).get(entityId)) as { record_version: number; sync_revision: number } | undefined
   const device = target.prepare("SELECT value FROM metadata WHERE key = 'replica_id'").get() as { value?: string } | undefined
   const now = new Date().toISOString()
-  const coalesceKey = `${entityType}:${entityId}`
+  // Each credit needs its own replay identity. JSON merge would discard earlier increments.
+  const coalesceKey = 'focusMinutesDelta' in payload ? null : `${entityType}:${entityId}`
   target.prepare(`
     INSERT INTO sync_outbox
       (operation_id, entity_type, entity_id, operation, payload_json, created_at, synced_at,
@@ -71,7 +72,7 @@ export function enqueueSyncChange(target: DatabaseSync, entityType: SyncEntityTy
         WHEN excluded.operation IN ('delete', 'upsert') THEN excluded.payload_json
         ELSE json_patch(sync_outbox.payload_json, excluded.payload_json)
       END,
-      created_at=excluded.created_at,
+      created_at=CASE WHEN sync_outbox.operation='upsert' AND excluded.operation!='delete' THEN sync_outbox.created_at ELSE excluded.created_at END,
       entity_version=excluded.entity_version,
       device_id=excluded.device_id,
       retry_count=0, next_attempt_at=NULL, last_error=NULL
@@ -160,10 +161,13 @@ export function recordSyncFieldRevisions(target: DatabaseSync, entityType: SyncE
     Math.max(0, Math.floor(revision)), deviceId)
 }
 
-function splitHabitCheckinId(value: string): [string, string] | null {
+export function splitHabitCheckinId(value: string): [string, string] | null {
   const index = value.lastIndexOf(':')
   if (index <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(value.slice(index + 1))) return null
-  return [value.slice(0, index), value.slice(index + 1)]
+  const day = value.slice(index + 1)
+  const parsed = new Date(day + 'T00:00:00Z')
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== day) return null
+  return [value.slice(0, index), day]
 }
 
 export function deferSyncOperation(target: DatabaseSync, operationId: string, message: string): void {

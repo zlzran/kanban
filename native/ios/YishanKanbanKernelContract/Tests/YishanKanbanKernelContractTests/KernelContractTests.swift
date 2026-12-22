@@ -2,6 +2,17 @@ import Foundation
 import Testing
 @testable import YishanKanbanKernelContract
 
+@Test func remoteSyncPreservesRevisionMetadata() throws {
+  let change = RemoteSyncChange(changeId: "edit", revision: 180000000000010,
+    entityType: "board", entityId: "b", operation: "patch",
+    payload: ["filter": .object(["waiting": .bool(false)])], deviceId: "mac",
+    changedAt: "2026-12-22T00:00:00Z", baseRevision: 180000000000001, entityVersion: 7)
+  let data = try JSONEncoder().encode(change)
+  let decoded = try JSONDecoder().decode(RemoteSyncChange.self, from: data)
+  #expect(decoded.baseRevision == 180000000000001)
+  #expect(decoded.entityVersion == 7)
+}
+
 private actor FixtureTransport: KernelTransport {
   func open(workspacePath: String, writable: Bool) async throws {}
   func close() async {}

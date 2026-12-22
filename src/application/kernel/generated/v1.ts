@@ -490,7 +490,7 @@ export interface SyncIdentity { "workspaceId": string; "replicaId": string; "wor
 
 export interface SyncOperation { "operationId": string; "entityType": string; "entityId": string; "operation": string; "payload": Record<string, unknown>; "baseRevision": number; "entityVersion": number; "deviceId": string; "retryCount": number }
 
-export interface RemoteSyncChange { "changeId": string; "revision": number; "entityType": string; "entityId": string; "operation": string; "payload": Record<string, unknown>; "deviceId": string; "changedAt": string }
+export interface RemoteSyncChange { "changeId": string; "revision": number; "entityType": string; "entityId": string; "operation": string; "payload": Record<string, unknown>; "deviceId": string; "changedAt": string; "baseRevision": number; "entityVersion": number }
 
 export interface SyncPullBatch { "changes": RemoteSyncChange[]; "nextCursor": string | null; "hasMore": boolean }
 

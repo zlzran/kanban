@@ -153,8 +153,9 @@
       "operationId": { "type": "string" }, "entityType": { "type": "string" }, "entityId": { "type": "string" }, "operation": { "type": "string" }, "payload": { "type": "object" },
       "baseRevision": { "type": "integer" }, "entityVersion": { "type": "integer" }, "deviceId": { "type": "string" }, "retryCount": { "type": "integer" }
     } },
-    "RemoteSyncChange": { "type": "object", "required": ["changeId", "revision", "entityType", "entityId", "operation", "payload", "deviceId", "changedAt"], "properties": {
-      "changeId": { "type": "string" }, "revision": { "type": "integer" }, "entityType": { "type": "string" }, "entityId": { "type": "string" }, "operation": { "type": "string" }, "payload": { "type": "object" }, "deviceId": { "type": "string" }, "changedAt": { "type": "string" }
+    "RemoteSyncChange": { "type": "object", "required": ["changeId", "revision", "entityType", "entityId", "operation", "payload", "deviceId", "changedAt", "baseRevision", "entityVersion"], "properties": {
+      "changeId": { "type": "string" }, "revision": { "type": "integer" }, "entityType": { "type": "string" }, "entityId": { "type": "string" }, "operation": { "type": "string" }, "payload": { "type": "object" }, "deviceId": { "type": "string" }, "changedAt": { "type": "string" },
+      "baseRevision": { "type": "integer" }, "entityVersion": { "type": "integer" }
     } },
     "SyncPullBatch": { "type": "object", "required": ["changes", "nextCursor", "hasMore"], "properties": { "changes": { "type": "array", "items": { "$ref": "#/$defs/RemoteSyncChange" } }, "nextCursor": { "type": ["string", "null"] }, "hasMore": { "type": "boolean" } } },
     "SyncEntityChange": { "type": "object", "required": ["entityType", "entityId", "operation"], "properties": { "entityType": { "type": "string" }, "entityId": { "type": "string" }, "operation": { "type": "string" }, "boardId": { "type": ["string", "null"] }, "projectId": { "type": ["string", "null"] }, "noteId": { "type": ["string", "null"] } } },

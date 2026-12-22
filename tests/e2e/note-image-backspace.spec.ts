@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures'
+import { openProjectView } from './openProjectView'
 import { cardFixture } from '../contracts/cardFixture'
 
 test('Backspace from the following list item stops after the image before deleting it', async ({ mainPage }) => {
@@ -22,7 +23,7 @@ test('Backspace from the following list item stops after the image before deleti
     })
   }, cardFixture({ id: 'image-note', boardId, title: '图片退格', kind: 'note', cardType: 'note', contentMode: 'note' }))
   await mainPage.reload()
-  await mainPage.getByRole('button', { name: '笔记视图' }).click()
+  await openProjectView(mainPage, '笔记视图')
   await mainPage.locator('[data-notes-note-id="image-note"]').click()
   const editor = mainPage.locator('.note-block-prosemirror')
   const image = editor.locator('li img[data-id="pic"]')

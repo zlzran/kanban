@@ -4,6 +4,7 @@ import YishanKanbanIOSFeatures
 #if canImport(YishanKanbanKernelContract)
 import YishanKanbanKernelContract
 #endif
+import Mobilebridge
 import SwiftUI
 import StoreKit
 @preconcurrency import UserNotifications
@@ -139,6 +140,7 @@ final class WorkspaceSession: ObservableObject {
   @Published var workspaceURL: URL?
   @Published var workspaceName: String?
   @Published var pickerPresented = false
+  @Published var choosingWorkspace = false
   @Published var s3Presented = false
   @Published var syncProvider: YishanKanbanSyncProvider
   @Published var syncing = false
@@ -217,6 +219,34 @@ final class WorkspaceSession: ObservableObject {
     scopedURL = nil
     workspaceURL = nil
     workspaceName = nil
+  }
+
+  @Published private(set) var creatingWorkspace = false
+
+  func createLocal(name: String, project: String, task: String) async {
+    guard !creatingWorkspace, !syncing else { return }
+    let id = UUID().uuidString.lowercased()
+    guard canUseWorkspace("remote:" + id) else {
+      accessError = "免费版最多使用 2 个工作空间。买断专业版后可解除限制。"
+      return
+    }
+    creatingWorkspace = true
+    defer { creatingWorkspace = false }
+    do {
+      let url = try await syncService.createLocalWorkspace(id: id, name: name) {
+        MobilebridgeCreateLocalWorkspace($0, $1, $2)
+      }
+      choosingWorkspace = false
+      await openManaged(url)
+      guard workspaceURL == url else {
+        accessError = "工作空间已保存在本机，请从本地列表重新打开。"
+        return
+      }
+      guard await model.createProject(title: project), await model.createKanban(title: "待办") else { return }
+      if !task.isEmpty { _ = await model.addTask(title: task) }
+    } catch {
+      accessError = "创建失败，请检查本机剩余空间后重试。"
+    }
   }
 
   func openManaged(_ url: URL, rememberAsLast: Bool = true) async {
@@ -671,19 +701,19 @@ private struct RootView: View {
 
   var body: some View {
     Group {
-      if session.restoringWorkspace {
+      if session.restoringWorkspace || session.creatingWorkspace {
         VStack(spacing: 12) {
           ProgressView()
-          Text("正在打开上次的工作空间").font(.footnote).foregroundStyle(.secondary)
+          Text(session.creatingWorkspace ? "正在创建工作空间" : "正在打开上次的工作空间").font(.footnote).foregroundStyle(.secondary)
         }
-      } else if session.workspaceURL == nil {
-        WelcomeView(choose: { session.pickerPresented = true }, connectCloud: { session.s3Presented = true })
+      } else if session.workspaceURL == nil || session.choosingWorkspace {
+        WelcomeView(session: session)
       } else {
         YishanKanbanWorkspaceView(model: session.model, syncing: session.syncing,
           isPro: session.purchaseIsPro, purchasePrice: session.purchasePrice,
           workspaceName: session.workspaceName,
           lastSyncAt: session.lastSyncAt, lastSyncError: session.lastSyncError,
-          chooseWorkspace: { session.pickerPresented = true },
+          chooseWorkspace: { session.choosingWorkspace = true },
           openSyncSettings: { session.s3Presented = true },
           synchronize: { Task { await session.syncNow() } },
           refreshFromCloud: { await session.syncNow(showCompletion: false, refreshWorkspace: true) },
@@ -694,6 +724,24 @@ private struct RootView: View {
     }
     .task {
       await session.restoreLastWorkspaceIfNeeded()
+      #if YISHAN_SMOKE && targetEnvironment(simulator)
+      if ProcessInfo.processInfo.arguments.contains("-CreateTestWorkspace"), session.workspaceURL == nil,
+         await session.listLocalWorkspaces().isEmpty {
+        await session.createLocal(name: "个人空间", project: "本周计划", task: "整理项目资料")
+        if let value = ProcessInfo.processInfo.environment["YISHAN_TEST_PORT"], let port = UInt16(value),
+           session.workspaceURL != nil {
+          do {
+            try await session.syncService.useLoopbackStore(port: port)
+            let changes = try await session.syncService.synchronize()
+            await session.model.applyRemoteChanges(changes)
+            guard session.model.kanbans.first(where: { $0.id == session.model.selectedKanbanId })?.cardCount == 9 else {
+              session.accessError = "联调看板计数不一致。"
+              return
+            }
+          } catch { session.accessError = "本地联调失败，请检查测试服务。" }
+        }
+      }
+      #endif
       await session.synchronizeAfterForeground()
     }
     .sheet(isPresented: $session.s3Presented) { S3WorkspaceSheet(session: session) }
@@ -701,9 +749,10 @@ private struct RootView: View {
       switch result {
       case .success(let urls):
         guard let url = urls.first else { return }
+        session.choosingWorkspace = false
         Task { await session.open(url) }
-      case .failure:
-        session.accessError = "没有选中可用的工作空间文件。"
+      case .failure(let error):
+        if (error as NSError).code != NSUserCancelledError { session.accessError = "没有选中可用的工作空间文件。" }
       }
     }
     .alert("无法打开工作空间", isPresented: Binding(get: { session.accessError != nil }, set: { if !$0 { session.accessError = nil } })) {
@@ -746,35 +795,76 @@ private struct RootView: View {
 }
 
 private struct WelcomeView: View {
-  let choose: () -> Void
-  let connectCloud: () -> Void
+  @ObservedObject var session: WorkspaceSession
+  @State private var local: [YishanKanbanLocalSyncWorkspace] = []
+  @State private var creating = false
+  @State private var name = "个人空间"
+  @State private var project = "我的项目"
+  @State private var task = ""
+
+  private func clean(_ text: String) -> String {
+    text.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
 
   var body: some View {
-    VStack(spacing: 22) {
-      Image(systemName: "rectangle.3.group")
-        .font(.system(size: 54, weight: .light))
-        .foregroundStyle(.tint)
-      VStack(spacing: 8) {
-        Text("移山看板").font(.largeTitle.bold())
-        Text("选择一个移山看板工作空间，在 iPhone 或 iPad 上继续处理项目。")
-          .multilineTextAlignment(.center)
-          .foregroundStyle(.secondary)
+    NavigationStack {
+      List {
+        Section {
+          Button { creating = true } label: { Label("新建本地工作空间", systemImage: "plus.circle.fill") }
+          Button { session.pickerPresented = true } label: { Label("打开已有文件", systemImage: "folder") }
+          Button { session.s3Presented = true } label: { Label("从云端导入", systemImage: "icloud.and.arrow.down") }
+        } footer: {
+          Text("新建的工作空间仅保存在本机。已有文件会在原位置打开。")
+        }
+        if !local.isEmpty {
+          Section("本机工作空间") {
+            ForEach(local) { item in
+              Button {
+                session.choosingWorkspace = false
+                if item.databaseURL != session.workspaceURL { Task { await session.openManaged(item.databaseURL) } }
+              } label: {
+                Label(item.name, systemImage: "rectangle.3.group").foregroundStyle(.primary)
+              }
+            }
+          }
+        }
       }
-      Button(action: choose) {
-        Label("选择工作空间", systemImage: "folder.badge.plus")
-          .frame(maxWidth: 260)
+      .navigationTitle("移山看板")
+      .toolbar {
+        if session.workspaceURL != nil {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("返回") { session.choosingWorkspace = false }
+          }
+        }
       }
-      .buttonStyle(.borderedProminent)
-      Button(action: connectCloud) {
-        Label("从云端拉取工作空间", systemImage: "externaldrive.badge.plus")
-          .frame(maxWidth: 260)
+      .disabled(session.syncing)
+      .onChange(of: session.workspaceURL) { url in
+        if url != nil { session.choosingWorkspace = false }
       }
-      .buttonStyle(.bordered)
-      Text("工作空间会在原位置打开，不会复制或移动。")
-        .font(.footnote)
-        .foregroundStyle(.secondary)
+      .task(id: session.s3Presented) { local = await session.listLocalWorkspaces() }
+      .sheet(isPresented: $creating) {
+        NavigationStack {
+          Form {
+            Section("工作空间名称") { TextField("例如：个人空间", text: $name) }
+            Section("第一个项目") { TextField("项目名称", text: $project) }
+            Section {
+              TextField("第一条任务（可选）", text: $task, axis: .vertical).lineLimit(1...4)
+            } footer: { Text("任务会放入新项目的「待办」看板。") }
+          }
+          .navigationTitle("新建工作空间")
+          .navigationBarTitleDisplayMode(.inline)
+          .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("取消") { creating = false } }
+            ToolbarItem(placement: .confirmationAction) {
+              Button("创建") {
+                creating = false
+                Task { await session.createLocal(name: clean(name), project: clean(project), task: clean(task)) }
+              }.disabled(clean(name).isEmpty || clean(project).isEmpty)
+            }
+          }
+        }
+      }
     }
-    .padding(32)
   }
 }
 

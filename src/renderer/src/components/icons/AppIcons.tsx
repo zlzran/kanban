@@ -76,6 +76,13 @@ export function CloudSyncIcon({ state = 'idle' }: { state?: 'idle' | 'syncing' |
   </Glyph>
 }
 
+export function AddKanbanIcon(): React.JSX.Element {
+  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M11 20H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v5M7.5 8v7M11.5 8v4M15.5 8v2" />
+    <path d="M18 14v8m-4-4h8" strokeWidth="2.2" />
+  </svg>
+}
+
 export function ViewManagementIcon(): React.JSX.Element {
   return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <rect x="3" y="3" width="7" height="7" rx="1.6" />

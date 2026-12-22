@@ -6,6 +6,42 @@ import Foundation
 import UserNotifications
 #endif
 
+enum WorkspaceTime {
+  static func parse(_ value: String, zone: TimeZone = .current) -> Date? {
+    if value.hasSuffix("Z") || value.dropFirst(10).contains(where: { $0 == "+" || $0 == "-" }) {
+      let formatter = ISO8601DateFormatter()
+      if value.contains(".") { formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds] }
+      return formatter.date(from: value)
+    }
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.timeZone = zone
+    formatter.isLenient = false
+    formatter.dateFormat = value.count == 16 ? "yyyy-MM-dd'T'HH:mm" :
+      (value.contains(".") ? "yyyy-MM-dd'T'HH:mm:ss.SSS" : "yyyy-MM-dd'T'HH:mm:ss")
+    return formatter.date(from: value)
+  }
+
+  static func encode(_ date: Date, original: String?, zone: TimeZone = .current) -> String {
+    if let original {
+      if let parsed = parse(original, zone: zone), abs(parsed.timeIntervalSince(date)) < 0.0001 { return original }
+      if !original.hasSuffix("Z") && !original.dropFirst(10).contains(where: { $0 == "+" || $0 == "-" }) {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = zone
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        return formatter.string(from: date)
+      }
+    }
+    return ISO8601DateFormatter().string(from: date)
+  }
+}
+
+extension BoardCard {
+  var planningStart: String? { availableAt ?? (repeatInstance ? triggerAt : nil) }
+}
+
 enum IOSCardNavigationDestination: Equatable {
   case card
   case note(projectId: String, noteId: String)
@@ -130,6 +166,45 @@ private extension Dictionary where Key == String, Value == JSONValue {
     return values.reduce(into: [:]) { result, entry in
       if case .string(let value) = entry.value { result[entry.key] = value }
     }
+  }
+}
+
+// Stored only on this device. Reorders and refreshes never consume a deferred position.
+struct TodaySuggestions: Codable {
+  var day = ""
+  var ids: [String] = []
+  var remaining: [String: Int] = [:]
+  var seen: [String] = []
+  var urgent: [String] = []
+
+  mutating func update(day: String, ranked: [String], important: [String], rotate: Bool,
+                       skip: String? = nil, distance: Int = Int.random(in: 6...30)) {
+    if self.day != day { self = TodaySuggestions(day: day) }
+    if let skip { remaining[skip] = distance }
+    let eligible = Set(ranked)
+    let previous = Set(ids)
+    var slots: [String?] = (0..<6).map { i in
+      guard !rotate, i < ids.count, eligible.contains(ids[i]), remaining[ids[i]] == nil else { return nil }
+      return ids[i]
+    }
+    let fresh = important.filter { !urgent.contains($0) && eligible.contains($0) && remaining[$0] == nil }
+    let pool = fresh + ranked.filter { !seen.contains($0) } + ranked.filter { !previous.contains($0) } + ranked
+    if !rotate, !slots.contains(nil), fresh.contains(where: { !slots.contains($0) }),
+       let index = slots.lastIndex(where: { !important.contains($0 ?? "") }) {
+      slots[index] = nil
+    }
+    for index in slots.indices where slots[index] == nil {
+      let due = ranked.first { (remaining[$0] ?? Int.max) <= 1 && !slots.contains($0) }
+      guard let id = due ?? pool.first(where: { remaining[$0] == nil && !slots.contains($0) }) else { continue }
+      slots[index] = id
+      remaining.removeValue(forKey: id)
+      if !previous.contains(id) {
+        for key in Array(remaining.keys) { remaining[key] = max(1, (remaining[key] ?? 1) - 1) }
+      }
+    }
+    ids = slots.compactMap { $0 }
+    seen = Array((seen.filter { !ids.contains($0) } + ids).suffix(500))
+    urgent = important
   }
 }
 
@@ -801,6 +876,7 @@ public final class YishanKanbanWorkspaceModel: ObservableObject {
           flagged: flagged, availableAt: availableAt, dueAt: dueAt, updateSchedule: true,
           directory: directory, sourceCard: card) else { return false }
       }
+      await refreshCardCounts()
       if let onLocalMutation { Task { await onLocalMutation() } }
       return true
     } catch {
@@ -817,6 +893,7 @@ public final class YishanKanbanWorkspaceModel: ObservableObject {
     do {
       _ = try await client.createTaskCard(kanbanId: kanbanId, title: normalized, content: content,
         status: status, tagIds: tagIds)
+      await refreshCardCounts()
       if let onLocalMutation { Task { await onLocalMutation() } }
       return true
     } catch {
@@ -866,6 +943,7 @@ public final class YishanKanbanWorkspaceModel: ObservableObject {
       let result = try await client.createCards(command: CreateCardsCommand(
         commandId: UUID().uuidString.lowercased(), payload: [card]))
       if let created = result.cards.first, kanbanId == selectedKanbanId { cards.insert(created, at: 0) }
+      await refreshCardCounts()
       if let onLocalMutation { Task { await onLocalMutation() } }
       return true
     } catch { errorMessage = Self.safeMessage(for: error); return false }
@@ -895,6 +973,7 @@ public final class YishanKanbanWorkspaceModel: ObservableObject {
       guard let created = result.cards.first else { return nil }
       selectedProjectHasNotes = true
       if kanbanId == selectedKanbanId { cards.insert(created, at: 0) }
+      await refreshCardCounts()
       if let onLocalMutation { Task { await onLocalMutation() } }
       return created
     } catch { errorMessage = Self.safeMessage(for: error); return nil }
@@ -923,6 +1002,7 @@ public final class YishanKanbanWorkspaceModel: ObservableObject {
         commandId: UUID().uuidString.lowercased(), payload: [card]))
       guard let created = result.cards.first else { return nil }
       if kanbanId == selectedKanbanId { cards.insert(created, at: 0) }
+      await refreshCardCounts()
       if let onLocalMutation { Task { await onLocalMutation() } }
       return created
     } catch { errorMessage = Self.safeMessage(for: error); return nil }
@@ -1102,7 +1182,7 @@ public final class YishanKanbanWorkspaceModel: ObservableObject {
       "tagIds": .array(tagIds.map(JSONValue.string)),
       "repeatInterval": .number(Double(max(1, interval))),
       "repeatUnit": .string(unit.rawValue),
-      "repeatStart": .string(Self.kernelTimestamp(start)),
+      "repeatStart": .string(WorkspaceTime.encode(start, original: card.repeatStart)),
       "repeatWeekdays": .array(weekdays.map { .number(Double($0)) }),
       "repeatMonthDays": .array(monthDays.map { .number(Double($0)) }),
       "repeatPaused": .bool(paused),
@@ -1272,7 +1352,7 @@ public final class YishanKanbanWorkspaceModel: ObservableObject {
         expectedRecordVersion: card.recordVersion ?? 1, patch: [
           "lifecycleStatus": .string(CardLifecycleStatus.deleted.rawValue),
           "status": .string(CardStatus.deleted.rawValue),
-          "executionStatus": .string(CardExecutionStatus.paused.rawValue),
+          "executionStatus": .string((card.executionStatus ?? .inProgress).rawValue),
           "statusBeforeDelete": .string(card.status.rawValue),
           "statusChangedAt": .string(now)
         ])
@@ -1285,10 +1365,11 @@ public final class YishanKanbanWorkspaceModel: ObservableObject {
       ], after: [
         "lifecycleStatus": .string(CardLifecycleStatus.deleted.rawValue),
         "status": .string(CardStatus.deleted.rawValue),
-        "executionStatus": .string(CardExecutionStatus.paused.rawValue),
+        "executionStatus": .string((card.executionStatus ?? .inProgress).rawValue),
         "statusBeforeDelete": .string(card.status.rawValue)
       ]))
       clearScheduledReminders(cardId: id)
+      await refreshCardCounts()
       if let onLocalMutation { Task { await onLocalMutation() } }
       return true
     } catch {
@@ -1314,6 +1395,7 @@ public final class YishanKanbanWorkspaceModel: ObservableObject {
     do {
       let child = try await client.createTaskCard(kanbanId: parent.boardId, title: normalized,
         parentId: parent.id)
+      await refreshCardCounts()
       if let onLocalMutation { Task { await onLocalMutation() } }
       return child
     } catch {
@@ -1370,6 +1452,7 @@ public final class YishanKanbanWorkspaceModel: ObservableObject {
         before: CardPosition(id: card.id, boardId: card.boardId, parentId: card.parentId, sort: card.sort),
         after: destination))
       if let index { cards.remove(at: index) }
+      await refreshCardCounts()
       if let onLocalMutation { Task { await onLocalMutation() } }
       return true
     } catch {
@@ -1538,12 +1621,36 @@ public final class YishanKanbanWorkspaceModel: ObservableObject {
   }
 
   public func loadNowPage(projectIds: [String] = [], focusCardId: String? = nil,
-                          todayCardIds: [String] = [], limit: Int64 = 30) async -> NowCardPage? {
+                          todayCardIds: [String] = [], skipped: [String] = [], limit: Int64 = 30) async -> NowCardPage? {
     do {
       return try await client.listNowCards(request: NowCardQuery(projectIds: projectIds,
         now: Self.kernelTimestamp(), focusCardId: focusCardId,
-        todayCardIds: Array(todayCardIds.prefix(50)), skippedCardIds: nil, limit: limit))
+        todayCardIds: Array(todayCardIds.prefix(100)), skippedCardIds: skipped, limit: limit))
     } catch { errorMessage = Self.safeMessage(for: error); return nil }
+  }
+
+  func notifyTodayLimit() { importantNotice = "今天已选满 100 条任务，请先移出一条。" }
+
+  func todaySuggestionsKey() -> String {
+    "yishankanban.local.today." + (activeWorkspaceId ?? workspacePreferenceKey)
+  }
+
+  func todaySuggestions() -> TodaySuggestions {
+    guard let data = UserDefaults.standard.data(forKey: todaySuggestionsKey()),
+          let value = try? JSONDecoder().decode(TodaySuggestions.self, from: data) else { return TodaySuggestions() }
+    return value
+  }
+
+  func saveSuggestions(_ value: TodaySuggestions) {
+    if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: todaySuggestionsKey()) }
+  }
+
+  private func refreshCardCounts() async {
+    guard let project = selectedProjectId else { return }
+    let workspace = activeWorkspaceId
+    guard let shells = try? await client.listKanbans(projectId: project).kanbans,
+          project == selectedProjectId, workspace == activeWorkspaceId else { return }
+    kanbans = shells
   }
 
   public func loadNowPreferences() async -> IOSNowPreferences {
@@ -2342,7 +2449,11 @@ public final class YishanKanbanWorkspaceModel: ObservableObject {
           return
         }
       }
-      if selectedProjectChanged, let selectedProject {
+      let countsChanged = changes.contains { change in
+        change.entityType == "card" && (change.projectId == selectedProject ||
+          change.boardId.map(residentKanbanIds.contains) == true || selectedCardIds.contains(change.entityId))
+      }
+      if selectedProjectChanged || countsChanged, let selectedProject {
         kanbans = try await client.listKanbans(projectId: selectedProject).kanbans
         selectedProjectHasNotes = try await client.hasActiveProjectNotes(projectId: selectedProject)
         if let selectedKanban, !kanbans.contains(where: { $0.id == selectedKanban }) {
@@ -2677,9 +2788,7 @@ public final class YishanKanbanWorkspaceModel: ObservableObject {
   }
 
   private static func parseKernelDate(_ value: String) -> Date? {
-    let precise = ISO8601DateFormatter()
-    precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return precise.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+    return WorkspaceTime.parse(value)
   }
 
   private static func dayString(_ date: Date) -> String {

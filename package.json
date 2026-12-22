@@ -41,7 +41,7 @@
     "test:kernel:swift": "cd native/ios/YishanKanbanKernelContract && CLANG_MODULE_CACHE_PATH=/tmp/yishankanban-swift-module-cache SWIFTPM_MODULECACHE_OVERRIDE=/tmp/yishankanban-swift-module-cache swift test --scratch-path /tmp/yishankanban-swift-build --cache-path /tmp/yishankanban-swift-cache --config-path /tmp/yishankanban-swift-config --security-path /tmp/yishankanban-swift-security",
     "test:kernel:compat": "npm run build:kernel && node scripts/run-kernel-compat-tests.mjs",
     "check:cross-platform": "npm run check:migration-baseline && npm run test:kernel:swift && npm run check:ios:note-recovery",
-    "check:migration-baseline": "npm run check:brand && npm run check:kernel-contracts && npm run test:contracts && npm run test:kernel && npm run test:kernel:compat && npm run check:kernel:ios:features && npm run check:architecture && npm run check:note-blocks && npm run typecheck",
+    "check:migration-baseline": "npm run check:brand && npm run check:kernel-contracts && npm run test:contracts && node scripts/generate-ios-workspace.cjs --check && npm run test:kernel && npm run test:kernel:compat && npm run check:kernel:ios:features && npm run check:architecture && npm run check:note-blocks && npm run typecheck",
     "pack": "npm run build && electron-builder --dir",
     "dist": "npm run build && electron-builder",
     "predist:mac": "npm run check:cross-platform",

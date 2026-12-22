@@ -881,13 +881,13 @@ func (repository *Repository) CreateTaskCards(commandID string, cards []Card) (C
 		for _, tagID := range card.TagIDs {
 			_, _ = tx.Exec(`INSERT OR IGNORE INTO card_tags(card_id,tag_id) SELECT ?,id FROM tags WHERE id=?`, card.ID, tagID)
 		}
+		if err := enqueueCardSync(tx, "upsert", card, card); err != nil {
+			return CardBatchMutationResult{}, err
+		}
 		if note && strings.TrimSpace(card.Content) == "" {
 			if err := initializeEmptyNoteDocument(tx, card, now); err != nil {
 				return CardBatchMutationResult{}, err
 			}
-		}
-		if err := enqueueCardSync(tx, "upsert", card, card); err != nil {
-			return CardBatchMutationResult{}, err
 		}
 		event, err := insertCardEvent(tx, commandID, card, "created", []string{"*"}, now)
 		if err != nil {
@@ -1608,7 +1608,7 @@ func enqueueCardSync(tx *sql.Tx, operation string, payload any, card Card) error
 	_ = tx.QueryRow(`SELECT value FROM metadata WHERE key='replica_id'`).Scan(&device)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	key := "card:" + card.ID
-	_, err = tx.Exec(`INSERT INTO sync_outbox(operation_id,entity_type,entity_id,operation,payload_json,created_at,synced_at,coalesce_key,base_revision,entity_version,device_id,retry_count,next_attempt_at,last_error) VALUES (?,'card',?,?,?, ?,NULL,?,?,?, ?,0,NULL,NULL) ON CONFLICT(coalesce_key) WHERE synced_at IS NULL AND coalesce_key IS NOT NULL DO UPDATE SET operation=CASE WHEN excluded.operation='delete' THEN 'delete' WHEN excluded.operation='upsert' THEN 'upsert' WHEN sync_outbox.operation='upsert' THEN 'upsert' ELSE excluded.operation END,payload_json=CASE WHEN excluded.operation IN ('delete','upsert') THEN excluded.payload_json ELSE json_patch(sync_outbox.payload_json,excluded.payload_json) END,created_at=excluded.created_at,entity_version=excluded.entity_version,device_id=excluded.device_id,retry_count=0,next_attempt_at=NULL,last_error=NULL`, uuid.NewString(), card.ID, operation, string(encoded), now, key, card.SyncRevision, card.RecordVersion, nullableArgument(device))
+	_, err = tx.Exec(`INSERT INTO sync_outbox(operation_id,entity_type,entity_id,operation,payload_json,created_at,synced_at,coalesce_key,base_revision,entity_version,device_id,retry_count,next_attempt_at,last_error) VALUES (?,'card',?,?,?, ?,NULL,?,?,?, ?,0,NULL,NULL) ON CONFLICT(coalesce_key) WHERE synced_at IS NULL AND coalesce_key IS NOT NULL DO UPDATE SET operation=CASE WHEN excluded.operation='delete' THEN 'delete' WHEN excluded.operation='upsert' THEN 'upsert' WHEN sync_outbox.operation='upsert' THEN 'upsert' ELSE excluded.operation END,payload_json=CASE WHEN excluded.operation IN ('delete','upsert') THEN excluded.payload_json ELSE json_patch(sync_outbox.payload_json,excluded.payload_json) END,created_at=CASE WHEN sync_outbox.operation='upsert' AND excluded.operation!='delete' THEN sync_outbox.created_at ELSE excluded.created_at END,entity_version=excluded.entity_version,device_id=excluded.device_id,retry_count=0,next_attempt_at=NULL,last_error=NULL`, uuid.NewString(), card.ID, operation, string(encoded), now, key, card.SyncRevision, card.RecordVersion, nullableArgument(device))
 	if err != nil {
 		return fmt.Errorf("queue card sync: %w", err)
 	}

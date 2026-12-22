@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
-import { mkdir, open, readFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { SyncTransport } from '../../application/ports/SyncTransport'
 import type { SyncIdentity, SyncOperation, SyncPullResult, SyncPushResult } from '../../application/sync/types'
@@ -16,14 +16,14 @@ export class AttachmentSyncTransport implements SyncTransport {
     private readonly imageDirectory: string) {}
 
   async push(identity: SyncIdentity, operations: SyncOperation[]): Promise<SyncPushResult> {
-    const names = attachmentNames(operations.map((operation) => operation.payload.content))
+    const names = attachmentNames(operations.map((operation) => operation.payload))
     for (const name of names) await this.upload(identity.workspaceId, name)
     return this.entities.push(identity, operations)
   }
 
   async pull(identity: SyncIdentity, cursor: string | null, limit: number): Promise<SyncPullResult> {
     const result = await this.entities.pull(identity, cursor, limit)
-    const names = attachmentNames(result.changes.map((change) => change.payload.content))
+    const names = attachmentNames(result.changes.map((change) => change.payload))
     for (const name of names) await this.download(identity.workspaceId, name)
     return result
   }
@@ -37,12 +37,18 @@ export class AttachmentSyncTransport implements SyncTransport {
   }
 
   private async upload(workspaceId: string, name: string): Promise<void> {
+    const key = attachmentKey(workspaceId, name)
+    const existing = await this.objects.get(key)
+    if (existing) return validateImage(name, existing)
     const bytes = await readFile(join(this.imageDirectory, name))
     validateImage(name, bytes)
-    const key = attachmentKey(workspaceId, name)
-    if (await this.objects.get(key)) return
     try { await this.objects.put(key, bytes, { ifNoneMatch: '*' }) }
-    catch (error) { if (!isAlreadyExists(error)) throw error }
+    catch (error) {
+      if (!isAlreadyExists(error)) throw error
+      const concurrent = await this.objects.get(key)
+      if (!concurrent) throw error
+      validateImage(name, concurrent)
+    }
   }
 
   private async download(workspaceId: string, name: string): Promise<void> {
@@ -50,8 +56,7 @@ export class AttachmentSyncTransport implements SyncTransport {
   }
 }
 
-/** Restore images referenced by a downloaded workspace snapshot before the
- * snapshot becomes visible locally. */
+/** Restore referenced images before installing a new device's workspace. */
 export async function downloadReferencedWorkspaceImages(objects: SyncObjectStore, workspaceId: string,
   imageDirectory: string, values: unknown[]): Promise<void> {
   for (const name of attachmentNames(values)) await downloadWorkspaceImage(objects, workspaceId, imageDirectory, name)
@@ -59,22 +64,27 @@ export async function downloadReferencedWorkspaceImages(objects: SyncObjectStore
 
 async function downloadWorkspaceImage(objects: SyncObjectStore, workspaceId: string,
   imageDirectory: string, name: string): Promise<void> {
-  try { await readFile(join(imageDirectory, name)); return } catch { /* fetch missing image */ }
+  const destination = join(imageDirectory, name)
+  try { validateImage(name, await readFile(destination)); return } catch { /* recover missing or corrupt data */ }
   const bytes = await objects.get(attachmentKey(workspaceId, name))
   if (!bytes) throw new Error('A referenced note image is missing from sync storage')
   validateImage(name, bytes)
   await mkdir(imageDirectory, { recursive: true })
+  const temporary = join(imageDirectory, '.' + randomUUID() + '.tmp')
   try {
-    const handle = await open(join(imageDirectory, name), 'wx', 0o600)
-    try { await handle.writeFile(bytes) } finally { await handle.close() }
-  } catch (error) { if (!isAlreadyExists(error)) throw error }
+    await writeFile(temporary, bytes, { flag: 'wx', mode: 0o600 })
+    await rename(temporary, destination)
+  } finally {
+    await unlink(temporary).catch(() => undefined)
+  }
 }
 
-function attachmentNames(values: unknown[]): string[] {
+export function attachmentNames(values: unknown[]): string[] {
   const names = new Set<string>()
   for (const value of values) {
-    if (typeof value !== 'string') continue
-    for (const match of value.matchAll(IMAGE_REFERENCE)) if (IMAGE_NAME.test(match[1])) names.add(match[1])
+    const source = typeof value === 'string' ? value : JSON.stringify(value)
+    if (!source) continue
+    for (const match of source.matchAll(IMAGE_REFERENCE)) if (IMAGE_NAME.test(match[1])) names.add(match[1])
   }
   return [...names]
 }

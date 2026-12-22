@@ -72,6 +72,29 @@ test('sidebar manager closes from content, blank space, and the bottom bar', asy
   await expect(manager).toHaveCount(0)
 })
 
+test('project and kanban focus totals are read-only while task focus still starts', async ({ mainPage }) => {
+  await mainPage.getByRole('button', { name: '添加项目' }).click()
+  await mainPage.getByRole('textbox', { name: '重命名项目' }).press('Enter')
+  await mainPage.getByRole('button', { name: /添加看板/ }).click()
+  const title = mainPage.getByRole('textbox', { name: '重命名看板' })
+  await title.fill('统计看板')
+  await title.press('Enter')
+  const board = mainPage.locator('.board-column', { hasText: '统计看板' })
+  for (const total of [mainPage.locator('.project-focus-stat'), board.locator('.board-focus-stat')]) {
+    await expect(total).toHaveRole('img')
+    await expect(total).toHaveAttribute('data-tooltip', '已累计 0 个番茄，共 0 分钟')
+    await total.click()
+    await expect(mainPage.locator('.focus-panel')).toHaveCount(0)
+  }
+  await board.locator('.add-card').click()
+  const card = mainPage.getByRole('textbox', { name: '编辑卡片标题' })
+  await card.fill('推进测试')
+  await card.press('Enter')
+  await board.locator('.card-item').hover()
+  await board.locator('.focus-action').click()
+  await expect(mainPage.locator('.focus-panel')).toContainText('推进测试')
+})
+
 test('global focus is always visible and can be stopped from its banner', async ({ mainPage }) => {
   await mainPage.getByRole('button', { name: /开始全局推进/ }).click()
   const durationMenu = mainPage.getByRole('menu', { name: '选择全局推进时长' })

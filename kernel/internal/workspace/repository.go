@@ -94,7 +94,11 @@ func (repository *Repository) ensureKernelSchema() error {
 	if err := repository.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='card_reminder_settings'`).Scan(&hadReminderSettings); err != nil {
 		return fmt.Errorf("inspect reminder settings schema: %w", err)
 	}
-	_, err := repository.db.Exec(`CREATE TABLE IF NOT EXISTS kernel_commands (
+	_, err := repository.db.Exec(`CREATE TABLE IF NOT EXISTS sync_field_revisions (
+		entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,field_path TEXT NOT NULL,revision INTEGER NOT NULL,
+		device_id TEXT,PRIMARY KEY(entity_type,entity_id,field_path));
+		CREATE INDEX IF NOT EXISTS idx_sync_field_revisions_entity ON sync_field_revisions(entity_type,entity_id,revision);
+		CREATE TABLE IF NOT EXISTS kernel_commands (
 		command_id TEXT PRIMARY KEY, response_json TEXT NOT NULL, created_at TEXT NOT NULL);
 		CREATE TABLE IF NOT EXISTS kernel_events (
 		sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE, command_id TEXT,

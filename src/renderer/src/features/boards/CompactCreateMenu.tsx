@@ -7,9 +7,10 @@ export interface CompactCreateMenuOption {
   onSelect: () => void
 }
 
-export function CompactCreateMenu({ className, title, options, disabled = false }: {
+export function CompactCreateMenu({ className, title, tooltip, options, disabled = false }: {
   className: string
   title: string
+  tooltip?: string
   options: CompactCreateMenuOption[]
   disabled?: boolean
 }): React.JSX.Element {
@@ -43,7 +44,7 @@ export function CompactCreateMenu({ className, title, options, disabled = false 
   }, [open])
 
   return <>
-    <button ref={triggerRef} type="button" className={className} title={title} aria-label={title} disabled={disabled}
+    <button ref={triggerRef} type="button" className={className} title={tooltip ?? title} aria-label={title} disabled={disabled}
       aria-expanded={open} onClick={(event) => { event.stopPropagation(); setOpen((value) => !value) }}><PlusOutlined /></button>
     {open && createPortal(<div ref={popoverRef} className="compact-create-menu app-floating-menu app-floating-menu-portal"
       style={position} role="menu" onPointerDown={(event) => event.stopPropagation()}>

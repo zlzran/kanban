@@ -1,3 +1,4 @@
+import { deferPick, isStale, rankChoices, recommendationHistory, rememberBatch, type Choice } from './nowRecommendations'
 // Reader: load a full StoredState out of the currently-open SQLite DB.
 import { currentDatabase, parseStoredNumberArray } from './connection'
 import { normalizeShortcuts, normalizeStoredThemeSettings } from './normalizers'
@@ -983,10 +984,14 @@ export function loadBoardCardPage(boardId: unknown, cursorValue: unknown, limitV
 export function loadNoteTaskGroups(boardIdValue: unknown, nowValue: unknown): NoteTaskGroup[] {
   if (typeof boardIdValue !== 'string' || !boardIdValue) throw new TypeError('Invalid kanban id')
   const now = typeof nowValue === 'string' && !Number.isNaN(Date.parse(nowValue)) ? nowValue : new Date().toISOString()
-  return (currentDatabase().prepare(`
+  const db = currentDatabase()
+  // Older workspaces can share the current schema version without this optional index.
+  const indexHint = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND tbl_name='cards' AND name='idx_cards_notes_by_board'").get()
+    ? 'INDEXED BY idx_cards_notes_by_board' : ''
+  return (db.prepare(`
     WITH RECURSIVE bound_roots AS (
       SELECT task.id AS root_id, task.id, task.source_note_id AS note_id
-      FROM cards note INDEXED BY idx_cards_notes_by_board
+      FROM cards note ${indexHint}
       CROSS JOIN cards task ON task.source_note_id = note.id
       WHERE note.board_id = ? AND (note.card_type = 'note' OR note.kind = 'note')
         AND task.source_note_missing = 0
@@ -2375,21 +2380,35 @@ export function loadNowCards(queryValue: unknown, limitValue: unknown): NowCardP
   if (typeof candidate.now !== 'string' || !Number.isFinite(new Date(candidate.now).getTime())) throw new TypeError('Invalid now timestamp')
   const focusCardId = typeof candidate.focusCardId === 'string' && candidate.focusCardId ? candidate.focusCardId : null
   const todayCardIds = Array.isArray(candidate.todayCardIds)
-    ? [...new Set(candidate.todayCardIds.filter((id): id is string => typeof id === 'string' && Boolean(id)))].slice(0, 50)
+    ? [...new Set(candidate.todayCardIds.filter((id): id is string => typeof id === 'string' && Boolean(id)))].slice(0, 100)
     : []
   const skippedCardIds = Array.isArray(candidate.skippedCardIds)
     ? [...new Set(candidate.skippedCardIds.filter((id): id is string => typeof id === 'string' && Boolean(id)))].slice(0, 1_000)
     : []
-  const limit = Math.min(30, Math.max(1, Math.floor(Number(limitValue) || 24)))
+  skippedCardIds.push(...todayCardIds)
+  const date = candidate.now.slice(0, 10)
+  const history = recommendationHistory(date)
+  const prior = history.find(b => b.date === date)
+  const rotate = candidate.smartVisible === true && candidate.rotate === true
+  const action = candidate.batchAction
+  if (prior && candidate.smartVisible === true && !rotate && action && typeof action.cardId === 'string') {
+    if (action.kind === 'skip') deferPick(prior, action.cardId)
+    else if (action.kind === 'undo' && prior.undo?.id === action.cardId) {
+      prior.ids = prior.undo.ids
+      prior.deferred = prior.undo.deferred
+      prior.undo = undefined
+    }
+  }
+  const pendingIds = (history[0]?.deferred || []).map(item => item.id)
+  const instant = Date.parse(candidate.now)
+  const nowISO = new Date(instant).toISOString()
+  const weekAgo = new Date(instant - 7 * 86400000).toISOString()
+  const limit = Math.min(36, Math.max(1, Math.floor(Number(limitValue) || 24)))
   const target = currentDatabase()
   const projectPredicate = projectIds.length ? `AND (b.project_id = '' OR b.project_id IN (${projectIds.map(() => '?').join(', ')}))` : ''
   const skippedPredicate = skippedCardIds.length ? `AND c.id NOT IN (${skippedCardIds.map(() => '?').join(', ')})` : ''
   const eligibleSql = `
     FROM cards c JOIN boards b ON b.id = c.board_id LEFT JOIN projects p ON p.id = b.project_id
-    LEFT JOIN (
-      SELECT target_id, MAX(completed_at) AS recently_focused_at
-      FROM focus_records WHERE target_type = 'card' GROUP BY target_id
-    ) recent_focus ON recent_focus.target_id = c.id
     WHERE c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL
       AND c.status IN ('staged', 'in_progress') AND c.card_type = 'task' AND b.status = 'active'
       ${visibleCardAncestryPredicate}
@@ -2406,55 +2425,56 @@ export function loadNowCards(queryValue: unknown, limitValue: unknown): NowCardP
   const candidatePoolLimit = 24
   const candidateRows = target.prepare(`
     WITH candidate_base AS MATERIALIZED (
-      SELECT c.id, c.due_at, c.flagged, c.status, c.updated_at, recent_focus.recently_focused_at,
+      SELECT c.id, b.project_id, c.parent_id, c.generated_by_rule_id, c.due_at, c.flagged, c.updated_at, recent_focus.recently_focused_at,
+        CASE WHEN c.id IN (SELECT value FROM json_each(?)) THEN 1 ELSE 0 END AS rotated,
         CASE WHEN c.id = ? THEN 1 ELSE 0 END AS current_focus,
-        CASE WHEN c.due_at IS NOT NULL AND julianday(c.due_at) - julianday(?) <= 3 THEN 1 ELSE 0 END AS urgent,
+        CASE WHEN c.due_at IS NOT NULL AND julianday(c.due_at, 'utc') - julianday(?) <= 3 THEN 1 ELSE 0 END AS urgent,
         julianday(?) - julianday(c.updated_at) AS idle_days
       FROM cards c JOIN boards b ON b.id = c.board_id LEFT JOIN projects p ON p.id = b.project_id
       LEFT JOIN (
         SELECT target_id, MAX(completed_at) AS recently_focused_at
-        FROM focus_records WHERE target_type = 'card' GROUP BY target_id
+        FROM focus_records WHERE target_type = 'card' AND completed_at >= ? GROUP BY target_id
       ) recent_focus ON recent_focus.target_id = c.id
       WHERE c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL
         AND c.status IN ('staged', 'in_progress') AND c.card_type = 'task' AND b.status = 'active'
         AND (b.project_id = '' OR (p.archived_at IS NULL AND p.deleted_at IS NULL)) ${projectPredicate}
+        AND (c.available_at IS NULL OR c.available_at <= ?)
         ${skippedPredicate}
     ), categorized AS (
       SELECT *, CASE
-        WHEN current_focus = 1 OR recently_focused_at IS NOT NULL THEN 'focused_unfinished'
         WHEN flagged = 1 AND urgent = 1 THEN 'quadrant_1'
+        WHEN current_focus = 1 OR recently_focused_at IS NOT NULL THEN 'focused_unfinished'
         WHEN flagged = 1 THEN 'quadrant_2'
         WHEN urgent = 1 THEN 'quadrant_3'
         WHEN idle_days >= 7 THEN 'backlog'
-        ELSE NULL
+        ELSE 'smart'
       END AS queue FROM candidate_base
     ), ranked_candidates AS MATERIALIZED (
       SELECT *,
         ROW_NUMBER() OVER (PARTITION BY queue, CASE
-          WHEN queue = 'quadrant_1' AND julianday(due_at) < julianday(?) THEN 'long_overdue'
-          WHEN queue = 'quadrant_1' THEN 'due_soon'
+          WHEN queue IN ('quadrant_1','quadrant_3') AND julianday(due_at, 'utc') < julianday(?) THEN 'overdue'
           ELSE queue END ORDER BY
+          rotated, current_focus DESC,
+          CASE WHEN queue IN ('quadrant_1','quadrant_3') AND julianday(due_at, 'utc') < julianday(?) THEN julianday(due_at, 'utc') END DESC,
+          CASE WHEN queue = 'quadrant_2' AND idle_days >= 7 THEN 0 ELSE 1 END,
           CASE WHEN queue = 'focused_unfinished' THEN recently_focused_at END DESC,
-          CASE WHEN queue IN ('quadrant_1', 'quadrant_3') THEN due_at END,
+          CASE WHEN queue IN ('quadrant_1', 'quadrant_3') THEN julianday(due_at, 'utc') END,
           CASE WHEN queue = 'backlog' THEN updated_at END,
           updated_at DESC, id) AS queue_rank
       FROM categorized WHERE queue IS NOT NULL
     )
-    SELECT id, queue, due_at, recently_focused_at, queue_rank FROM ranked_candidates
-    WHERE queue_rank <= ?
+    SELECT *, (SELECT COUNT(*) FROM card_dependencies d JOIN cards dep ON dep.id=d.card_id
+      WHERE d.prerequisite_card_id=ranked_candidates.id AND dep.status IN ('staged','in_progress')
+      AND dep.lifecycle_status='normal' AND dep.deleted_at IS NULL) AS dependents
+    FROM ranked_candidates WHERE queue_rank <= ? OR id IN (SELECT value FROM json_each(?))
     ORDER BY CASE queue
       WHEN 'focused_unfinished' THEN 1 WHEN 'quadrant_1' THEN 2 WHEN 'quadrant_2' THEN 3
       WHEN 'quadrant_3' THEN 4 WHEN 'backlog' THEN 5 ELSE 6 END, queue_rank
   `).all(
-    focusCardId, candidate.now, candidate.now, ...projectIds, ...skippedCardIds,
-    candidate.now, candidatePoolLimit
-  ) as Array<{
-    id: string
-    queue: NowCandidate['queue']
-    due_at: string | null
-    recently_focused_at: string | null
-    queue_rank: number
-  }>
+    JSON.stringify(rotate ? prior?.seen || [] : []),
+    focusCardId, nowISO, nowISO, weekAgo, ...projectIds, candidate.now, ...skippedCardIds,
+    nowISO, nowISO, candidatePoolLimit, JSON.stringify([...(prior?.ids || []), ...pendingIds])
+  ) as unknown as Choice[]
   // Keep recursive hierarchy/dependency checks out of the window-ranking
   // statement. SQLite may otherwise flatten the correlated CTE and evaluate
   // it while ranking the whole active-card set, occasionally blocking the
@@ -2466,21 +2486,26 @@ export function loadNowCards(queryValue: unknown, limitValue: unknown): NowCardP
       AND NOT ${globalTaskWaitingExpression}
       AND (b.project_id = '' OR (p.archived_at IS NULL AND p.deleted_at IS NULL)) ${projectPredicate}
   `)
-  const queueCounts = new Map<string, number>()
-  const rows: typeof candidateRows = []
-  for (const row of candidateRows) {
-    if (!eligibleCandidate.get(row.id, candidate.now, candidate.now, ...projectIds)) continue
-    const partition = row.queue === 'quadrant_1'
-      ? `${row.queue}:${row.due_at && new Date(row.due_at).getTime() < new Date(candidate.now).getTime() ? 'long_overdue' : 'due_soon'}`
-      : row.queue
-    const partitionLimit = row.queue === 'quadrant_1' ? Math.max(1, Math.floor(perQueueLimit / 2)) : perQueueLimit
-    const count = queueCounts.get(partition) || 0
-    if (count >= partitionLimit) continue
-    queueCounts.set(partition, count + 1)
-    rows.push(row)
-    if (rows.length >= limit) break
+  const pool = candidateRows.filter(row => eligibleCandidate.get(row.id, candidate.now!, candidate.now!, ...projectIds))
+  const { ranked, smart, urgent, remaining } = rankChoices(pool, instant, date, history, rotate)
+  const hasBatchSkips = remaining.length > 0
+  const smartIds = smart.slice(0, limit).map(row => row.id)
+  const picks = new Set(smartIds)
+  const counts = new Map<string, number>()
+  for (const row of ranked) {
+    const count = counts.get(row.queue) || 0
+    if (row.queue === 'smart' || count >= perQueueLimit || picks.size >= limit) continue
+    picks.add(row.id)
+    counts.set(row.queue, count + 1)
   }
+  const rows = ranked.filter(row => picks.has(row.id))
   const total = rows.length
+  try {
+    rememberBatch(history, date, smartIds, urgent, todayCardIds, candidate.smartVisible === true, remaining, rotate, Boolean(action))
+  } catch (error) {
+    if (action || rotate) throw error
+    console.warn('[now] Could not persist local recommendations', error)
+  }
 
   const recentNoteRows = target.prepare(`
     SELECT c.id FROM cards c
@@ -2506,7 +2531,7 @@ export function loadNowCards(queryValue: unknown, limitValue: unknown): NowCardP
   }
 
   const ids = [...new Set([...rows.map((row) => row.id), ...persistedTodayIds, ...recentNoteIds])]
-  if (!ids.length) return { cards: [], boards: [], candidates: [], recentNoteIds: [], total, nextCursor: null }
+  if (!ids.length) return { cards: [], boards: [], candidates: [], smartIds, hasBatchSkips, recentNoteIds: [], total, nextCursor: null }
   const placeholders = ids.map(() => '?').join(', ')
   const cardRows = target.prepare(`
     SELECT c.*, (SELECT COUNT(*) FROM cards child WHERE child.parent_id = c.id
@@ -2520,17 +2545,6 @@ export function loadNowCards(queryValue: unknown, limitValue: unknown): NowCardP
     tagIdsByCard.set(row.card_id, [...(tagIdsByCard.get(row.card_id) || []), row.tag_id])
   }
   const cards = ids.flatMap((id) => { const row = byId.get(id); return row ? [storedCardFromRow(row, tagIdsByCard.get(id) || [])] : [] }) as GlobalCardPage['cards']
-  const unblocksById = new Map<string, number>()
-  for (const row of target.prepare(`SELECT dependency.prerequisite_card_id AS id, COUNT(*) AS count
-    FROM card_dependencies dependency JOIN cards dependent ON dependent.id = dependency.card_id
-    WHERE dependency.prerequisite_card_id IN (${placeholders}) AND dependent.status NOT IN ('done', 'deleted')
-      AND dependent.lifecycle_status = 'normal' AND dependent.deleted_at IS NULL
-    GROUP BY dependency.prerequisite_card_id`).all(...ids) as Array<{ id: string; count: number }>) unblocksById.set(row.id, Number(row.count) || 0)
-  const recentFocusById = new Map<string, string>()
-  for (const row of target.prepare(`SELECT target_id AS id, MAX(completed_at) AS completed_at FROM focus_records
-    WHERE target_type = 'card' AND target_id IN (${placeholders}) GROUP BY target_id`).all(...ids) as Array<{ id: string; completed_at: string }>) {
-    if (row.completed_at) recentFocusById.set(row.id, row.completed_at)
-  }
   const cardById = new Map(cards.map((card) => [card.id, card]))
   const nowTime = new Date(candidate.now).getTime()
   const candidates: NowCandidate[] = rows.flatMap((row) => {
@@ -2538,13 +2552,14 @@ export function loadNowCards(queryValue: unknown, limitValue: unknown): NowCardP
     if (!card) return []
     const due = card.dueAt ? new Date(card.dueAt).getTime() : Number.NaN
     const remaining = due - nowTime
-    const recentlyFocusedAt = recentFocusById.get(card.id) || row.recently_focused_at || null
-    const unblocksTaskCount = unblocksById.get(card.id) || 0
+    const recentlyFocusedAt = row.recently_focused_at || null
+    const unblocksTaskCount = row.dependents
     const signals: NowCandidate['signals'] = []
     if (focusCardId === card.id) signals.push('focused')
     if (Number.isFinite(due) && remaining < 0) signals.push('overdue')
     else if (Number.isFinite(due) && remaining <= 24 * 60 * 60 * 1000) signals.push('due_24h')
     else if (Number.isFinite(due) && remaining <= 3 * 24 * 60 * 60 * 1000) signals.push('due_3d')
+    if (isStale(row)) signals.push('stale_important')
     if (card.flagged) signals.push('flagged')
     if (recentlyFocusedAt && focusCardId !== card.id) signals.push('recent_focus')
     if (card.status === 'in_progress') signals.push('in_progress')
@@ -2559,7 +2574,7 @@ export function loadNowCards(queryValue: unknown, limitValue: unknown): NowCardP
     title: row.title, titleAutoGenerated: Boolean(row.title_auto_generated), color: row.color, sort: row.sort, height: row.height, executionMode: row.execution_mode === 'serial' ? 'serial' : 'parallel',
     focusMinutes: Number(row.focus_minutes) || 0, pomodoroCount: Number(row.pomodoro_count) || 0, filter: { waiting: Boolean(row.filter_pending), staged: Boolean(row.filter_staged), in_progress: Boolean(row.filter_in_progress), done: Boolean(row.filter_done), abandoned: Boolean(row.filter_abandoned), deleted: Boolean(row.filter_deleted) },
     cardCount: Number(row.card_count) || 0, rootCardCount: Number(row.root_card_count) || 0 }))
-  return { cards, boards, candidates, recentNoteIds, total, nextCursor: null }
+  return { cards, boards, candidates, smartIds, hasBatchSkips, recentNoteIds, total, nextCursor: null }
 }
 
 export function loadScheduleCards(queryValue: unknown, cursorValue: unknown, limitValue: unknown): GlobalCardPage {

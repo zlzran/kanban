@@ -190,10 +190,13 @@ export interface NowCardQuery {
   todayCardIds?: string[]
   /** Cards suppressed by the user for the current day. They are excluded before queue limits are applied. */
   skippedCardIds?: string[]
+  smartVisible?: boolean
+  rotate?: boolean
+  batchAction?: { kind: 'skip' | 'undo'; cardId: string }
 }
 
-export type NowQueue = 'focused_unfinished' | 'quadrant_1' | 'quadrant_2' | 'quadrant_3' | 'backlog'
-export type NowSignal = 'overdue' | 'due_24h' | 'due_3d' | 'flagged' | 'focused' | 'recent_focus' | 'in_progress' | 'unblocks_tasks' | 'backlog' | 'ready'
+export type NowQueue = 'smart' | 'focused_unfinished' | 'quadrant_1' | 'quadrant_2' | 'quadrant_3' | 'backlog'
+export type NowSignal = 'stale_important' | 'overdue' | 'due_24h' | 'due_3d' | 'flagged' | 'focused' | 'recent_focus' | 'in_progress' | 'unblocks_tasks' | 'backlog' | 'ready'
 
 export interface NowCandidate {
   cardId: string
@@ -204,8 +207,10 @@ export interface NowCandidate {
 }
 
 export interface NowCardPage extends GlobalCardPage {
+  smartIds?: string[]
+  hasBatchSkips?: boolean
   candidates: NowCandidate[]
-  /** Three most recently edited active note documents, ordered newest first. */
+  /** Five most recently edited active note documents, ordered newest first. */
   recentNoteIds: string[]
 }
 

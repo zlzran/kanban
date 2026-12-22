@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { openDatabase, setDatabase } from '../../src/main/storage/connection'
 import { createCards } from '../../src/main/storage/writer'
+import { createRepeatOccurrenceCard } from '../../src/shared/utils/datetime'
 import { KernelWriteRuntime } from '../../src/main/kernel/kernelWriteRuntime'
 import type { KernelChangeEvent } from '../../src/application/kernel/contracts'
 
@@ -278,6 +279,8 @@ async function main(): Promise<void> {
     assert.equal(autoPausedInstance.card.status, 'abandoned')
     assert.equal(autoPausedInstance.card.executionStatus, 'paused')
     const expandedInstances = await runtime.expandRecurrenceRule(recurrenceCandidate.id, '2026-01-02T10:03:15.000Z')
+    const desktop = createRepeatOccurrenceCard(convertedRule.card, new Date('2026-01-02T10:04:15Z'), 10)
+    assert.equal(expandedInstances.find(c => c.triggerAt === '2026-01-02T10:04:15Z')?.id, desktop.id)
     assert.equal(expandedInstances.some((card) => card.repeatInstance && card.triggerAt === '2026-01-02T10:04:15Z'), true)
     const backgroundExpansionCount = await runtime.expandDueRecurrenceRules('2026-01-02T10:05:15.000Z')
     assert.equal(backgroundExpansionCount > 0, true)
@@ -335,6 +338,12 @@ async function main(): Promise<void> {
     const completionCountAfter = databases.get(activePath)!.prepare('SELECT COUNT(*) AS count FROM focus_records')
       .get() as { count: number }
     assert.equal(Number(completionCountAfter.count), Number(completionCountBefore.count) + 1)
+    const credits = databases.get(activePath)!.prepare(`SELECT COUNT(*) AS n,
+      SUM(json_extract(payload_json, '$.focusMinutesDelta')) AS minutes FROM sync_outbox
+      WHERE entity_type='card' AND entity_id='task-child' AND synced_at IS NULL
+      AND json_extract(payload_json, '$.focusMinutesDelta') IS NOT NULL`).get()
+    assert.equal(credits?.n, 2)
+    assert.equal(credits?.minutes, 22.5)
     assert.equal(Number((databases.get(activePath)!.prepare('SELECT COUNT(*) AS count FROM focus_records WHERE id=?')
       .get('focus-auto-complete') as { count: number }).count), 1)
     assert.equal(runtime.canCreateTaskCards([{ ...generatedInstance, id: 'invalid-instance', generatedByRuleId: 'other' }]), false)

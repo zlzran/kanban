@@ -180,6 +180,9 @@ public struct YishanKanbanWorkspaceView: View {
   @State private var nowPage: NowCardPage?
   @State private var nowPreferences = IOSNowPreferences()
   @State private var loadingNow = false
+  @State private var suggestions = TodaySuggestions()
+  @State private var suggestionQueue = "smart"
+  @State private var savingToday = false
   @State private var loadingCollectionPage = false
   @AppStorage("yishankanban.ios.important.project-ids") private var importantProjectIdsValue = ""
   @AppStorage("yishankanban.ios.important.statuses") private var importantStatusesValue = "waiting,staged,in_progress,done,abandoned"
@@ -843,15 +846,47 @@ public struct YishanKanbanWorkspaceView: View {
             ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
               nowCardRow(card, todayIndex: index)
             }
+            .onMove { offsets, destination in
+              var ids = cards.map(\.id)
+              ids.move(fromOffsets: offsets, toOffset: destination)
+              var iterator = ids.makeIterator()
+              let visible = Set(ids)
+              nowPreferences.cardIds = nowPreferences.cardIds.map { visible.contains($0) ? (iterator.next() ?? $0) : $0 }
+              Task { await persistToday() }
+            }
           }
         } header: {
           HStack { Text("今天要做"); Spacer(); Text("\(nowTodayCards.count)").foregroundStyle(.secondary) }
         }
 
-        ForEach(nowSuggestionGroups, id: \.queue) { group in
-          if !group.cards.isEmpty {
-            Section(group.title) {
-              ForEach(group.cards, id: \.id) { card in nowCardRow(card, todayIndex: nil) }
+        Section {
+          HStack {
+            Picker("推荐类型", selection: $suggestionQueue) {
+              Text("智能推荐").tag("smart")
+              ForEach(nowSuggestionGroups, id: \.queue) { group in
+                Text("\(group.title) · \(group.cards.count)").tag(group.queue)
+              }
+            }.labelsHidden()
+            Spacer()
+            if suggestionQueue == "smart" {
+              Button("换一批") { Task { await reloadNowPage(rotate: true) } }.buttonStyle(.bordered)
+            }
+          }
+          if visibleSuggestions.isEmpty {
+            Text("暂无符合条件的任务").foregroundStyle(.secondary)
+          }
+          ForEach(visibleSuggestions, id: \.id) { card in nowCardRow(card, todayIndex: nil) }
+        } header: {
+          HStack {
+            Text("为你推荐")
+            Spacer()
+            if !nowPreferences.skippedUntil.isEmpty || !suggestions.remaining.isEmpty {
+              Button("重置跳过") {
+                nowPreferences.skippedUntil = [:]
+                suggestions.remaining = [:]
+                model.saveSuggestions(suggestions)
+                Task { await persistToday() }
+              }
             }
           }
         }
@@ -859,7 +894,7 @@ public struct YishanKanbanWorkspaceView: View {
         if !nowRecentNotes.isEmpty {
           Section("最近编辑的笔记") {
             ForEach(nowRecentNotes, id: \.id) { card in
-              Button { selectedCard = card } label: {
+              Button { openCard(card, projectId: nowPage?.boards.first(where: { $0.id == card.boardId })?.projectId) } label: {
                 Label(card.title.isEmpty ? "未命名笔记" : card.title, systemImage: "note.text")
                   .foregroundStyle(.primary)
               }
@@ -867,10 +902,16 @@ public struct YishanKanbanWorkspaceView: View {
           }
         }
       }
-      .navigationTitle("现在")
+      .disabled(savingToday || loadingNow)
+      .navigationTitle("今天")
+      .toolbar {
+        #if os(iOS)
+        if nowTodayCards.count > 1 { EditButton() }
+        #endif
+      }
       .overlay { if loadingNow { ProgressView() } }
       .refreshable { await refreshFromCloud(); await reloadNowPage() }
-      .task { if nowPage == nil { await reloadNowPage() } }
+      .task { await reloadNowPage() }
     }
   }
 
@@ -883,6 +924,12 @@ public struct YishanKanbanWorkspaceView: View {
   private var nowRecentNotes: [BoardCard] {
     let cards = Dictionary(uniqueKeysWithValues: (nowPage?.cards ?? []).map { ($0.id, $0) })
     return (nowPage?.recentNoteIds ?? []).compactMap { cards[$0] }
+  }
+
+  private var visibleSuggestions: [BoardCard] {
+    if suggestionQueue != "smart" { return nowSuggestionGroups.first { $0.queue == suggestionQueue }?.cards ?? [] }
+    let cards = Dictionary(uniqueKeysWithValues: (nowPage?.cards ?? []).map { ($0.id, $0) })
+    return suggestions.ids.compactMap { cards[$0] }
   }
 
   private var nowSuggestionGroups: [(queue: String, title: String, cards: [BoardCard])] {
@@ -909,7 +956,14 @@ public struct YishanKanbanWorkspaceView: View {
       HStack(spacing: 8) {
         if todayIndex == nil {
           Button("加入今天") { Task { await addNowCard(card.id) } }.buttonStyle(.borderedProminent)
-          Button("今天跳过") { Task { await skipNowCard(card.id) } }.buttonStyle(.bordered)
+          Menu("跳过") {
+            if suggestionQueue == "smart" {
+              Button("本次跳过") { Task { await reloadNowPage(skip: card.id) } }
+            }
+            Button("今天跳过") { Task { await skipNowCard(card.id, days: 1) } }
+            Button("跳过 7 天") { Task { await skipNowCard(card.id, days: 7) } }
+            Button("不再推荐") { Task { await skipNowCard(card.id, days: nil) } }
+          }.buttonStyle(.bordered)
         } else {
           Button("移出今天") { Task { await removeNowCard(card.id) } }.buttonStyle(.bordered)
         }
@@ -921,39 +975,79 @@ public struct YishanKanbanWorkspaceView: View {
     .contentShape(Rectangle()).onTapGesture { selectedCard = card }
   }
 
-  @MainActor private func reloadNowPage() async {
+  @MainActor private func reloadNowPage(rotate: Bool = false, skip: String? = nil) async {
     guard !loadingNow else { return }
     loadingNow = true
     defer { loadingNow = false }
-    nowPreferences = await model.loadNowPreferences()
-    if nowPreferences.date != Self.todayKey {
-      nowPreferences.date = Self.todayKey
-      nowPreferences.cardIds = []
+    let workspace = model.todaySuggestionsKey()
+    let day = Self.todayKey
+    var preferences = await model.loadNowPreferences()
+    if preferences.date != day {
+      preferences.date = day
+      preferences.cardIds = []
     }
-    nowPage = await model.loadNowPage(focusCardId: model.focusState?.targetType == "card" ? model.focusState?.cardId : nil,
-      todayCardIds: nowPreferences.cardIds)
+    preferences.skippedUntil = preferences.skippedUntil.filter { Self.isFutureTimestamp($0.value) }
+    guard model.todaySuggestionsKey() == workspace else { return }
+    var batch = model.todaySuggestions()
+    let hidden = Array(preferences.skippedUntil.keys)
+    let focus = model.focusState?.targetType == "card" ? model.focusState?.cardId : nil
+    guard let page = await model.loadNowPage(focusCardId: focus, todayCardIds: preferences.cardIds,
+      skipped: hidden), model.todaySuggestionsKey() == workspace else { return }
+    var candidates = page.candidates
+    var cards = page.cards
+    var boards = page.boards
+    let firstPage = Set(candidates.map(\.cardId))
+    if rotate || skip != nil || !batch.remaining.isEmpty || batch.ids.contains(where: { !firstPage.contains($0) }) {
+      let excluded = hidden + (rotate ? batch.ids : Array(firstPage.subtracting(batch.ids))) + Array(batch.remaining.filter { $0.value > 1 }.keys) + [skip].compactMap { $0 }
+      if let more = await model.loadNowPage(focusCardId: focus, todayCardIds: preferences.cardIds, skipped: excluded) {
+        let known = Set(cards.map(\.id))
+        cards += more.cards.filter { !known.contains($0.id) }
+        let knownBoards = Set(boards.map(\.id))
+        boards += more.boards.filter { !knownBoards.contains($0.id) }
+        let ranked = Set(candidates.map(\.cardId))
+        candidates += more.candidates.filter { !ranked.contains($0.cardId) }
+      }
+    }
+    guard model.todaySuggestionsKey() == workspace, !Task.isCancelled else { return }
+    batch.update(day: day, ranked: candidates.map(\.cardId),
+      important: candidates.filter { $0.queue == "quadrant_1" }.map(\.cardId), rotate: rotate, skip: skip)
+    model.saveSuggestions(batch)
+    suggestions = batch
+    nowPreferences = preferences
+    nowPage = NowCardPage(cards: cards, boards: boards, candidates: candidates,
+      recentNoteIds: page.recentNoteIds, total: page.total, nextCursor: page.nextCursor)
+  }
+
+  @MainActor private func persistToday() async {
+    guard !savingToday else { return }
+    savingToday = true
+    defer { savingToday = false }
+    _ = await model.saveNowPreferences(nowPreferences)
+    await reloadNowPage()
   }
 
   @MainActor private func addNowCard(_ id: String) async {
+    if nowPreferences.date != Self.todayKey { nowPreferences.cardIds = [] }
     nowPreferences.date = Self.todayKey
     nowPreferences.cardIds.removeAll { $0 == id }
+    guard nowPreferences.cardIds.count < 100 else { model.notifyTodayLimit(); return }
     nowPreferences.cardIds.append(id)
-    _ = await model.saveNowPreferences(nowPreferences)
-    await reloadNowPage()
+    await persistToday()
   }
 
   @MainActor private func removeNowCard(_ id: String) async {
     nowPreferences.cardIds.removeAll { $0 == id }
-    _ = await model.saveNowPreferences(nowPreferences)
-    await reloadNowPage()
+    await persistToday()
   }
 
-  @MainActor private func skipNowCard(_ id: String) async {
-    let tomorrow = Calendar.current.date(byAdding: .day, value: 1,
-      to: Calendar.current.startOfDay(for: Date())) ?? Date().addingTimeInterval(86_400)
-    nowPreferences.skippedUntil[id] = ISO8601DateFormatter().string(from: tomorrow)
-    _ = await model.saveNowPreferences(nowPreferences)
-    await reloadNowPage()
+  @MainActor private func skipNowCard(_ id: String, days: Int?) async {
+    let start = days == 1 ? Calendar.current.startOfDay(for: Date()) : Date()
+    if let days, let until = Calendar.current.date(byAdding: .day, value: days, to: start) {
+      nowPreferences.skippedUntil[id] = ISO8601DateFormatter().string(from: until)
+    } else {
+      nowPreferences.skippedUntil[id] = "9999-12-31T00:00:00.000Z"
+    }
+    await persistToday()
   }
 
   private static var todayKey: String {
@@ -963,7 +1057,7 @@ public struct YishanKanbanWorkspaceView: View {
   }
 
   private static func isFutureTimestamp(_ value: String) -> Bool {
-    guard let date = ISO8601DateFormatter().date(from: value) else { return false }
+    guard let date = WorkspaceTime.parse(value) else { return false }
     return date > Date()
   }
 
@@ -1957,9 +2051,7 @@ private struct ReminderCenterView: View {
   }
 
   private static func date(_ value: String) -> Date? {
-    let fractional = ISO8601DateFormatter()
-    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return fractional.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+    return WorkspaceTime.parse(value)
   }
 }
 
@@ -2569,7 +2661,7 @@ private struct PlanningCardList: View {
           ForEach(group.cards, id: \.id) { card in
             HStack(alignment: .top, spacing: 10) {
               VStack(alignment: .trailing, spacing: 2) {
-                Text(Self.timeOnly(card.triggerAt))
+                Text(Self.timeOnly(card.planningStart))
                 Text(Self.timeOnly(card.dueAt))
               }
               .font(.caption2.monospacedDigit())
@@ -2768,7 +2860,7 @@ private struct PlanningCardList: View {
   private var scheduleGroups: [PlanningDayGroup] {
     let calendar = Calendar.current
     let grouped = Dictionary(grouping: cards) { card -> Date in
-      let date = card.triggerAt.flatMap(Self.parseDate) ?? card.dueAt.flatMap(Self.parseDate) ?? .distantFuture
+      let date = mode == .overdue ? (card.dueAt.flatMap(Self.parseDate) ?? .distantFuture) : Self.scheduleDate(card)
       return calendar.startOfDay(for: date)
     }
     return grouped.map { day, values in
@@ -2916,7 +3008,7 @@ private struct PlanningCardList: View {
   }
 
   private func scheduleText(_ card: BoardCard) -> String? {
-    let start = card.triggerAt.flatMap(Self.parseDate)
+    let start = card.planningStart.flatMap(Self.parseDate)
     let due = card.dueAt.flatMap(Self.parseDate)
     if let start, let due { return "\(Self.display(start)) – \(Self.display(due))" }
     if let start { return "开始 \(Self.display(start))" }
@@ -2932,9 +3024,7 @@ private struct PlanningCardList: View {
   }
 
   nonisolated private static func parseDate(_ value: String) -> Date? {
-    let precise = ISO8601DateFormatter()
-    precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return precise.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+    return WorkspaceTime.parse(value)
   }
 
   private static func display(_ date: Date) -> String {
@@ -2953,7 +3043,7 @@ private struct PlanningCardList: View {
   }
 
   nonisolated private static func scheduleDate(_ card: BoardCard) -> Date {
-    card.triggerAt.flatMap(parseDate) ?? card.dueAt.flatMap(parseDate) ?? .distantFuture
+    card.planningStart.flatMap(parseDate) ?? card.dueAt.flatMap(parseDate) ?? .distantFuture
   }
 
   private static func dayHeader(_ date: Date) -> String {
@@ -2975,7 +3065,7 @@ private struct PlanningCardList: View {
 
   private static func displayDay(_ card: BoardCard) -> Date {
     let calendar = Calendar.current
-    let start = card.triggerAt.flatMap(parseDate)
+    let start = card.planningStart.flatMap(parseDate)
     let due = card.dueAt.flatMap(parseDate)
     if let start, let due, !calendar.isDate(start, inSameDayAs: due) {
       return calendar.startOfDay(for: due)
@@ -2986,7 +3076,7 @@ private struct PlanningCardList: View {
   private static func laidOutEvents(_ cards: [BoardCard]) -> [CalendarTimelineEvent] {
     let calendar = Calendar.current
     var events = cards.compactMap { card -> CalendarTimelineEvent? in
-      let start = card.triggerAt.flatMap(parseDate)
+      let start = card.planningStart.flatMap(parseDate)
       let due = card.dueAt.flatMap(parseDate)
       let crossesDay: Bool
       if let start, let due { crossesDay = !calendar.isDate(start, inSameDayAs: due) }
@@ -3062,7 +3152,7 @@ private struct CalendarEventSummary: View {
         }
       }
       HStack(spacing: 3) {
-        Text(time(card.triggerAt)).frame(minWidth: 32, alignment: .leading)
+        Text(time(card.planningStart)).frame(minWidth: 32, alignment: .leading)
         Text("–").foregroundStyle(.tertiary)
         Text(time(card.dueAt)).frame(minWidth: 32, alignment: .leading)
       }.font(.caption2).foregroundStyle(.secondary).lineLimit(1)
@@ -3077,9 +3167,7 @@ private struct CalendarEventSummary: View {
 
   private func time(_ value: String?) -> String {
     guard let value else { return " " }
-    let precise = ISO8601DateFormatter()
-    precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    guard let date = precise.date(from: value) ?? ISO8601DateFormatter().date(from: value) else { return " " }
+    guard let date = WorkspaceTime.parse(value) else { return " " }
     let formatter = DateFormatter()
     formatter.dateFormat = "HH:mm"
     return formatter.string(from: date)
@@ -5438,9 +5526,7 @@ private struct DataManagementView: View {
   }
 
   private func displayDate(_ raw: String) -> String {
-    let precise = ISO8601DateFormatter()
-    precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    guard let date = precise.date(from: raw) ?? ISO8601DateFormatter().date(from: raw) else { return raw }
+    guard let date = WorkspaceTime.parse(raw) else { return raw }
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "zh_CN")
     formatter.dateFormat = "yyyy年M月d日 HH:mm:ss"
@@ -5536,8 +5622,7 @@ private struct YishanKanbanTaskRow: View {
   private var waitingReasons: [String] { model.waitingReasonsByCardId[card.id] ?? [] }
   private var isWaiting: Bool { !waitingReasons.isEmpty }
   private static func parseDate(_ raw: String) -> Date? {
-    let precise = ISO8601DateFormatter(); precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return precise.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
+    return WorkspaceTime.parse(raw)
   }
   private static func display(_ date: Date) -> String {
     let formatter = DateFormatter(); formatter.locale = Locale(identifier: "zh_CN")
@@ -6061,8 +6146,8 @@ private struct CardDetailSheet: View {
                     autoPause: repeatAutoPause, autoPauseAfter: Int64(repeatAutoPauseAfter))
                 : await model.updateCard(card.id, title: title, content: note ? card.content : content,
                     status: status, flagged: flagged,
-                    availableAt: hasStart ? Self.formatDate(start) : nil,
-                    dueAt: hasDue ? Self.formatDate(due) : nil,
+                    availableAt: hasStart ? WorkspaceTime.encode(start, original: card.availableAt) : nil,
+                    dueAt: hasDue ? WorkspaceTime.encode(due, original: card.dueAt) : nil,
                     updateSchedule: card.cardType == .task && !card.isDirectory,
                     directory: canChangeDirectory ? directory : nil,
                     tagIds: Array(selectedTagIds).sorted(), sourceCard: card)
@@ -6412,8 +6497,7 @@ private struct CardDetailSheet: View {
     if repeatUnit == .month { return !repeatMonthDays.isEmpty }
     return true
   }
-  private static func parseDate(_ value: String) -> Date? { ISO8601DateFormatter().date(from: value) }
-  private static func formatDate(_ value: Date) -> String { ISO8601DateFormatter().string(from: value) }
+  private static func parseDate(_ value: String) -> Date? { WorkspaceTime.parse(value) }
 }
 
 private struct ReferencePickerSheet: View {
@@ -6806,8 +6890,7 @@ private struct VisitHistoryView: View {
   }
 
   private func eventDate(_ value: String) -> Date? {
-    let precise = ISO8601DateFormatter(); precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return precise.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+    return WorkspaceTime.parse(value)
   }
 
   private func symbol(_ entry: IOSVisitHistoryEntry) -> String {

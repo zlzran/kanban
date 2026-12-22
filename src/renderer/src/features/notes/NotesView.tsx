@@ -1,8 +1,8 @@
-import { AppstoreAddOutlined, EyeInvisibleOutlined, FileTextOutlined, FolderOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MoreOutlined, PlusOutlined, RightOutlined } from '../../components/icons/Glyph'
+import { EyeInvisibleOutlined, FileTextOutlined, FolderOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MoreOutlined, PlusOutlined, RightOutlined } from '../../components/icons/Glyph'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { localize, localizeGeneratedName } from '../../contexts/LanguageContext'
-import { OverflowIcon } from '../../components/icons/AppIcons'
+import { AddKanbanIcon, OverflowIcon } from '../../components/icons/AppIcons'
 import { BoardManagementMenu } from '../boards/BoardManagementMenu'
 import { isProjectInboxBoardId } from '../../../../shared/constants'
 import { NoteEditorHost } from './NoteEditorHost'
@@ -602,7 +602,7 @@ export function NotesView({ boards, projects, hasMoreCardsByBoardId, onLoadMoreC
         <div className="notes-outline-toolbar" role="toolbar" aria-label={localize('操作和筛选', 'Actions and filters')}>
           <strong>{localize('笔记', 'Notes')}</strong>
           <button type="button" onClick={onAddBoard} data-tooltip={localize('添加看板', 'Add kanban')}
-            aria-label={localize('添加看板', 'Add kanban')}><AppstoreAddOutlined /></button>
+            aria-label={localize('添加看板', 'Add kanban')}><AddKanbanIcon /></button>
           <button type="button" className={hideEmptyContainers ? 'active' : ''} onClick={() => {
             setVisibleEmptyBoardIds(new Set())
             setCreatedNoteIds(new Set())

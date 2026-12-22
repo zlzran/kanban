@@ -343,7 +343,12 @@ func enqueueGenericSync(tx *sql.Tx, entityType, entityID, operation string, payl
 	var device sql.NullString
 	_ = tx.QueryRow(`SELECT value FROM metadata WHERE key='replica_id'`).Scan(&device)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	key := entityType + ":" + entityID
+	var key any = entityType + ":" + entityID
+	if fields, ok := payload.(map[string]any); ok {
+		if _, credit := fields["focusMinutesDelta"]; credit {
+			key = nil
+		}
+	}
 	_, err = tx.Exec(`INSERT INTO sync_outbox
 		(operation_id,entity_type,entity_id,operation,payload_json,created_at,synced_at,coalesce_key,base_revision,entity_version,device_id,retry_count,next_attempt_at,last_error)
 		VALUES (?,?,?,?,?,?,NULL,?,?,?,?,0,NULL,NULL)
@@ -351,7 +356,7 @@ func enqueueGenericSync(tx *sql.Tx, entityType, entityID, operation string, payl
 		operation=CASE WHEN excluded.operation='delete' THEN 'delete' WHEN excluded.operation='upsert' THEN 'upsert'
 			WHEN sync_outbox.operation='upsert' THEN 'upsert' ELSE excluded.operation END,
 		payload_json=CASE WHEN excluded.operation IN ('delete','upsert') THEN excluded.payload_json ELSE json_patch(sync_outbox.payload_json,excluded.payload_json) END,
-		created_at=excluded.created_at,entity_version=excluded.entity_version,device_id=excluded.device_id,
+		created_at=CASE WHEN sync_outbox.operation='upsert' AND excluded.operation!='delete' THEN sync_outbox.created_at ELSE excluded.created_at END,entity_version=excluded.entity_version,device_id=excluded.device_id,
 		retry_count=0,next_attempt_at=NULL,last_error=NULL`, uuid.NewString(), entityType, entityID, operation,
 		string(encoded), now, key, revision, version, nullableArgument(device))
 	return err

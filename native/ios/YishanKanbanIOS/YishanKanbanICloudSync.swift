@@ -228,7 +228,8 @@ public actor YishanKanbanICloudSyncService {
         let changes = pack.operations.map { operation in
           RemoteSyncChange(changeId: operation.operationId, revision: operation.syncRevision,
             entityType: operation.entityType, entityId: operation.entityId, operation: operation.operation,
-            payload: operation.payload, deviceId: pack.deviceId, changedAt: pack.createdAt)
+            payload: operation.payload, deviceId: pack.deviceId, changedAt: pack.createdAt,
+            baseRevision: operation.baseRevision, entityVersion: operation.entityVersion)
         }
         return SyncPullBatch(changes: changes, nextCursor: try Self.encodeCursor(position), hasMore: page.moreComing)
       }
@@ -244,7 +245,7 @@ public actor YishanKanbanICloudSyncService {
     if let activeWorkspaceURL { workspaceFolder = activeWorkspaceURL.deletingLastPathComponent() }
     else { workspaceFolder = try managedWorkspaceRoot().appendingPathComponent(workspaceId, isDirectory: true) }
     let folder = workspaceFolder.appendingPathComponent("assets/images", isDirectory: true)
-    for name in Self.attachmentNames(operations.map(\.payload)) {
+    for name in try NoteSyncImages.names(operations.map(\.payload)) {
       let url = folder.appendingPathComponent(name)
       guard let bytes = try? Data(contentsOf: url), !bytes.isEmpty,
             bytes.count <= 20 * 1024 * 1024, Self.sha256(bytes) == String(name.prefix(64)) else { continue }
@@ -303,18 +304,6 @@ public actor YishanKanbanICloudSyncService {
   }
   private static func sha256(_ data: Data) -> String {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-  }
-  private static func attachmentNames(_ values: [[String: JSONValue]]) -> Set<String> {
-    var names = Set<String>()
-    let regex = try! NSRegularExpression(pattern: #"yishankanban-attachment://image/([a-f0-9]{64}\.(?:png|jpg|gif|webp|avif))"#)
-    for value in values {
-      guard let data = try? JSONEncoder().encode(value), let text = String(data: data, encoding: .utf8) else { continue }
-      let range = NSRange(text.startIndex..., in: text)
-      for match in regex.matches(in: text, range: range) where match.numberOfRanges > 1 {
-        if let valueRange = Range(match.range(at: 1), in: text) { names.insert(String(text[valueRange])) }
-      }
-    }
-    return names
   }
 }
 

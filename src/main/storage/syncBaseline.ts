@@ -35,12 +35,20 @@ export function seedNextSyncBaselinePage(target: DatabaseSync, limitValue = 50):
   const limit = Math.min(200, Math.max(1, Math.floor(limitValue)))
   const cursor = readCursor(target)
   const descriptor = TABLES[cursor.phase]
-  const rows = target.prepare(`SELECT * FROM ${descriptor.table} WHERE ${descriptor.key} > ?
-      ${cursor.phase === 'app_state' ? `AND key IN (${sharedPreferenceKeysSQL})` : ''}
-      ORDER BY ${descriptor.key} LIMIT ?`)
-    .all(cursor.lastId, limit) as Array<Record<string, unknown>>
+  let rows: Array<Record<string, unknown>>
   target.exec('BEGIN IMMEDIATE')
   try {
+    rows = target.prepare(`SELECT * FROM ${descriptor.table} WHERE ${descriptor.key} > ?
+      ${cursor.phase === 'app_state' ? `AND key IN (${sharedPreferenceKeysSQL})` : ''}
+      ORDER BY ${descriptor.key} LIMIT ?`)
+      .all(cursor.lastId, limit) as Array<Record<string, unknown>>
+    // A full baseline already includes all credits committed before this transaction.
+    if (rows.length && ['project', 'board', 'card'].includes(cursor.phase)) {
+      target.prepare(`DELETE FROM sync_outbox WHERE synced_at IS NULL AND entity_type=?
+        AND entity_id IN (${rows.map(() => '?').join(',')}) AND operation='patch'
+        AND coalesce_key IS NULL AND json_extract(payload_json, '$.focusMinutesDelta') IS NOT NULL`)
+        .run(cursor.phase, ...rows.map(row => syncEntityId(cursor.phase, row)))
+    }
     if (cursor.phase === 'note_document') ensureBlockRowsForDocuments(target, rows)
     for (const row of rows) enqueueSyncChange(target, cursor.phase as SyncEntityType,
       syncEntityId(cursor.phase, row), 'upsert', serializeSyncRow(target, cursor.phase, row))
@@ -128,6 +136,14 @@ export function serializeSyncRow(target: DatabaseSync, phase: SyncEntityPhase, r
     if (BOOLEAN_COLUMNS.has(key)) return [[name, Boolean(value)]]
     return [[name, value]]
   }))
+  if (phase === 'board') {
+    // Baselines and incremental edits must use the same per-filter conflict paths.
+    payload.filter = {
+      waiting: payload.filterPending, staged: payload.filterStaged, in_progress: payload.filterInProgress,
+      done: payload.filterDone, abandoned: payload.filterAbandoned, deleted: payload.filterDeleted
+    }
+    for (const key of ['filterPending', 'filterStaged', 'filterInProgress', 'filterDone', 'filterAbandoned', 'filterDeleted']) delete payload[key]
+  }
   if (phase === 'card') {
     payload.tagIds = (target.prepare('SELECT tag_id FROM card_tags WHERE card_id=? ORDER BY tag_id').all(String(row.id)) as Array<{ tag_id: string }>).map((item) => item.tag_id)
   }
@@ -138,7 +154,7 @@ function syncEntityId(phase: SyncEntityPhase, row: Record<string, unknown>): str
   return phase === 'habit_checkin' ? `${String(row.habit_id || '')}:${String(row.date || '')}` : String(row[TABLES[phase].key] || '')
 }
 
-const BOOLEAN_COLUMNS = new Set(['title_auto_generated', 'flagged', 'repeat_enabled', 'repeat_paused', 'repeat_instance',
+const BOOLEAN_COLUMNS = new Set(['title_auto_generated', 'source_note_missing', 'flagged', 'repeat_enabled', 'repeat_paused', 'repeat_instance',
   'is_directory', 'repeat_auto_abandon_enabled', 'repeat_due_enabled', 'filter_pending', 'filter_staged',
   'filter_in_progress', 'filter_done', 'filter_abandoned', 'filter_deleted'])
 function camelCase(value: string): string { return value.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase()) }

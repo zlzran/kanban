@@ -1164,15 +1164,23 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       executionMode: 'parallel', focusMinutes: 0, pomodoroCount: 0, filter: { ...INBOX_FILTER }, cards: []
     }
     const { cards: _cards, ...inboxMetadata } = inbox
+    const projectViews = {
+      activeViewId: null, projectInboxVisible: true,
+      taskViewPinned: true, statusViewPinned: false, notesViewPinned: false,
+      notesShowArchived: false, notesHideEmptyContainers: false, views: [],
+      statusViewBoardOrder: [], statusViewBoardHeights: {}, statusViewWaitingMergeRepeats: true
+    }
     void workspaceRepository.applyWorkspaceMutationBatch({
       projectCreates: [project],
       boardCreates: [inboxMetadata],
+      appStates: [{ key: 'tag_view_settings', patch: { [project.id]: projectViews } }],
       cards: { patches: [], creates: [] }
     }).then(() => {
         void workspaceRepository.saveNavigation(project.id, ctx.state!.lastView).catch((error) => console.error('保存新项目导航失败', error))
         ctx.setState((current) => current ? {
           ...current,
           projects: [...current.projects.filter((item) => item.id !== project.id), project],
+          tagViewSettings: { ...current.tagViewSettings, [project.id]: projectViews },
           boards: [...current.boards.filter((item) => item.id !== inbox.id), inbox],
           lastProjectId: project.id
         } : current)

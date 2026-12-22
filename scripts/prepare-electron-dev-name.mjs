@@ -2,6 +2,7 @@ import { existsSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resumeSuspendedDev } from './resume-suspended-dev.mjs'
 
 const DISPLAY_NAME = '移山看板'
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -10,6 +11,7 @@ const electronBundle = join(electronPackage, 'dist/Electron.app')
 const infoPlist = join(electronBundle, 'Contents/Info.plist')
 
 if (process.platform !== 'darwin' || !existsSync(infoPlist)) process.exit(0)
+if (process.env.npm_lifecycle_event === 'prepare:dev-name') resumeSuspendedDev(projectRoot)
 
 const source = readFileSync(infoPlist, 'utf8')
 const replaceString = (plist, key, value) => {

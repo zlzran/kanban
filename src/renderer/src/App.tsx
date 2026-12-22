@@ -3058,7 +3058,6 @@ function App(): React.JSX.Element {
         }}
         projectPrivacy={projectPrivacy}
         onProjectPrivacyChange={setProjectPrivacy}
-        onStartProjectFocus={startProjectFocus}
         onStartGlobalFocus={startGlobalFocus}
         onToggleFocusRun={state.focus ? (state.focus.running ? pauseFocus
           : state.focus.targetType === 'project' ? () => startProjectFocus(state.focus!.cardId)
@@ -3140,6 +3139,15 @@ function App(): React.JSX.Element {
             onReorderBoard={reorderBoards}
           />
           : <BoardsView
+            onHideProjectInbox={projectId => handleTagViewChange(projectId, {
+              ...(state.tagViewSettings[projectId] ?? {
+                activeViewId: null, taskViewPinned: true, statusViewPinned: true, notesViewPinned: true,
+                notesShowArchived: false, notesHideEmptyContainers: false, views: [],
+                statusViewBoardOrder: [], statusViewBoardHeights: {}, statusViewWaitingMergeRepeats: true
+              }),
+              ...(projectId === contentProjectId ? effectiveActiveProjectTagViews : undefined),
+              projectInboxVisible: false
+            })}
             visibleBoards={visibleBoards} activeProjects={activeProjects} activeTags={activeTags} state={state}
             workspaceCardsById={cardsById} workspaceBoardsById={boardsById} workspaceProjectsById={projectsById} startBlockersById={startBlockersById} now={blockerNow}
             ensureBoardId={locationReveal?.boardId || null}
@@ -3174,7 +3182,7 @@ function App(): React.JSX.Element {
             onPreviewCardPosition={previewCardPosition}
             onDropCard={isStatusViewActive ? handleStatusViewCardDrop : moveCard}
             onTagViewDropCard={moveCardInTagView}
-            onStartFocus={startFocus} onStartBoardFocus={startBoardFocus} onAddBoard={handleAddBoard}
+            onStartFocus={startFocus} onAddBoard={handleAddBoard}
             hasMoreCardsByBoardId={boardsWithMoreCardPages} onLoadMoreCards={loadMoreCardsForBoard}
             statusPageResetKey={isStatusViewActive
               ? databaseStatusCursor ? `${databaseStatusCursor.time}:${databaseStatusCursor.id}` : 'complete'

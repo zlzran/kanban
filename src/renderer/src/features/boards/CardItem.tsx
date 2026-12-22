@@ -425,7 +425,7 @@ function DeleteCardAction({ title, childCount, onDelete }: { title: string; chil
 
   return <div className="delete-card-action" ref={containerRef}>
     <button ref={buttonRef} className={`card-action-button icon-only${open ? ' active' : ''}`}
-      onClick={() => setOpen((current) => !current)} data-tooltip={localize("删除", "Delete")} aria-label={localize("删除", "Delete")}>
+      onClick={() => setOpen((current) => !current)} data-tooltip={localize('删除 · Backspace', 'Delete · Backspace')} aria-label={localize("删除", "Delete")}>
       <CardActionIcon name="cancel" />
     </button>
     {open && <div ref={popoverRef} popover="manual" className="card-delete-popover app-floating-menu" style={position}
@@ -724,6 +724,9 @@ function CardTagChip({ tag, tags, compact, onRemove, onReplace }: {
 
 export default function CardItem(props: CardItemProps): React.JSX.Element {
   const shortcuts = useShortcutSettings()
+  const editShortcut = formatShortcut(shortcuts.editCardContent)
+  const editLabel = localize('编辑内容', 'Edit details')
+  const editTooltip = editShortcut ? formatLocalized('编辑内容 · {shortcut}', 'Edit details · {shortcut}', { shortcut: editShortcut }) : editLabel
   const statusFeedback = useCardStatusFeedback()
   const { card } = props
   const childCreationDisabled = card.repeatEnabled || card.repeatInstance || card.status === 'done'
@@ -732,6 +735,9 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
     : card.status === 'done'
       ? localize('父卡片已完成，请先重新打开再添加子卡片', 'The parent card is completed. Reopen it before adding a subcard')
       : localize('添加子卡片', 'Add child card')
+  const childShortcut = formatShortcut(shortcuts.newChildCard)
+  const childTooltip = childCreationDisabled || !childShortcut ? childCreationLabel
+    : formatLocalized('添加子卡片 · {shortcut}', 'Add child card · {shortcut}', { shortcut: childShortcut })
   const [optimisticStatus, setOptimisticStatus] = useState<BoardCard['status'] | null>(null)
   const displayedStatus = optimisticStatus || card.status
   const cyclePendingRef = useRef(false)
@@ -1122,14 +1128,14 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
         {props.showRepeatTaskBadge
           ? <RepeatInstanceBadge details={props.repeatTaskBadgeDetails} fallback={repeatTaskBadgeTooltip} />
           : card.isDirectory && props.onAddDirectoryChild
-            ? <CompactCreateMenu className="card-action-button child-action-button icon-only" title={childCreationLabel}
+            ? <CompactCreateMenu className="card-action-button child-action-button icon-only" title={childCreationLabel} tooltip={childTooltip}
               disabled={childCreationDisabled} options={[
                 { label: localize('添加子任务', 'Add subtask'), onSelect: props.onAddChild },
                 { label: localize('添加子目录', 'Add subdirectory'), onSelect: props.onAddDirectoryChild }
               ]} />
             : <button className="card-action-button child-action-button icon-only" onClick={props.onAddChild}
               disabled={childCreationDisabled}
-              title={childCreationLabel} aria-label={childCreationLabel}><PlusOutlined /></button>}
+              title={childTooltip} aria-label={childCreationLabel}><PlusOutlined /></button>}
         <div className="card-actions-optional">
           <div className="card-actions-middle">
             {card.kind === 'task' && !card.isDirectory && (waitingHint
@@ -1139,7 +1145,7 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
                 <CardActionIcon name="focus" />
                 {hasFocusStats && <span>{formatFocusDecimal(pomodoroCount)}</span>}
               </button>)}
-            <button className="card-action-button icon-only content-action" onClick={(event) => card.kind === 'note' ? props.onEditContent(event.currentTarget.getBoundingClientRect()) : startContentEdit(event.currentTarget)} data-tooltip={localize("编辑内容", "Edit details")} aria-label={localize("编辑内容", "Edit details")}><CardTextIcon /></button>
+            <button className="card-action-button icon-only content-action" onClick={(event) => card.kind === 'note' ? props.onEditContent(event.currentTarget.getBoundingClientRect()) : startContentEdit(event.currentTarget)} data-tooltip={editTooltip} aria-label={editLabel}><CardTextIcon /></button>
           </div>
           <div className="card-actions-tag">
             <CardTagAction tags={props.tags} selectedIds={card.tagIds} onAdd={(tagId) => props.onSetTags([...card.tagIds, tagId])} />

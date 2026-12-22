@@ -11,6 +11,7 @@ import { boardPageLoadResetKey } from '../../../../shared/utils/cardPageQuery'
 import { boardLayoutStyle, useBoardViewportHeight } from './boardLayout'
 
 export interface BoardsViewProps {
+  onHideProjectInbox: (projectId: string) => void
   visibleBoards: Board[]
   activeProjects: Project[]
   activeTags: Tag[]
@@ -76,7 +77,6 @@ export interface BoardsViewProps {
   onDropCard: (cardId: string, boardId: string, beforeId?: string | null) => void
   onTagViewDropCard: (cardId: string, targetBoardId: string) => void
   onStartFocus: (cardId: string) => void
-  onStartBoardFocus: (boardId: string) => void
   onAddBoard: () => void
   hasMoreCardsByBoardId: Set<string>
   statusPageResetKey?: string
@@ -104,7 +104,7 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
     onUpdateCard, onCycleStatus, onRenameBoard, onSetBoardStatus,
     onSetBoardExecutionMode, onSetBoardProject, onSetBoardHeight,
     onBoardDragEnter, onBoardDrop, onBoardDragEnd, onToggleCollapse,
-    onStartFocus, onStartBoardFocus, onAddBoard
+    onStartFocus, onAddBoard
   } = props
   const localExecutionCards = useMemo(() => isTagViewActive || isStatusViewActive || isNotesViewActive
     ? [] : visibleBoards.flatMap((board) => board.cards), [visibleBoards, isTagViewActive, isStatusViewActive, isNotesViewActive])
@@ -202,6 +202,8 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
           props.onLoadMoreCards(statusPaginationBoardId)
         }}>
         {renderedBoards.map((board) => <BoardColumn
+          onHideProjectInbox={isProjectInboxBoardId(board.id) && state.tagViewSettings[board.projectId]?.projectInboxVisible !== false
+            ? () => props.onHideProjectInbox(board.projectId) : undefined}
           key={board.id} board={board} tags={activeTags} collapsed={collapsed} focus={state.focus} dragCardId={dragCardId}
           statistics={boardStatistics[board.id]}
           ensureCardId={ensureCardId}
@@ -256,7 +258,6 @@ function BoardsViewComponent(props: BoardsViewProps): React.JSX.Element {
           onToggleCollapse={onToggleCollapse} onDragStart={onDragStart} onCardDragEnter={onCardDragEnter}
           onLoadMoreChildren={props.onLoadMoreChildren}
           onDropCard={isTagViewActive ? (cardId, boardId) => onTagViewDropCard(cardId, boardId) : onDropCard} onStartFocus={onStartFocus}
-          onStartBoardFocus={onStartBoardFocus}
           hasMoreCards={props.hasMoreCardsByBoardId.has(board.id)
             && (!(isStatusViewActive || isTagViewActive) || board.id === virtualPaginationBoardId)}
           pageLoadResetKey={isStatusViewActive

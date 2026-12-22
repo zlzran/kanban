@@ -476,9 +476,12 @@ func (repository *Repository) LoadNowCards(request NowCardQuery) (NowCardPage, e
 		return page, ErrInvalidGlobalCardQuery
 	}
 	projects := uniqueNonEmpty(request.ProjectIDs, 1000)
-	todayIDs := uniqueNonEmpty(request.TodayCardIDs, 50)
+	todayIDs := uniqueNonEmpty(request.TodayCardIDs, 100)
 	skippedIDs := uniqueNonEmpty(request.SkippedCardIDs, 1000)
 	skipped := map[string]bool{}
+	for _, id := range todayIDs {
+		skipped[id] = true
+	}
 	for _, id := range skippedIDs {
 		skipped[id] = true
 	}
@@ -561,6 +564,7 @@ func (repository *Repository) LoadNowCards(request NowCardQuery) (NowCardPage, e
 	}
 	page.Total = int64(len(ranked))
 	queueOrder := map[string]int{"focused_unfinished": 0, "quadrant_1": 1, "quadrant_2": 2, "quadrant_3": 3, "backlog": 4}
+	sort.Slice(ranked, func(i, j int) bool { return ranked[i].row.id < ranked[j].row.id })
 	sort.SliceStable(ranked, func(i, j int) bool {
 		if queueOrder[ranked[i].queue] != queueOrder[ranked[j].queue] {
 			return queueOrder[ranked[i].queue] < queueOrder[ranked[j].queue]
@@ -721,13 +725,7 @@ func (repository *Repository) LoadNowCards(request NowCardQuery) (NowCardPage, e
 }
 
 func parseGlobalTime(value string) (time.Time, bool) {
-	formats := []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04", "2006-01-02T15:04:05"}
-	for _, format := range formats {
-		if parsed, err := time.Parse(format, value); err == nil {
-			return parsed, true
-		}
-	}
-	return time.Time{}, false
+	return parseScheduleTimestamp(&value)
 }
 
 func stringValue(value *string) string {

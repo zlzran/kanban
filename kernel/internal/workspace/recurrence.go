@@ -29,7 +29,7 @@ func planRecurrenceExpansion(rule Card, children []Card, start, at time.Time) (r
 	}
 	schedule := recurrenceSchedule{Interval: rule.RepeatInterval, Unit: rule.RepeatUnit,
 		Weekdays: rule.RepeatWeekdays, MonthDays: rule.RepeatMonthDays}
-	existing := map[int64]bool{}
+	existing := map[string]bool{}
 	active := 0
 	hasFuture := false
 	plan := recurrenceExpansionPlan{}
@@ -41,7 +41,7 @@ func planRecurrenceExpansion(rule Card, children []Card, start, at time.Time) (r
 		if !ok {
 			continue
 		}
-		existing[trigger.UnixNano()] = true
+		existing[occurrenceTimestamp(rule, trigger)] = true
 		unfinished := child.Status != "done" && child.Status != "staged" && child.Status != "abandoned" && child.Status != "deleted"
 		if unfinished {
 			active++
@@ -73,9 +73,9 @@ func planRecurrenceExpansion(rule Card, children []Card, start, at time.Time) (r
 		if occurrence.After(at) {
 			break
 		}
-		if !existing[occurrence.UnixNano()] {
+		if !existing[occurrenceTimestamp(rule, occurrence)] {
 			plan.MissingOccurrences = append(plan.MissingOccurrences, occurrence)
-			existing[occurrence.UnixNano()] = true
+			existing[occurrenceTimestamp(rule, occurrence)] = true
 			active++
 		}
 		cursor = occurrence
@@ -87,11 +87,11 @@ func planRecurrenceExpansion(rule Card, children []Card, start, at time.Time) (r
 			return recurrenceExpansionPlan{}, err
 		}
 		futureCursor = occurrence
-		if existing[occurrence.UnixNano()] {
+		if existing[occurrenceTimestamp(rule, occurrence)] {
 			continue
 		}
 		plan.MissingOccurrences = append(plan.MissingOccurrences, occurrence)
-		existing[occurrence.UnixNano()] = true
+		existing[occurrenceTimestamp(rule, occurrence)] = true
 		active++
 		hasFuture = true
 	}

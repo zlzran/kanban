@@ -1,5 +1,29 @@
 import { expect, test } from './fixtures'
 
+test('Edit details tooltip reflects the saved shortcut', async ({ mainPage }) => {
+  await mainPage.getByRole('button', { name: '添加项目' }).click()
+  await mainPage.getByRole('textbox', { name: '重命名项目' }).press('Enter')
+  await mainPage.locator('.add-card').click()
+  const title = mainPage.getByRole('textbox', { name: '编辑卡片标题' })
+  await title.fill('编辑提示测试')
+  await title.press('Enter')
+  const card = mainPage.locator('.card-item', { hasText: '编辑提示测试' })
+  const edit = card.locator('.content-action')
+  await expect(edit).toHaveAttribute('data-tooltip', '编辑内容 · ⌘ E')
+  await mainPage.evaluate(() => window.api.patchAppSetting('shortcuts', { editCardContent: 'Command+Shift+E', newChildCard: 'Command+Alt+N' }))
+  await mainPage.reload()
+  await card.hover()
+  await card.locator('.child-action-button').hover()
+  await expect(mainPage.locator('.global-hover-tooltip')).toHaveText('添加子卡片 · ⌘ ⌥ N')
+  for (const [button, label] of [[edit, '编辑内容 · ⌘ ⇧ E'], [card.locator('.delete-card-action > button'), '删除 · Backspace']] as const) {
+    await button.hover()
+    await expect.poll(() => button.evaluate(element => {
+      const style = getComputedStyle(element, '::after')
+      return style.opacity === '1' ? style.content : ''
+    })).toContain(label)
+  }
+})
+
 test('Command+N and Command+Shift+N create and persist sibling and child cards', async ({ mainPage }) => {
   const rendererErrors: string[] = []
   mainPage.on('console', (message) => {

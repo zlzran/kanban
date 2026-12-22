@@ -44,6 +44,8 @@ test('note task grouping starts at indexed notes and counts each branch once', (
     assert.deepEqual(loadNoteTaskGroups('b','2026-01-01T00:00:00Z'),[])
     assert.ok(plan.some(line => line.includes('idx_cards_notes_by_board')))
     assert.ok(plan.some(line => line.includes('idx_cards_source_note_board_sort')),plan.join('\n'))
+    db.exec('DROP INDEX idx_cards_notes_by_board')
+    assert.deepEqual(loadNoteTaskGroups('a','2026-01-01T00:00:00Z'), groups)
   } finally {
     setDatabase(null)
     db.close()

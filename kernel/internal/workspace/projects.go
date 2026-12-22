@@ -307,7 +307,7 @@ func enqueueProjectSync(tx *sql.Tx, operation string, payload any, project Proje
 			WHEN sync_outbox.operation='upsert' THEN 'upsert' ELSE excluded.operation END,
 		payload_json=CASE WHEN excluded.operation IN ('delete','upsert') THEN excluded.payload_json
 			ELSE json_patch(sync_outbox.payload_json,excluded.payload_json) END,
-		created_at=excluded.created_at,entity_version=excluded.entity_version,device_id=excluded.device_id,retry_count=0,next_attempt_at=NULL,last_error=NULL`,
+		created_at=CASE WHEN sync_outbox.operation='upsert' AND excluded.operation!='delete' THEN sync_outbox.created_at ELSE excluded.created_at END,entity_version=excluded.entity_version,device_id=excluded.device_id,retry_count=0,next_attempt_at=NULL,last_error=NULL`,
 		uuid.NewString(), project.ID, operation, string(encoded), now, coalesceKey, project.SyncRevision, project.RecordVersion, nullableArgument(device))
 	if err != nil {
 		return fmt.Errorf("queue project sync: %w", err)

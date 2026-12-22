@@ -23,7 +23,7 @@ const MAX_FILE_BYTES = 5_000_000
 const encoder = new TextEncoder(), decoder = new TextDecoder()
 const SYNC_ENTITY_TYPES = new Set<string>([
   'project', 'board', 'card', 'card_relation', 'note_document', 'note_block', 'tag',
-  'habit', 'habit_checkin', 'app_state', 'focus_record'
+  'habit', 'habit_checkin', 'app_state', 'focus_record', 'reminder_settings'
 ] satisfies SyncOperation['entityType'][])
 
 /** Immutable-pack sync protocol shared by every object-store provider. */

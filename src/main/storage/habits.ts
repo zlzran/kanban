@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { Habit, HabitCheckin, HabitInput, HabitKind, HabitPage, HabitStatisticsRange, HabitStatisticsSummary, HabitWithStats } from '../../shared/types'
-import { currentDatabase } from './connection'
+import { currentDatabase, inImmediateTransaction } from './connection'
+import { enqueueSyncChange } from './syncOutbox'
 
-const DAY_MS = 86_400_000
 const dateKey = (date: Date): string => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 const dateFromKey = (value: string): Date => { const [year, month, day] = value.split('-').map(Number); return new Date(year, month - 1, day) }
-const validDate = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(dateFromKey(value).getTime())
+const validDate = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && dateKey(dateFromKey(value)) === value
 
 function parseInput(value: unknown): HabitInput {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid habit')
@@ -18,7 +18,8 @@ function parseInput(value: unknown): HabitInput {
     ? [...new Set(input.monthDays.filter((day): day is number => Number.isInteger(day) && day >= 1 && day <= 31))].sort((a, b) => a - b)
     : []
   if (typeof input.title !== 'string' || !input.title.trim() || (weekdays.length > 0) === (monthDays.length > 0) || !validDate(input.startDate)) throw new TypeError('Invalid habit')
-  const endDate = validDate(input.endDate) ? input.endDate : null
+  if (input.endDate != null && !validDate(input.endDate)) throw new TypeError('Invalid habit end date')
+  const endDate = input.endDate ?? null
   if (endDate && endDate < input.startDate) throw new TypeError('Invalid habit date range')
   const unit = kind === 'count' ? '次'
     : kind === 'duration' && typeof input.unit === 'string' ? input.unit.trim().slice(0, 20)
@@ -78,21 +79,23 @@ function withStats(habit: Habit, checkins: Map<string, HabitCheckin>, completedD
       else if (!(firstScheduledDay && key === today)) break
       firstScheduledDay = false
     }
-    cursor = new Date(cursor.getTime() - DAY_MS)
+    cursor.setDate(cursor.getDate() - 1)
   }
   let longestStreak = 0
   let running = 0
   const start = dateFromKey(habit.startDate)
   const end = dateFromKey(today)
-  for (let cursorTime = start.getTime(), limit = 0; cursorTime <= end.getTime() && limit < 36600; cursorTime += DAY_MS, limit += 1) {
-    const key = dateKey(new Date(cursorTime))
+  for (let day = start, limit = 0; day <= end && limit < 36600; day.setDate(day.getDate() + 1), limit += 1) {
+    const key = dateKey(day)
     if (!scheduled(habit, key)) continue
     if (completedDates.has(key)) { running += 1; longestStreak = Math.max(longestStreak, running) } else running = 0
   }
   let planned30 = 0
   let completed30 = 0
   for (let offset = 0; offset < 30; offset += 1) {
-    const key = dateKey(new Date(dateFromKey(today).getTime() - offset * DAY_MS))
+    const day = dateFromKey(today)
+    day.setDate(day.getDate() - offset)
+    const key = dateKey(day)
     if (!scheduled(habit, key)) continue
     planned30 += 1
     if (completedDates.has(key)) completed30 += 1
@@ -229,59 +232,83 @@ export function loadHabitRecordVersion(idValue: unknown): number | null {
 }
 
 export function createHabit(value: unknown): Habit {
-  const input = parseInput(value)
-  const target = currentDatabase()
-  const id = randomUUID()
-  const now = new Date().toISOString()
-  target.prepare(`INSERT INTO habits
-    (id,title,kind,target_value,unit,color,weekdays_json,month_days_json,start_date,end_date,project_id,created_at,updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, input.title, input.kind, input.targetValue, input.unit, input.color,
-      JSON.stringify(input.weekdays), JSON.stringify(input.monthDays), input.startDate, input.endDate || null, input.projectId || null, now, now)
-  return habitFromRow(target.prepare('SELECT * FROM habits WHERE id=?').get(id) as Record<string, unknown>)
+  return inImmediateTransaction(currentDatabase(), () => {
+    const input = parseInput(value)
+    const target = currentDatabase()
+    const id = randomUUID()
+    const now = new Date().toISOString()
+    target.prepare(`INSERT INTO habits
+      (id,title,kind,target_value,unit,color,weekdays_json,month_days_json,start_date,end_date,project_id,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, input.title, input.kind, input.targetValue, input.unit, input.color,
+        JSON.stringify(input.weekdays), JSON.stringify(input.monthDays), input.startDate, input.endDate || null, input.projectId || null, now, now)
+    const saved = habitFromRow(target.prepare('SELECT * FROM habits WHERE id=?').get(id) as Record<string, unknown>)
+    enqueueSyncChange(target, 'habit', id, 'upsert', { ...saved })
+    return saved
+  })
 }
 
 export function updateHabit(idValue: unknown, value: unknown): Habit {
-  if (typeof idValue !== 'string' || !idValue) throw new TypeError('Invalid habit id')
-  const input = parseInput(value)
-  const target = currentDatabase()
-  const now = new Date().toISOString()
-  const result = target.prepare(`UPDATE habits SET title=?,kind=?,target_value=?,unit=?,color=?,weekdays_json=?,month_days_json=?,
-    start_date=?,end_date=?,project_id=?,updated_at=?,record_version=record_version+1 WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL`)
-    .run(input.title, input.kind, input.targetValue, input.unit, input.color, JSON.stringify(input.weekdays),
-      JSON.stringify(input.monthDays), input.startDate, input.endDate || null, input.projectId || null, now, idValue)
-  if (result.changes !== 1) throw new TypeError('Habit not found')
-  return habitFromRow(target.prepare('SELECT * FROM habits WHERE id=?').get(idValue) as Record<string, unknown>)
+  return inImmediateTransaction(currentDatabase(), () => {
+    if (typeof idValue !== 'string' || !idValue) throw new TypeError('Invalid habit id')
+    const input = parseInput(value)
+    const target = currentDatabase()
+    const now = new Date().toISOString()
+    const result = target.prepare(`UPDATE habits SET title=?,kind=?,target_value=?,unit=?,color=?,weekdays_json=?,month_days_json=?,
+      start_date=?,end_date=?,project_id=?,updated_at=?,record_version=record_version+1 WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL`)
+      .run(input.title, input.kind, input.targetValue, input.unit, input.color, JSON.stringify(input.weekdays),
+        JSON.stringify(input.monthDays), input.startDate, input.endDate || null, input.projectId || null, now, idValue)
+    if (result.changes !== 1) throw new TypeError('Habit not found')
+    const saved = habitFromRow(target.prepare('SELECT * FROM habits WHERE id=?').get(idValue) as Record<string, unknown>)
+    enqueueSyncChange(target, 'habit', idValue, 'patch', { ...input, updatedAt: now })
+    return saved
+  })
 }
 
 export function archiveHabit(idValue: unknown): boolean {
-  if (typeof idValue !== 'string' || !idValue) throw new TypeError('Invalid habit id')
-  const now = new Date().toISOString()
-  return currentDatabase().prepare(`UPDATE habits SET archived_at=?,deleted_at=NULL,updated_at=?,record_version=record_version+1
-    WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL`).run(now, now, idValue).changes === 1
+  return inImmediateTransaction(currentDatabase(), () => {
+    if (typeof idValue !== 'string' || !idValue) throw new TypeError('Invalid habit id')
+    const now = new Date().toISOString()
+    const saved = currentDatabase().prepare(`UPDATE habits SET archived_at=?,deleted_at=NULL,updated_at=?,record_version=record_version+1
+      WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL`).run(now, now, idValue).changes === 1
+    if (saved) enqueueSyncChange(currentDatabase(), 'habit', idValue, 'patch', {
+      archivedAt: now, deletedAt: null, updatedAt: now
+    })
+    return saved
+  })
 }
 
 export function deleteHabit(idValue: unknown): boolean {
-  if (typeof idValue !== 'string' || !idValue) throw new TypeError('Invalid habit id')
-  const now = new Date().toISOString()
-  return currentDatabase().prepare(`UPDATE habits SET archived_at=NULL,deleted_at=?,updated_at=?,record_version=record_version+1
-    WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL`).run(now, now, idValue).changes === 1
+  return inImmediateTransaction(currentDatabase(), () => {
+    if (typeof idValue !== 'string' || !idValue) throw new TypeError('Invalid habit id')
+    const now = new Date().toISOString()
+    const saved = currentDatabase().prepare(`UPDATE habits SET archived_at=NULL,deleted_at=?,updated_at=?,record_version=record_version+1
+      WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL`).run(now, now, idValue).changes === 1
+    if (saved) enqueueSyncChange(currentDatabase(), 'habit', idValue, 'patch', {
+      archivedAt: null, deletedAt: now, updatedAt: now
+    })
+    return saved
+  })
 }
 
 export function setHabitCheckin(habitIdValue: unknown, dateValue: unknown, valueValue: unknown, noteValue: unknown): HabitCheckin {
-  if (typeof habitIdValue !== 'string' || !habitIdValue || !validDate(dateValue)) throw new TypeError('Invalid habit check-in')
-  const target = currentDatabase()
-  const habitRow = target.prepare('SELECT * FROM habits WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL').get(habitIdValue) as Record<string, unknown> | undefined
-  if (!habitRow) throw new TypeError('Habit not found')
-  const habit = habitFromRow(habitRow)
-  if (!scheduled(habit, dateValue)) throw new TypeError('Habit is not scheduled for this date')
-  const value = Math.max(0, Number(valueValue) || 0)
-  const completed = value >= habit.targetValue
-  const note = typeof noteValue === 'string' ? noteValue.slice(0, 500) : ''
-  const now = new Date().toISOString()
-  target.prepare(`INSERT INTO habit_checkins(habit_id,date,value,completed,note,completed_at,updated_at)
-    VALUES(?,?,?,?,?,?,?) ON CONFLICT(habit_id,date) DO UPDATE SET value=excluded.value,completed=excluded.completed,
-    note=excluded.note,completed_at=CASE WHEN excluded.completed=1 THEN COALESCE(habit_checkins.completed_at,excluded.completed_at) ELSE NULL END,
-    updated_at=excluded.updated_at,record_version=habit_checkins.record_version+1`)
-    .run(habitIdValue, dateValue, value, Number(completed), note, completed ? now : null, now)
-  return checkinFromRow(target.prepare('SELECT * FROM habit_checkins WHERE habit_id=? AND date=?').get(habitIdValue, dateValue) as Record<string, unknown>)
+  return inImmediateTransaction(currentDatabase(), () => {
+    if (typeof habitIdValue !== 'string' || !habitIdValue || !validDate(dateValue)) throw new TypeError('Invalid habit check-in')
+    const target = currentDatabase()
+    const habitRow = target.prepare('SELECT * FROM habits WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL').get(habitIdValue) as Record<string, unknown> | undefined
+    if (!habitRow) throw new TypeError('Habit not found')
+    const habit = habitFromRow(habitRow)
+    if (!scheduled(habit, dateValue)) throw new TypeError('Habit is not scheduled for this date')
+    const value = Math.max(0, Number(valueValue) || 0)
+    const completed = value >= habit.targetValue
+    const note = typeof noteValue === 'string' ? noteValue.slice(0, 500) : ''
+    const now = new Date().toISOString()
+    target.prepare(`INSERT INTO habit_checkins(habit_id,date,value,completed,note,completed_at,updated_at)
+      VALUES(?,?,?,?,?,?,?) ON CONFLICT(habit_id,date) DO UPDATE SET value=excluded.value,completed=excluded.completed,
+      note=excluded.note,completed_at=CASE WHEN excluded.completed=1 THEN COALESCE(habit_checkins.completed_at,excluded.completed_at) ELSE NULL END,
+      updated_at=excluded.updated_at,record_version=habit_checkins.record_version+1`)
+      .run(habitIdValue, dateValue, value, Number(completed), note, completed ? now : null, now)
+    const saved = checkinFromRow(target.prepare('SELECT * FROM habit_checkins WHERE habit_id=? AND date=?').get(habitIdValue, dateValue) as Record<string, unknown>)
+    enqueueSyncChange(target, 'habit_checkin', `${habitIdValue}:${dateValue}`, 'upsert', { ...saved, updatedAt: now })
+    return saved
+  })
 }

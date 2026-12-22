@@ -1,3 +1,4 @@
+import { attachmentNames } from './attachmentSyncTransport'
 import { createHash, randomBytes } from 'node:crypto'
 import { backup, type DatabaseSync } from 'node:sqlite'
 import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
@@ -12,7 +13,6 @@ import { CloudKitSyncTransport, parseCloudKitCursor } from './cloudKitSyncTransp
 const LAST_CHECKPOINT_KEY = 'cloudkit_checkpoint_published_at'
 const CHECKPOINT_PERIOD_MS = 7 * 24 * 60 * 60_000
 const IMAGE_NAME = /^[a-f0-9]{64}\.(?:png|jpg|gif|webp|avif)$/
-const IMAGE_REFERENCE = /yishankanban-attachment:\/\/image\/([a-f0-9]{64}\.(?:png|jpg|gif|webp|avif))/g
 
 /** Adds CloudKit CKAsset bootstrap/attachment handling around the ordinary
  * immutable entity transport. SQLite remains live only on the local device;
@@ -132,15 +132,6 @@ export async function downloadCloudKitReferencedImages(helper: CloudKitHelperCli
   }
 }
 
-function attachmentNames(values: unknown[]): string[] {
-  const names = new Set<string>()
-  for (const value of values) {
-    let source: string
-    try { source = typeof value === 'string' ? value : JSON.stringify(value) } catch { continue }
-    for (const match of source.matchAll(IMAGE_REFERENCE)) if (IMAGE_NAME.test(match[1])) names.add(match[1])
-  }
-  return [...names]
-}
 function validateImage(name: string, bytes: Uint8Array): void {
   if (!IMAGE_NAME.test(name) || bytes.byteLength === 0 || bytes.byteLength > 20 * 1024 * 1024
     || createHash('sha256').update(bytes).digest('hex') !== name.slice(0, 64)) {

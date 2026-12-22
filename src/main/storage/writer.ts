@@ -1,5 +1,5 @@
 // Entity-scoped SQLite writers. No function in this module replaces a workspace.
-import { currentDatabase } from './connection'
+import { currentDatabase, inImmediateTransaction } from './connection'
 import { isDeepStrictEqual } from 'node:util'
 import { cardTypeOf } from '../../shared/utils/cardModel'
 import type { CardRow, StoredCard, StoredFocus, StoredState } from './types'
@@ -17,19 +17,6 @@ import { ensureNoteVersionSchema } from './schema'
 const NOTE_BLOCK_FOLDS_PREFIX = 'note_block_folds:'
 const NOTES_OUTLINE_FOLDS_PREFIX = 'notes_outline_folds:'
 const NOTE_RECENT_REFERENCES_KEY = 'note_recent_references'
-
-function inImmediateTransaction<T>(target: ReturnType<typeof currentDatabase>, operation: () => T): T {
-  if (target.isTransaction) return operation()
-  target.exec('BEGIN IMMEDIATE')
-  try {
-    const result = operation()
-    target.exec('COMMIT')
-    return result
-  } catch (error) {
-    try { target.exec('ROLLBACK') } catch { /* transaction already closed */ }
-    throw error
-  }
-}
 
 export function loadBoundTaskIdsForNote(noteIdValue: unknown): string[] {
   if (typeof noteIdValue !== 'string' || !noteIdValue) return []
@@ -416,7 +403,7 @@ export function saveNoteBlockDocument(noteId: unknown, value: unknown): StoredNo
       record_version=record_version + 1, last_modified_device_id=? WHERE block_id=? AND deleted_at IS NULL`)
     for (const previous of existingSyncBlocks) {
       if (liveIds.has(previous.block_id) || previous.deleted_at !== null) continue
-      tombstoneSyncBlock.run(updatedAt, replica?.value || null, previous.block_id)
+      tombstoneSyncBlock.run(updatedAt, updatedAt, replica?.value || null, previous.block_id)
       enqueueSyncChange(target, 'note_block', previous.block_id, 'patch', { deletedAt: updatedAt, updatedAt })
     }
     target.prepare('DELETE FROM entity_references WHERE source_note_id = ?').run(noteId)
@@ -686,7 +673,12 @@ export function permanentlyDelete(type: unknown, id: unknown): boolean {
     || typeof id !== 'string' || !id) throw new TypeError('Invalid permanent deletion target')
   const target = currentDatabase()
   return inImmediateTransaction(target, () => {
-    if (type !== 'habit') enqueueSyncChange(target, type, id, 'delete', { permanentlyDeleted: true, deletedAt: new Date().toISOString() })
+    if (type === 'habit') {
+      if (!target.prepare('SELECT 1 FROM habits WHERE id=? AND deleted_at IS NOT NULL').get(id)) return false
+      target.prepare(`DELETE FROM sync_outbox WHERE entity_type='habit_checkin'
+        AND entity_id IN (SELECT habit_id || ':' || date FROM habit_checkins WHERE habit_id=?)`).run(id)
+    }
+    enqueueSyncChange(target, type, id, 'delete', { permanentlyDeleted: true, deletedAt: new Date().toISOString() })
     if (type === 'project') {
       target.prepare('DELETE FROM cards WHERE board_id IN (SELECT id FROM boards WHERE project_id = ?)').run(id)
       target.prepare('DELETE FROM boards WHERE project_id = ?').run(id)
@@ -893,6 +885,7 @@ export function createCards(value: unknown): boolean {
       if (kind === 'task' && card.sourceNoteId && card.sourceNoteBlockId && !card.sourceNoteMissing) {
         insertTaskBinding.run(card.sourceNoteBlockId, card.sourceNoteId, card.id, now, card.sourceNoteBlockId, card.sourceNoteId)
       }
+      enqueueSyncChange(target, 'card', card.id, 'upsert', { ...card })
       if (kind === 'note' && !(card.content || '').trim()) {
         const blockId = randomUUID()
         const document = { version: 1, documentId: card.id, blocks: [{ id: blockId, type: 'paragraph' }] }
@@ -909,7 +902,6 @@ export function createCards(value: unknown): boolean {
         })
       }
       if (card.repeatInstance && card.generatedByRuleId) reconcileCardReminders(target, card.id)
-      enqueueSyncChange(target, 'card', card.id, 'upsert', { ...card })
     }
     return true
   })
@@ -1868,7 +1860,8 @@ export function restoreEntity(typeValue: unknown, idValue: unknown): boolean {
         idValue, idValue, row.status_changed_at, row.status_changed_at, row.status_changed_at,
         now, idValue, row.status_changed_at)
     }
-    if (typeValue !== 'habit') enqueueSyncChange(target, typeValue, idValue, 'patch', { restoredAt: now })
+    enqueueSyncChange(target, typeValue, idValue, 'patch', typeValue === 'habit'
+      ? { archivedAt: null, deletedAt: null, updatedAt: now } : { restoredAt: now })
     target.exec('COMMIT')
     return true
   } catch (error) {

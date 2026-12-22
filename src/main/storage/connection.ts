@@ -23,6 +23,19 @@ export async function pathExists(filePath: string): Promise<boolean> {
   try { await access(filePath); return true } catch { return false }
 }
 
+export function inImmediateTransaction<T>(target: DatabaseSync, operation: () => T): T {
+  if (target.isTransaction) return operation()
+  target.exec('BEGIN IMMEDIATE')
+  try {
+    const result = operation()
+    target.exec('COMMIT')
+    return result
+  } catch (error) {
+    try { target.exec('ROLLBACK') } catch { /* transaction already closed */ }
+    throw error
+  }
+}
+
 export function parseStoredNumberArray(value: string | null | undefined, minimum: number, maximum: number): number[] {
   try {
     const parsed = JSON.parse(value || '[]') as unknown

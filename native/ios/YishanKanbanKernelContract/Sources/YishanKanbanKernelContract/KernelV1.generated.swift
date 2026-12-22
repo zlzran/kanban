@@ -323,7 +323,9 @@ public struct RemoteSyncChange: Codable, Sendable {
   public let payload: [String: JSONValue]
   public let deviceId: String
   public let changedAt: String
-  public init(changeId: String, revision: Int64, entityType: String, entityId: String, operation: String, payload: [String: JSONValue], deviceId: String, changedAt: String) {
+  public let baseRevision: Int64
+  public let entityVersion: Int64
+  public init(changeId: String, revision: Int64, entityType: String, entityId: String, operation: String, payload: [String: JSONValue], deviceId: String, changedAt: String, baseRevision: Int64, entityVersion: Int64) {
     self.changeId = changeId
     self.revision = revision
     self.entityType = entityType
@@ -332,6 +334,8 @@ public struct RemoteSyncChange: Codable, Sendable {
     self.payload = payload
     self.deviceId = deviceId
     self.changedAt = changedAt
+    self.baseRevision = baseRevision
+    self.entityVersion = entityVersion
   }
 }
 

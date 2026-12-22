@@ -331,7 +331,13 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
   } = props
   const onDragStart = props.onDragStart ?? props.onStartCardDrag ?? ((): void => { })
   const onCardDragEnter = props.onCardDragEnter ?? props.onPreviewCardPosition ?? ((): void => { })
-  const [calendarCursor, setCalendarCursor] = useState(() => startOfDay(new Date()))
+  const [calendarCursor, setCalendarCursor] = useState(() => {
+    const today = startOfDay(new Date())
+    const last = state.visitHistory?.find((entry) => entry.scheduleTab === 'calendar' && entry.calendarDate)
+    if (!last || dayKey(new Date(last.visitedAt)) !== dayKey(today)) return today
+    const restored = new Date(`${last.calendarDate}T00:00:00`)
+    return Number.isFinite(restored.getTime()) && dayKey(restored) === last.calendarDate ? restored : today
+  })
   const [scheduleTab, setScheduleTab] = useState<ScheduleViewProps['initialScheduleTab']>(initialScheduleTab)
   const [requestedTab, setRequestedTab] = useState<ScheduleViewProps['initialScheduleTab']>(initialScheduleTab)
   const [remoteQueryVersion, setRemoteQueryVersion] = useState(0)
@@ -607,7 +613,9 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
   }, [calendarView, scheduleTab])
   useEffect(() => {
     if (scheduleTab !== 'calendar' || calendarView === 'month' || !timeGridScrollRef.current) return
+    const grid = timeGridScrollRef.current
     const todayKey = dayKey(new Date(now))
+    const rangeKey = calendarView === 'week' ? dayKey(startOfWeek(calendarCursor)) : dayKey(calendarCursor)
     const selectedIsToday = calendarView === 'today'
       ? dayKey(calendarCursor) === todayKey
       : Array.from({ length: 7 }, (_, index) => {
@@ -616,7 +624,16 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
         return dayKey(date)
       }).includes(todayKey)
     const firstHour = selectedIsToday ? Math.max(0, new Date(now).getHours() - 1) : 7
-    timeGridScrollRef.current.scrollTop = firstHour * 48
+    // Only carry the visible hours across a reload of this window and range.
+    const key = 'calendar:reload-scroll'
+    const prefix = `${todayKey}/${calendarView}/${rangeKey}/`
+    const saved = sessionStorage.getItem(key)
+    const top = saved?.startsWith(prefix) ? Number(saved.slice(prefix.length)) : NaN
+    grid.scrollTop = Number.isFinite(top) ? top : firstHour * CALENDAR_HOUR_HEIGHT
+    sessionStorage.removeItem(key)
+    const saveScroll = (): void => sessionStorage.setItem(key, prefix + grid.scrollTop)
+    window.addEventListener('beforeunload', saveScroll)
+    return () => window.removeEventListener('beforeunload', saveScroll)
   }, [calendarCursor, calendarView, scheduleTab])
   const projectBoardIds = (projectIds: Set<string>): Set<string> | null => projectIds.size
     ? new Set(state.boards.filter((board) => board.status === 'active' && projectIds.has(board.projectId)).map((board) => board.id))

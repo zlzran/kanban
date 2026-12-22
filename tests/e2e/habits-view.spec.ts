@@ -89,3 +89,22 @@ test('Habit totals appear on hover or focus without resizing the row', async ({ 
   await row.locator('button.habit-checkin:not(:disabled)').first().focus()
   await expect(details).toBeVisible()
 })
+
+test('An unscheduled week shows the monthly plan without blocking scheduled dates', async ({ mainPage }) => {
+  await mainPage.keyboard.press('Control+Shift+H')
+  const dates = await mainPage.locator('.habit-grid.week time small').allTextContents()
+  const day = dates.some(date => date.endsWith('/5')) ? 18 : 5
+  await mainPage.getByRole('button', { name: '添加习惯' }).click()
+  await mainPage.getByPlaceholder('习惯名称').fill('跑步提醒')
+  await mainPage.locator('.habit-editor select').first().selectOption('duration')
+  await mainPage.getByPlaceholder('计量单位').fill('分钟')
+  await mainPage.locator('.habit-date-field input').first().fill('2020-01-01')
+  await mainPage.locator('.habit-monthday-picker').getByRole('button', { name: String(day), exact: true }).click()
+  await mainPage.getByRole('button', { name: '保存', exact: true }).click()
+  const row = mainPage.locator('.habit-row').filter({ hasText: '跑步提醒' })
+  await expect(row.locator('.habit-schedule-hint')).toHaveText(`本周无打卡安排 · 每月 ${day} 日打卡`)
+  expect((await row.boundingBox())?.height).toBeLessThanOrEqual(54)
+  await mainPage.getByRole('navigation', { name: '习惯范围' }).getByRole('button', { name: '本月' }).click()
+  await expect(row.locator('.habit-schedule-hint')).toHaveCount(0)
+  await expect(row.locator('input:enabled')).toBeVisible()
+})

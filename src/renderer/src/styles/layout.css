@@ -222,7 +222,7 @@ body.sidebar-manager-open * { -webkit-app-region: no-drag !important; }
 .project-info-copy > span:last-child { color: #92948f; font-size: calc(9.5px + var(--font-offset, 1px)); white-space: nowrap; }
 .project-info-copy > span:first-child { color: #92948f; font-size: calc(9.5px + var(--font-offset, 1px)); white-space: nowrap; }
 .project-focus-stat { height: 23px; display: inline-flex; align-items: center; gap: 3px; padding: 0 5px; border: 0; border-radius: 5px; color: #9a7650; background: transparent; font-size: calc(9px + var(--font-offset)); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.project-focus-stat:hover, .project-focus-stat.active { color: #bd6f31; background: #f5ece3; }
+.project-focus-stat { cursor: default; }
 .project-focus-stat .tomato-icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .project-focus-stat { position: relative; -webkit-app-region: no-drag; }
 .project-focus-stat[data-tooltip]::after { content: attr(data-tooltip); position: absolute; z-index: 70; top: calc(100% + 6px); left: 50%; padding: 5px 7px; transform: translateX(-50%) translateY(-2px); border-radius: 5px; color: #fff; background: rgba(55,57,63,.94); box-shadow: 0 4px 12px rgba(35,37,42,.14); white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .12s ease 1s, transform .12s ease 1s; }
@@ -589,3 +589,9 @@ body.sidebar-manager-open * { -webkit-app-region: no-drag !important; }
 }
 .now-today-list > [data-today-drop="before"]::after { top: -1px; }
 .now-today-list > [data-today-drop="after"]::after { bottom: -1px; }
+
+.now-batch-actions { display: flex; gap: 6px; }
+.now-batch-actions button { color: var(--control-primary); font-size: var(--font-caption); background: transparent; border: none; }
+.now-skip-menu { display: grid; padding: 5px; }
+.now-skip-menu button { height: 36px; padding: 0 12px; text-align: left; border: none; border-radius: var(--radius-md); background: transparent; color: inherit; }
+.now-skip-menu button:hover, .now-batch-actions button:hover { background: var(--control-soft-hover); color: var(--control-primary-hover); }

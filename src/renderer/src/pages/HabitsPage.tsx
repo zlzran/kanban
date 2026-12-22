@@ -204,6 +204,22 @@ export default function HabitsPage({ projects, projectFilter, focused, onProject
     return key >= habit.startDate && (!habit.endDate || key <= habit.endDate)
       && (habit.monthDays.length ? habit.monthDays.includes(date.getDate()) : habit.weekdays.includes(date.getDay()))
   }
+  const renderScheduleHint = (habit: HabitWithStats) => {
+    const hint = scheduleHint(habit)
+    return hint && <span className="habit-schedule-hint">{hint}</span>
+  }
+  const scheduleHint = (habit: HabitWithStats): string | null => {
+    if (days.some(date => scheduled(habit, date) || checkins.has(`${habit.id}:${keyOf(date)}`))) return null
+    if (habit.startDate > end) return formatLocalized('尚未开始 · {date} 起打卡', 'Starts on {date}', { date: habit.startDate })
+    if (habit.endDate && habit.endDate < start) return formatLocalized('已于 {date} 结束', 'Ended on {date}', { date: habit.endDate })
+
+    const message = habitView === 'week'
+      ? localize('本周无打卡安排', 'No check-ins scheduled this week')
+      : localize('本月无打卡安排', 'No check-ins scheduled this month')
+    if (!habit.monthDays.length || habit.monthDays.length > 8) return message
+    const dates = habit.monthDays.join(localize('、', ', '))
+    return message + formatLocalized(' · 每月 {dates} 日打卡', ' · Monthly on days {dates}', { dates })
+  }
   const beginEdit = (habit?: HabitWithStats): void => {
     setEditing(habit?.id || 'new')
     setSaveError('')
@@ -307,7 +323,9 @@ export default function HabitsPage({ projects, projectFilter, focused, onProject
             <HabitManagementMenu habit={habit} onEdit={() => beginEdit(habit)}
               onArchive={() => void workspaceRepository.archiveHabit(habit.id)}
               onDelete={() => void workspaceRepository.deleteHabit(habit.id)} /></div>
-          <div className="habit-date-grid">{habitView === 'month' && Array.from({ length: monthLeadingDays }, (_, index) => <span className="habit-month-placeholder" key={`leading-${index}`} />)}{days.map((date) => { const key = keyOf(date); const active = scheduled(habit, date); const checkin = checkins.get(`${habit.id}:${key}`); return habit.kind === 'duration'
+          <div className="habit-date-grid">
+            {renderScheduleHint(habit)}
+            {habitView === 'month' && Array.from({ length: monthLeadingDays }, (_, index) => <span className="habit-month-placeholder" key={`leading-${index}`} />)}{days.map((date) => { const key = keyOf(date); const active = scheduled(habit, date); const checkin = checkins.get(`${habit.id}:${key}`); return habit.kind === 'duration'
             ? habitView === 'month'
               ? <div className="habit-month-day-cell" key={`${key}:${checkin?.value ?? ''}`}><span className="habit-day-number">{date.getDate()}</span><input className={`habit-checkin habit-duration-input${checkin?.completed ? ' done' : ''}${active ? '' : ' off'}`} type="number" min="0" step="any" disabled={!active || savingCheckins.has(`${habit.id}:${key}`)} defaultValue={checkin?.value || ''} placeholder={active ? '0' : ''} aria-label={formatLocalized('{title}，{date}计量值', '{title}, measurement on {date}', { title: habit.title, date: key })} onBlur={(event) => setDurationCheckin(habit, date, event.currentTarget.value)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} /></div>
               : <input key={`${key}:${checkin?.value ?? ''}`} className={`habit-checkin habit-duration-input${checkin?.completed ? ' done' : ''}${active ? '' : ' off'}`} type="number" min="0" step="any" disabled={!active || savingCheckins.has(`${habit.id}:${key}`)} defaultValue={checkin?.value || ''} placeholder={active ? '0' : ''} aria-label={formatLocalized('{title}，{date}计量值', '{title}, measurement on {date}', { title: habit.title, date: key })} onBlur={(event) => setDurationCheckin(habit, date, event.currentTarget.value)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />

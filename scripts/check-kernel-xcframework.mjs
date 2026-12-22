@@ -21,7 +21,7 @@ function newestSourceMtime(directory) {
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
     const target = path.join(directory, entry.name)
     if (entry.isDirectory()) newest = Math.max(newest, newestSourceMtime(target))
-    else if (entry.isFile() && (entry.name.endsWith('.go') || entry.name === 'go.mod' || entry.name === 'go.sum')) {
+    else if (entry.isFile() && (entry.name.endsWith('.go') || entry.name === 'empty_workspace.sql' || entry.name === 'go.mod' || entry.name === 'go.sum')) {
       newest = Math.max(newest, fs.statSync(target).mtimeMs)
     }
   }
@@ -48,7 +48,7 @@ for (const expected of ['ios-arm64', 'ios-arm64_x86_64-simulator']) {
   }
 }
 const header = fs.readFileSync(path.join(framework, 'ios-arm64/Mobilebridge.framework/Headers/Mobilebridge.objc.h'), 'utf8')
-for (const selector of ['MobilebridgeCreateService', 'call:', 'open:', 'close']) {
+for (const selector of ['MobilebridgeCreateLocalWorkspace', 'MobilebridgeCreateService', 'call:', 'open:', 'close']) {
   if (!header.includes(selector)) {
     console.error(`Mobile bridge header is missing ${selector}`)
     process.exit(1)
