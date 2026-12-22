@@ -41,7 +41,10 @@ test('enabling recurrence from a query-backed Today card saves the rule before i
   await nowCard.hover()
   await nowCard.getByRole('button', { name: '更多' }).click()
   const editor = mainPage.getByRole('menu', { name: '卡片管理' })
-  await editor.getByRole('checkbox', { name: '重复' }).check()
+  const repeat = editor.getByRole('checkbox', { name: '重复' })
+  await expect(repeat).not.toBeChecked()
+  await repeat.click()
+  await expect(repeat).toBeChecked()
 
   await expect.poll(() => mainPage.evaluate(async (id) => {
     const [card] = await window.api.loadCardEntities([id])

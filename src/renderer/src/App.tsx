@@ -2261,19 +2261,20 @@ function App(): React.JSX.Element {
     return () => { requestGeneration += 1; window.removeEventListener('yishankanban:navigate-reference', navigate) }
   }, [openSearchResult, showImportantNotice])
   const openRecentNote = useCallback(async (noteId: string): Promise<void> => {
+    const active = captureWorkspaceGuard()
     window.dispatchEvent(new Event('yishankanban:flush-before-close'))
     try {
       await new Promise<void>((resolve) => window.setTimeout(resolve, 0))
       await workspaceRepository.flushPendingWrites()
+      if (!active()) return
       const location = await workspaceRepository.resolveReferenceTarget('note', noteId)
+      if (!active()) return
       if (!location) {
         showImportantNotice(localize('引用目标已不存在', 'The referenced item no longer exists'))
         return
       }
-      if (location.navigable) {
-        locateCardInProject(location.cardId, location.boardId, false)
-        return
-      }
+      // The target may only exist in Today's cache. Load its context and
+      // select the owning project's Notes view using the same path as search.
       openSearchResult({
         id: location.cardId, type: 'card', title: location.title, content: location.content,
         lifecycle: location.lifecycle, projectId: location.projectId, boardId: location.boardId,
@@ -2282,7 +2283,7 @@ function App(): React.JSX.Element {
     } catch {
       showImportantNotice(localize('暂时无法打开引用目标', 'The referenced item cannot be opened right now'))
     }
-  }, [locateCardInProject, openSearchResult, showImportantNotice])
+  }, [openSearchResult, showImportantNotice])
   const addCalendarCardAt = useCallback((startAt: string, dueAt: string): void => {
     if (calendarProjectIds.size === 1) ensureProjectBoardShells([...calendarProjectIds][0])
     setPendingCalendarRange({ startAt, dueAt })

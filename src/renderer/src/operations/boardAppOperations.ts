@@ -462,6 +462,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
   }
 
   async function updateCard(cardId: string, patch: Partial<BoardCard>, sourceCard?: BoardCard): Promise<boolean> {
+    const active = captureWorkspaceGuard()
     const residentCard = ctx.cardsById.get(cardId)
     const submittedCard = sourceCard?.id === cardId ? sourceCard : undefined
     let currentCard = submittedCard && (!residentCard
@@ -508,9 +509,21 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     // the row since the query was loaded. Refresh exactly this entity before
     // status, recurrence, hierarchy, or lifecycle work and let versioned
     // persistence protect resident entities from later concurrent changes.
-    if (!residentCard) {
+    const changingRule = patch.repeatEnabled !== undefined
+    if (!residentCard || changingRule) {
       try {
-        currentCard = (await workspaceRepository.loadCardEntities([cardId]))[0]
+        const latest = (await workspaceRepository.loadCardEntities([cardId]))[0]
+        if (!active()) return false
+        // Materialization on pointer down can leave the resident copy behind
+        // SQLite. Preserve unrelated changes but reject a competing rule edit.
+        if (latest && currentCard && changingRule && keys.some(key =>
+          JSON.stringify(currentCard?.[key]) !== JSON.stringify(latest[key])
+          && JSON.stringify(patch[key]) !== JSON.stringify(latest[key]))) {
+          applyAuthoritativeCard(latest)
+          ctx.showImportantNotice(localize('这张卡片已在其他位置更新，已重新载入最新内容，请再次操作。', 'This card changed elsewhere. The latest version was loaded; please try again.'))
+          return false
+        }
+        currentCard = latest
       } catch (error) {
         console.error('读取权威卡片失败', error)
         ctx.showImportantNotice(localize('暂时无法读取卡片最新内容，请重试。', 'The latest card content could not be loaded. Please try again.'))
@@ -581,13 +594,18 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     // and an inline edit commit by promoting the exact source entity here,
     // inside the same mutation transaction. No branch or unrelated page is
     // hydrated, and subsequent logic follows the ordinary resident-card path.
-    if (!residentCard && currentCard) {
+    if (!active()) return false
+    if ((!residentCard || changingRule) && currentCard) {
       let promoted = false
       const boards = current.boards.map((board) => {
         if (board.id !== currentCard.boardId) return board
-        if (board.cards.some((card) => card.id === cardId)) {
+        const index = board.cards.findIndex(card => card.id === cardId)
+        if (index >= 0) {
           promoted = true
-          return board
+          if ((board.cards[index].recordVersion ?? 0) >= (currentCard.recordVersion ?? 0)) return board
+          const cards = board.cards.slice()
+          cards[index] = currentCard
+          return { ...board, cards }
         }
         promoted = true
         return { ...board, cards: [...board.cards, currentCard] }
