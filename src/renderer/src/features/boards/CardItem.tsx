@@ -1045,7 +1045,7 @@ export default function CardItem(props: CardItemProps): React.JSX.Element {
           onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
           onChange={(event) => { setContentDraft(event.target.value); resizeInlineTextarea(event.currentTarget) }} onBlur={finishContentEdit}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && event.metaKey && !event.nativeEvent.isComposing) {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
               event.preventDefault()
               event.currentTarget.blur()
             }
