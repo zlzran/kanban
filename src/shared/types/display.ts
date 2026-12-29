@@ -24,7 +24,7 @@ export interface DisplaySettings {
   fontSize: 'small' | 'medium' | 'large' | 'extra-large'
   dockTimerEnabled: boolean
   statusBarTimerEnabled: boolean
-  inAppFocusBannerEnabled: boolean
+  notificationPreferences?: import('./reminder').NotificationPreferences; inAppFocusBannerEnabled: boolean
 }
 
 export interface InboxSettings {
@@ -41,6 +41,10 @@ export interface FocusSettings {
 }
 
 export interface ScheduleSettings {
+  allowFutureHabitCheckins: boolean
+  /** Minutes before newly assigned times. -1 disables, 0 fires at the endpoint. */
+  defaultStartReminderMinutes: number
+  defaultDueReminderMinutes: number
   defaultStartTime: string
   defaultDueTime: string
   repeatDefaultStartTime: string

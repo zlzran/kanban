@@ -4,15 +4,11 @@ import type { RemoteSyncWorkspace, S3SyncSettings, SyncConnectionInfo, SyncProvi
  * from the workspace persistence repository. Tokens never enter renderer state
  * after the one configure call. */
 export const syncService = {
+  onState: (callback: Parameters<typeof window.api.onSyncStateChanged>[0]) => window.api.onSyncStateChanged(callback),
   connection: (): Promise<SyncConnectionInfo> => window.api.getSyncConnection(),
-  configureProvider: (configuration: SyncProviderSettings): Promise<SyncConnectionInfo> => {
-    switch (configuration.provider) {
-      case 's3': return window.api.configureS3Sync(configuration.settings)
-      case 'icloud': return window.api.configureICloudSync()
-    }
-  },
+  configureProvider: (configuration: SyncProviderSettings): Promise<SyncConnectionInfo> =>
+    window.api.configureS3Sync(configuration.settings),
   configureS3: (settings: S3SyncSettings): Promise<SyncConnectionInfo> => window.api.configureS3Sync(settings),
-  configureICloud: (): Promise<SyncConnectionInfo> => window.api.configureICloudSync(),
   remoteWorkspaces: (): Promise<RemoteSyncWorkspace[]> => window.api.listRemoteSyncWorkspaces(),
   importRemoteWorkspace: (workspaceId: string): Promise<string> => window.api.importRemoteSyncWorkspace(workspaceId),
   deleteRemoteWorkspace: (workspaceId: string): Promise<boolean> => window.api.deleteRemoteSyncWorkspace(workspaceId),

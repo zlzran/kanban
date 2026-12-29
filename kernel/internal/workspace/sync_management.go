@@ -40,6 +40,11 @@ func (repository *Repository) LoadSyncStatus() (SyncStatusSummary, error) {
 		sql    string
 		target *int64
 	}{{`SELECT COUNT(*) FROM sync_outbox WHERE synced_at IS NULL AND ` + publishableSQL + ``, &value.PendingUploadCount}, {`SELECT COUNT(*) FROM sync_inbox WHERE applied_at IS NULL`, &value.DownloadedPendingCount}, {`SELECT COUNT(*) FROM sync_conflicts WHERE resolved_at IS NULL`, &value.UnresolvedConflictCount}, {`SELECT COUNT(*) FROM sync_outbox WHERE synced_at IS NULL AND ` + publishableSQL + ` AND retry_count>0`, &value.RetryingCount}}
+	if repository.v2Generation != "" {
+		queries[0].sql = "SELECT (SELECT COUNT(*) FROM v2_outbox)+(SELECT COUNT(*) FROM v2_local_policy)"
+		queries[1].sql = "SELECT COUNT(*) FROM v2_inbox"
+		queries[3].sql = "SELECT COUNT(*) FROM v2_inbox WHERE attempt>0 AND due>=0"
+	}
 	for _, query := range queries {
 		if err := repository.db.QueryRow(query.sql).Scan(query.target); err != nil {
 			return value, err
@@ -129,6 +134,10 @@ func reminderSettingsPreview(value string) *string {
 	}
 	parts := make([]string, 0, len(specs))
 	for _, spec := range specs {
+		if spec.Anchor == "at" {
+			parts = append(parts, "at:"+spec.At)
+			continue
+		}
 		parts = append(parts, spec.Anchor+":"+strconv.FormatInt(spec.OffsetMinutes, 10))
 	}
 	preview := strings.Join(parts, ", ")
@@ -136,6 +145,31 @@ func reminderSettingsPreview(value string) *string {
 		preview = "none"
 	}
 	return &preview
+}
+
+func publishNoteChoice(tx *sql.Tx, id string, fields []string, now string) error {
+	var data string
+	var revision, version int64
+	err := tx.QueryRow(`SELECT json_object('noteId',note_id,'parentBlockId',parent_block_id,'blockType',block_type,
+ 'sort',sort,'block',json(block_json),'deletedAt',deleted_at),sync_revision,record_version FROM note_block_sync WHERE block_id=?`, id).Scan(&data, &revision, &version)
+	if err != nil {
+		return err
+	}
+	var values map[string]json.RawMessage
+	if err = json.Unmarshal([]byte(data), &values); err != nil {
+		return err
+	}
+	bases := map[string]int64{}
+	patch := map[string]any{"updatedAt": now, "resolvedNoteFields": bases}
+	for _, field := range fields {
+		v, ok := values[field]
+		if !ok {
+			return ErrInvalidScopedRead
+		}
+		patch[field] = v
+		bases[field] = revision
+	}
+	return enqueueGenericSync(tx, "note_block", id, "patch", patch, revision, version)
 }
 
 func (repository *Repository) ResolveSyncConflict(id, resolution string) (*SyncEntityChange, error) {
@@ -160,7 +194,18 @@ func (repository *Repository) ResolveSyncConflict(id, resolution string) (*SyncE
 		return nil, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	fields := []string{}
+	remote := map[string]any{}
+	if json.Unmarshal([]byte(fieldsJSON), &fields) != nil || json.Unmarshal([]byte(remoteJSON), &remote) != nil {
+		return nil, ErrInvalidScopedRead
+	}
+	publish := entityType == "note_block" && !syncContainsString(fields, "__delete__")
 	if resolution == "keep_local" {
+		if publish {
+			if err = publishNoteChoice(tx, entityID, fields, now); err != nil {
+				return nil, err
+			}
+		}
 		if _, err = tx.Exec(`UPDATE sync_conflicts SET resolved_at=? WHERE id=?`, now, id); err != nil {
 			return nil, err
 		}
@@ -168,11 +213,6 @@ func (repository *Repository) ResolveSyncConflict(id, resolution string) (*SyncE
 			return nil, err
 		}
 		return nil, nil
-	}
-	fields := []string{}
-	remote := map[string]any{}
-	if json.Unmarshal([]byte(fieldsJSON), &fields) != nil || json.Unmarshal([]byte(remoteJSON), &remote) != nil {
-		return nil, ErrInvalidScopedRead
 	}
 	var operationID, pendingJSON string
 	if tx.QueryRow(`SELECT operation_id,payload_json FROM sync_outbox WHERE entity_type=? AND entity_id=? AND synced_at IS NULL ORDER BY coalesce_key IS NULL LIMIT 1`, entityType, entityID).Scan(&operationID, &pendingJSON) == nil {
@@ -220,6 +260,11 @@ func (repository *Repository) ResolveSyncConflict(id, resolution string) (*SyncE
 	}
 	if conflict {
 		return nil, ErrInvalidScopedRead
+	}
+	if publish {
+		if err = publishNoteChoice(tx, entityID, fields, now); err != nil {
+			return nil, err
+		}
 	}
 	if _, err = tx.Exec(`UPDATE sync_conflicts SET resolved_at=? WHERE id=?`, now, id); err != nil {
 		return nil, err

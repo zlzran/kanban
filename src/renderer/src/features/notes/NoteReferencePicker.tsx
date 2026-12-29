@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useFloatingMenu } from '../../hooks/useContextMenuPosition'
+import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from '@tiptap/core'
 import type { NoteReferenceTarget } from '../../../../shared/types'
-import { localize } from '../../contexts/LanguageContext'
+import { localize, localizeGeneratedName, localizeLocationPath } from '../../contexts/LanguageContext'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
 
 const recentReferenceTargets: NoteReferenceTarget[] = []
@@ -17,7 +18,7 @@ export function NoteReferencePicker({ editor, anchor, onClose, onSelect, targetT
   createLabel?: string
   onCreate?: (title: string) => NoteReferenceTarget | null | Promise<NoteReferenceTarget | null>
 }): React.JSX.Element {
-  const rootRef = useRef<HTMLElement | null>(null)
+  const rootRef = useFloatingMenu<HTMLElement>(anchor)
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<NoteReferenceTarget[]>([])
   const [loading, setLoading] = useState(false)
@@ -79,11 +80,9 @@ export function NoteReferencePicker({ editor, anchor, onClose, onSelect, targetT
     onClose()
   }
 
-  const left = Math.min(anchor.left, window.innerWidth - 410)
-  const top = Math.min(anchor.bottom + 5, window.innerHeight - 390)
   const visibleResults = query.trim() ? results : recentReferenceTargets.filter((target) => enabledTypes.includes(target.targetType))
   return createPortal(<section ref={rootRef} className="note-reference-picker app-floating-menu" role="dialog"
-    aria-label={localize('插入引用', 'Insert reference')} style={{ left: Math.max(8, left), top: Math.max(8, top) }}>
+    aria-label={localize('插入引用', 'Insert reference')}>
     <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)}
       onKeyDown={(event) => { if (event.key === 'Escape') onClose() }}
       placeholder={localize('搜索笔记、内容块或任务…', 'Search notes, blocks, or tasks…')} />
@@ -106,7 +105,7 @@ export function NoteReferencePicker({ editor, anchor, onClose, onSelect, targetT
       {!loading && query.trim() === '' && visibleResults.length === 0 && <span>{localize('输入关键词搜索引用', 'Type to search references')}</span>}
       {visibleResults.map((target) => <div className="note-reference-result" key={`${target.targetType}:${target.targetId}:${recentVersion}`}>
         <small>{target.targetType === 'note_block' ? localize('内容块', 'Block') : target.targetType === 'note' ? localize('笔记', 'Note') : localize('任务', 'Task')}</small>
-        <div><strong>{target.title}</strong>{target.path && <p className="note-reference-path">{target.path}</p>}{target.preview && <p>{target.preview}</p>}</div>
+        <div><strong>{localizeGeneratedName(target.title || '', false)}</strong>{target.path && <p className="note-reference-path">{localizeLocationPath(target.path)}</p>}{target.preview && <p>{target.preview}</p>}</div>
         <div className="note-reference-result-actions">
           <button type="button" onClick={() => insert(target, 'inline')}>{localize('引用', 'Reference')}</button>
           {!onSelect && <button type="button" onClick={() => insert(target, 'embed')}>{localize('嵌入', 'Embed')}</button>}

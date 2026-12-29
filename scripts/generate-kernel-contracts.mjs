@@ -53,6 +53,14 @@ for (const [name, definition] of Object.entries(definitions)) {
 let swift = generatedNotice
 swift += 'import Foundation\n\n'
 swift += `public let kernelProtocolVersion: Int = ${schema['x-protocol-version']}\n\n`
+const mobileOperations = [...operations, ...schema['x-embedded-operations']]
+for (const field of ['id', 'mobile']) {
+  const values = mobileOperations.map(op => op[field])
+  if (values.some(value => !value) || new Set(values).size !== values.length) throw Error('Invalid kernel operation ' + field)
+}
+swift += 'public enum KernelOperation: String, Sendable {\n'
+for (const op of mobileOperations) swift += `  case ${op.id} = ${JSON.stringify(op.mobile)}\n`
+swift += '}\n\n'
 swift += `public indirect enum JSONValue: Codable, Sendable {
   case string(String), number(Double), bool(Bool), object([String: JSONValue]), array([JSONValue]), null
   public init(from decoder: Decoder) throws {
@@ -95,9 +103,9 @@ for (const [name, definition] of Object.entries(definitions)) {
     let type = swiftType(value)
     if (!required.has(key) && !type.endsWith('?')) type += '?'
     swift += `  public let ${key}: ${type}\n`
-    fields.push({ key, type })
+    fields.push({ key, type, defaultNil: value["x-swift-default-nil"] === true && !required.has(key) })
   }
-  swift += `  public init(${fields.map(({ key, type }) => `${key}: ${type}`).join(', ')}) {\n`
+  swift += `  public init(${fields.map(({ key, type, defaultNil }) => `${key}: ${type}${defaultNil ? " = nil" : ""}`).join(', ')}) {\n`
   for (const { key } of fields) swift += `    self.${key} = ${key}\n`
   swift += '  }\n'
   swift += '}\n\n'
@@ -106,6 +114,9 @@ swift += 'public struct KernelSuccess<Value: Codable & Sendable>: Codable, Senda
 swift += 'public struct KernelFailure: Codable, Sendable { public let ok: Bool; public let error: KernelError }\n'
 
 const version = schema['x-workspace-version']
+const localFields = schema['x-local-page-fields']
+if (!Array.isArray(localFields) || !localFields.length || localFields.some(k => !/^[a-zA-Z]+$/.test(k))) throw Error('Invalid local page policy')
+ts += `\nexport const localPageFields = ${JSON.stringify(localFields)} as const\n`
 const keys = schema['x-shared-preferences']
 if (!Number.isSafeInteger(version) || version <= 0 || !Array.isArray(keys) || !keys.length ||
     keys.some(key => typeof key !== 'string' || !/^[a-z_]+$/.test(key)) || new Set(keys).size !== keys.length) {
@@ -113,8 +124,10 @@ if (!Number.isSafeInteger(version) || version <= 0 || !Array.isArray(keys) || !k
 }
 ts += `\nexport const workspaceSchemaVersion = ${version}\nexport const sharedPreferenceKeys = ${JSON.stringify(keys)} as const\n`
 swift += `\npublic enum WorkspacePolicy {\n  public static let schemaVersion = ${version}\n  public static let sharedPreferences = ${JSON.stringify(keys)}\n}\n`
-const go = generatedNotice + `package workspace\n\nconst workspaceSchemaVersion = ${version}\nconst sharedPreferenceKeys = "${keys.join(',')}"\n`
+const go = generatedNotice + `package workspace\n\nconst workspaceSchemaVersion = ${version}\nconst localPageFields = "${localFields.join(',')}"\nconst sharedPreferenceKeys = "${keys.join(',')}"\n`
+const calendarSQL = fs.readFileSync(path.join(root, 'kernel/internal/workspace/calendar_slots.sql'), 'utf8')
 const outputs = new Map([
+  [path.join(root, 'src/main/storage/calendarSlots.generated.ts'), generatedNotice + 'export const calendarSlotsSQL = `' + calendarSQL + '`\n'],
   [path.join(root, 'kernel/internal/workspace/policy_generated.go'), go],
   [path.join(root, 'src/application/kernel/generated/v1.ts'), ts],
   [path.join(root, 'native/ios/YishanKanbanKernelContract/Sources/YishanKanbanKernelContract/KernelV1.generated.swift'), swift]

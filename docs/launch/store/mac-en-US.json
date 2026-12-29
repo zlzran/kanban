@@ -1,0 +1,16 @@
+{
+  "platform": "Mac",
+  "bundle": "com.seanran.yishankanban",
+  "version": "1.0.0",
+  "locale": "en-US",
+  "name": "Yishan Kanban",
+  "subtitle": "Plan projects, notes & habits",
+  "promotionalText": "Keep project notes beside your tasks. Choose one small step in Today, start a focus session and see where your time went.",
+  "keywords": "todo,checklist,calendar,reminder,focus,timer,offline,markdown,productivity,organizer,routine",
+  "description": "Stone by stone, even mountains yield.\n\nPlanning a field guide? Start with a kanban for interviews, another for fieldwork and a third for editing. Keep notes and next steps together, then pick a task in Today and start a focus session.\n\n• Write Markdown notes alongside tasks and link to-dos to cards.\n• Plan recurring work, check off habits and review focus time.\n• Work offline without a Yishan account.\n\nFree with no time limit\nKeep two workspaces per device, three projects and three active habits per workspace, and five custom kanbans per project. Tasks and notes share the same kanbans. The project inbox is extra. Archived projects and kanbans count toward these limits. Cards and notes are unlimited.\n\nOptional purchases\nA one-time Pro purchase for Mac removes these limits and unlocks private projects and sync with your own S3-compatible storage. Private projects are hidden in the app. The database file is not fully encrypted. Mac and iOS purchases are separate. Sync between them requires Pro on both platforms. Storage fees may apply. Optional, repeatable tips support development and do not unlock Pro.",
+  "supportURL": "",
+  "privacyPolicyURL": "",
+  "marketingURL": "",
+  "contactEmail": "",
+  "reviewNotes": "No sign-in or demo account is required. Create a local workspace and project, open a kanban and add a task. Try Today and start a focus session. Notifications are optional. Open Settings → System to view the offline privacy policy, purchase Pro, restore Pro or view tips.\n\nPro (com.seanran.yishankanban.pro) is a non-consumable for Mac. It removes the free limits and enables private projects and optional sync to user-supplied S3-compatible storage. Private projects are hidden behind an in-app password. The database is not encrypted as a whole. Mac and iOS have separate purchases. No storage subscription is sold. To test sync, use a disposable bucket and limited credentials for your own test endpoint. The local workflow requires no credentials.\n\nTips are repeatable consumables. They do not grant features or change Pro status. Only available tips below the local Pro price are offered."
+}

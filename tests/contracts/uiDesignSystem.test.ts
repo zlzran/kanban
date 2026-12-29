@@ -76,11 +76,11 @@ test('single-value selects use the shared inset chevron', () => {
   assert.match(controls, /background-size:\s*var\(--select-arrow-size, 12px\) auto/)
 })
 
-test('theme configuration exposes color and brightness without a corner-radius control', () => {
-  const settings = readRenderer('features/settings/SettingsPage.tsx')
-  assert.doesNotMatch(settings, /update\(\{ cornerRadius:/)
-  assert.doesNotMatch(settings, /Corner radius/)
-  assert.doesNotMatch(settings, /看板和卡片圆角/)
+test('appearance rules are loaded after shared controls and scoped to opted-in themes', () => {
+  const styles = readStyle('index.css')
+  assert.ok(styles.indexOf("import './appearance.css'") > styles.indexOf("import './controls.css'"))
+  assert.match(readStyle('appearance.css'), /:root\[data-appearance\]/)
+  assert.match(readRenderer('features/themes/ThemeEditorModal.tsx'), /themeRegions.map/)
 })
 
 test('calendar and schedule contracts retain compact and flat specializations', () => {

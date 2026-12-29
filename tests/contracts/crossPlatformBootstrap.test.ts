@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { rmSync } from 'node:fs'
-import { DatabaseSync } from 'node:sqlite'
+import { loadSyncEntityRows } from '../../src/main/storage/syncBaseline'
+import { prepareBootstrapCopy } from '../../src/main/storage/sharedPreferences'
+import { backup, DatabaseSync } from 'node:sqlite'
 import { ensureSchema } from '../../src/main/storage/schema'
 import { migrateSchema } from '../../src/main/storage/migrations/runner'
 import { LogicalCheckpointTransport, downloadLatestWorkspaceBootstrap } from '../../src/main/sync/logicalCheckpointTransport'
@@ -23,7 +25,20 @@ test('new device bootstrap retries a failed publication and leaves local setting
   }
   const transport = new LogicalCheckpointTransport({
     async push() { throw Error('unexpected push') }, async pull() { throw Error('unexpected pull') }
-  }, store, db, 'mac')
+  }, store, db, 'mac', {
+    async checkpointPage(_workspace, cursor) {
+      const page = loadSyncEntityRows(db, cursor, 100)
+      return { ...page, objects: { chunk: JSON.stringify(page.rows), manifest: '{}', latest: '{}' } }
+    },
+    async exportBootstrap(_workspace, path) {
+      await backup(db, path)
+      const copy = new DatabaseSync(path)
+      try {
+        copy.exec('PRAGMA journal_mode=DELETE')
+        prepareBootstrapCopy(copy)
+      } finally { copy.close() }
+    }
+  })
   const publish = async () => {
     for (let i = 0; i < 50; i++) {
       if (!await transport.maintenance({ workspaceId: 'shared', replicaId: 'mac' })) return

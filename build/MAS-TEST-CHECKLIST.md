@@ -13,7 +13,8 @@ App Sandbox container is tested instead of an existing development database.
 
 - Launch the app, create a workspace, quit, and relaunch. Confirm its SQLite
   data and workspace name remain available.
-- Export a `.circlebackup` file through the Save dialog, then import it through
+- Export a `.zip` file through the Save dialog to Downloads, verify the archive
+  is nonempty and passes `unzip -t`, then import it through
   the Open dialog. Confirm the imported workspace opens and is independent of
   the original.
 - Use “Show in Finder”. Confirm Finder opens the sandboxed workspace location.
@@ -28,16 +29,20 @@ App Sandbox container is tested instead of an existing development database.
   unlocks immediately, and remains unlocked after relaunching.
 - Remove the local app data or test on another Mac, choose “Restore purchases”,
   and confirm the lifetime Pro unlock is restored.
-- In App Store Connect sandbox purchase history, refund the test purchase.
-  Relaunch or focus YishanKanban and confirm the entitlement warning appears. For a
-  normal background verification, confirm the app returns to free limits after
-  the 24-hour safety window. For an immediate test, choose “Restore purchases”
-  and confirm the app returns to free limits without deleting existing data.
-- In free mode, confirm the third workspace, fourth project in one workspace,
-  and 101st counted card in one project are blocked without deleting existing
-  data. Confirm recurring generated instances and Inbox cards remain available.
+- After a verified purchase, disconnect and relaunch. Confirm Pro remains
+  available offline, including after Restore Purchases and beyond 24 hours.
+- Reconnect and refund the sandbox purchase. Relaunch or focus the app.
+  A verified revocation immediately restores free limits without deleting data.
+  Online absence alone has a 24-hour grace period except on explicit restore.
+- In free mode, verify a third workspace and fourth non-deleted project
+  are blocked. Create, move, and restore cards beyond 100, including notes.
+  Cancel a backup import, then confirm it and verify the old files remain intact.
+- Check the sixth user kanban and fourth active habit are blocked. Verify
+  that archiving a habit releases a slot and archiving a kanban does not.
+- Verify sync is suspended on downgrade while local files and privacy locks remain intact.
+- Check the China storefront returns CNY 128 for the first 30 days and CNY 168 thereafter.
 
-The source audit found no direct network, camera, microphone, location, USB,
-printing, or persistent access to arbitrary external files. The MAS entitlement
-file therefore intentionally grants only App Sandbox, Electron/V8 JIT, and
-user-selected file read/write access.
+Check the signed App Sandbox entitlements for JIT, user-selected file read/write,
+outbound connections for user-configured S3 sync and a listening socket for
+the local Kernel. Confirm the Kernel binds only to loopback. Check both
+localized display names without changing the executable or helper names.

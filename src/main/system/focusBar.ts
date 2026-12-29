@@ -1,3 +1,5 @@
+import { finishFocus } from '../../shared/utils/focusSessions'
+import { focusDisplayMs, toggleFocusClock } from '../../shared/utils/focusClock'
 // macOS Dock menu + status-bar (Tray) focus-timer integration. All platform
 // guards live inside — callers can invoke on every OS safely.
 import { existsSync } from 'node:fs'
@@ -95,7 +97,7 @@ function updateDockIcon(appIconPath: string, label: string): void {
       const icon = nativeImage.createFromDataURL(dataUrl)
       if (!icon.isEmpty()) app.dock?.setIcon(icon)
     } catch (error) {
-      console.error('更新 Dock 番茄钟失败', error)
+      console.error('更新 Dock 推进计时失败', error)
     }
   })
 }
@@ -107,7 +109,7 @@ export function updateFocusSurfaces(
   showWindow: () => void,
   onComplete: (focus: StatusBarFocus) => void
 ): void {
-  if (!statusBarFocus) {
+  if (!statusBarFocus || statusBarFocus.untimed) {
     if (process.platform === 'darwin') {
       statusBarTray?.destroy()
       setStatusBarTray(null)
@@ -116,11 +118,9 @@ export function updateFocusSurfaces(
     return
   }
   const focus = statusBarFocus
-  const remainingMs = focus.running
-    ? Math.max(0, focus.endsAt - Date.now())
-    : Math.max(0, focus.remainingMs)
-  if (focus.running && remainingMs <= 0) {
-    setStatusBarFocus(null)
+  const remainingMs = focusDisplayMs(focus, Date.now())
+  if (focus.elapsedMs == null && focus.running && remainingMs <= 0) {
+    setStatusBarFocus(finishFocus(focus, focus))
     statusBarTray?.destroy()
     setStatusBarTray(null)
     updateDockIcon(appIconPath, '')
@@ -142,18 +142,30 @@ export function updateFocusSurfaces(
     }
     statusBarTray?.setTitle(` ${focus.running ? '' : 'Ⅱ '}${time}`)
     statusBarTray?.setToolTip(mainLocalize(
-      `移山看板番茄钟 · ${focus.running ? '正在推进' : '已暂停'} · ${time}`,
+      `移山看板推进计时 · ${focus.running ? '正在推进' : '已暂停'} · ${time}`,
       `Yishan Kanban Focus Timer · ${focus.running ? 'Focusing' : 'Paused'} · ${time}`
     ))
+    const openList = (item?: StatusBarFocus, end = false): void => {
+      showWindow()
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('focus:list-action',
+        item ? { cardId: item.cardId, targetType: item.targetType, endsAt: item.endsAt, end } : undefined)
+    }
     statusBarTray?.setContextMenu(Menu.buildFromTemplate([
       focus.running
         ? { label: mainLocalize('暂停推进', 'Pause Focus'), click: () => performAction('pause') }
         : { label: mainLocalize('继续推进', 'Resume Focus'), click: () => performAction('resume') },
+      { label: mainLocalize('结束推进', 'End Focus'), click: () => openList(focus, true) },
       { type: 'separator' },
+      ...(focus.pausedSessions || []).flatMap((item, index) => item.untimed ? [] : [{
+        label: mainLocalize('继续', 'Resume') + ' · ' + (focusDisplaySettings.pausedTitles?.[index] || mainLocalize('任务', 'Task'))
+          + '  ' + formatStatusBarDuration(focusDisplayMs(item, Date.now())),
+        click: () => openList(item)
+      }]),
+      { label: mainLocalize('打开推进列表', 'Open focus list'), click: () => openList() },
       { label: mainLocalize('显示移山看板', 'Show Yishan Kanban'), click: showWindow }
     ]))
   } catch (error) {
-    console.error('更新状态栏番茄钟失败', error)
+    console.error('更新状态栏推进计时失败', error)
   }
 }
 
@@ -171,6 +183,10 @@ export function syncStatusBarFocus(value: unknown): StatusBarFocus | null {
   setStatusBarFocus({
     cardId: focus.cardId,
     targetType: focus.targetType === 'board' || focus.targetType === 'project' || focus.targetType === 'global' ? focus.targetType : 'card',
+    ...(focus.sessionId ? { sessionId: focus.sessionId } : {}),
+    ...(focus.untimed ? { untimed: true } : {}),
+    ...(focus.pausedSessions?.length ? { pausedSessions: focus.pausedSessions } : {}),
+    ...(focus.elapsedMs != null ? { elapsedMs: focus.elapsedMs } : {}),
     startedAt: Number(focus.startedAt), endsAt: Number(focus.endsAt),
     remainingMs: Number(focus.remainingMs), durationMs: Number(focus.durationMs), running: focus.running
   })
@@ -203,23 +219,15 @@ export function buildDockFocusAction(
     if (target && !target.isDestroyed()) {
       target.webContents.send('focus:dock-action', action)
       setDockMenu(action === 'pause' ? 'paused' : 'running')
-      if (statusBarFocus) {
-        const now = Date.now()
-        syncFocus(action === 'pause'
-          ? { ...statusBarFocus, remainingMs: Math.max(0, statusBarFocus.endsAt - now), running: false }
-          : { ...statusBarFocus, endsAt: now + Math.max(0, statusBarFocus.remainingMs), running: true })
+      if (statusBarFocus && statusBarFocus.running === (action === 'pause')) {
+        syncFocus(toggleFocusClock(statusBarFocus, Date.now()))
       }
       return
     }
-    let focus = loadFocus()
-    if (!focus) { setDockMenu('none'); return }
-    const now = Date.now()
-    if (action === 'pause' && focus.running) {
-      focus = { ...focus, remainingMs: Math.max(0, focus.endsAt - now), running: false }
-    } else if (action === 'resume' && !focus.running) {
-      const remainingMs = Math.max(0, focus.remainingMs)
-      focus = { ...focus, startedAt: now, endsAt: now + remainingMs, remainingMs, running: true }
-    } else return
+    const stored = loadFocus()
+    if (!stored || stored.untimed) { setDockMenu('none'); return }
+    if (stored.running !== (action === 'pause')) return
+    const focus = toggleFocusClock(stored, Date.now())
     saveFocus(focus)
     setDockMenu(focus.running ? 'running' : 'paused')
     syncFocus(focus)

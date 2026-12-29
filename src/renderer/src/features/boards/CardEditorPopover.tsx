@@ -1,5 +1,7 @@
+import { nextRepeatOccurrence, recurrenceDeadline, storedRecurrencePolicy } from '../../../../shared/utils/datetime'
 import { formatLocalized, localize, localizeCardStatus, localizeGeneratedName } from '../../contexts/LanguageContext'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef } from 'react'
+import { MoveToKanban, useManagementMenu } from '../../components/ManagementMenu'
 import { createPortal } from 'react-dom'
 import { combineDateAndTime, dateTimeInputValue, defaultRepeatStartValue, nextMinuteRepeatStartValue, splitDateTimeInputValue } from '../../domain/cardLifecycle'
 import { EDITABLE_STATUSES } from '../../../../shared/constants'
@@ -13,110 +15,45 @@ export interface CardEditorPopoverProps {
   anchor: DOMRect
   hasChildren: boolean
   onChange: (card: BoardCard) => void
-  onEditField: (field: 'title' | 'content') => void
   onBatchAddChildren?: () => void
+  onRestoreField?: (field: 'title' | 'content' | 'flagged' | 'tagIds' | 'reminders') => void
   onLocate?: () => void
   projects: Project[]
   boards: Board[]
   onMove: (targetBoardId: string) => void
   onToggleRepeatPaused?: () => void
-  onSetCardType: (type: 'task' | 'note' | 'directory') => void
+  onMakeDirectory: () => void
   onDelete: () => void
   onShowInfo: () => void
   hideRepeat?: boolean
   onClose: () => void
 }
 
-export function CardEditorPopover({ card, waiting, anchor, hasChildren, onChange, onEditField, onBatchAddChildren, onLocate, projects, boards, onMove, onToggleRepeatPaused, onSetCardType, onDelete, onShowInfo, hideRepeat, onClose }: CardEditorPopoverProps): React.JSX.Element {
+export function CardEditorPopover({ card, onRestoreField, waiting, anchor, hasChildren, onChange, onBatchAddChildren, onLocate, projects, boards, onMove, onToggleRepeatPaused, onMakeDirectory, onDelete, onShowInfo, hideRepeat, onClose }: CardEditorPopoverProps): React.JSX.Element {
   const { repeatDefaultStartTime, repeatHourlyStartMinute,
     repeatHourlyDurationMinutes, repeatLongDurationHours } = useScheduleSettings()
   const repeatBaseDate = new Date(card.repeatStart || Date.now())
+  const policy = useMemo(() => storedRecurrencePolicy(card.repeatPolicy), [card.repeatPolicy])
+  const endDate = policy.through ? dateTimeInputValue(policy.through).slice(0, 10) : ''
+  function changePolicy(change: { date?: string; count?: number }): void {
+    const value = { date: endDate || undefined, count: policy.count, ...change }
+    onChange({ ...card, repeatPolicy: JSON.stringify(value) })
+  }
+  const preview: string[] = []
+  if (card.repeatEnabled && !card.repeatPaused) {
+    const end = recurrenceDeadline(card, repeatBaseDate, policy)
+    let cursor = new Date()
+    for (let i = 0; i < 5; i++) {
+      const next = nextRepeatOccurrence(card, repeatBaseDate, cursor)
+      if (!(next > cursor) || next.getTime() > end) break
+      preview.push(dateTimeInputValue(next).replace('T', ' '))
+      cursor = next
+    }
+  }
   const repeatStartParts = splitDateTimeInputValue(card.repeatStart, repeatDefaultStartTime)
   const weekdayLabels = [localize('周日', 'Sun'), localize('周一', 'Mon'), localize('周二', 'Tue'), localize('周三', 'Wed'), localize('周四', 'Thu'), localize('周五', 'Fri'), localize('周六', 'Sat')]
-  const availableProjects = useMemo(() => projects.filter((project) => boards.some((board) => board.projectId === project.id)), [boards, projects])
-  const [moveOpen, setMoveOpen] = useState(false)
-  const [moveProjectId, setMoveProjectId] = useState(availableProjects.find((project) => boards.some((board) => board.id === card.boardId && board.projectId === project.id))?.id || availableProjects[0]?.id || '')
-  const availableBoards = useMemo(() => boards.filter((board) => board.projectId === moveProjectId).sort((left, right) => left.sort - right.sort), [boards, moveProjectId])
-  const [moveBoardId, setMoveBoardId] = useState(availableBoards.find((board) => board.id === card.boardId)?.id || availableBoards[0]?.id || '')
-  const popoverRef = useRef<HTMLElement | null>(null)
   const timeFieldsRef = useRef<CardTimeFieldsHandle | null>(null)
-  const [position, setPosition] = useState({
-    left: Math.max(8, Math.min(window.innerWidth - 328, anchor.right - 320)),
-    top: Math.min(window.innerHeight - 80, anchor.bottom + 6),
-    maxHeight: Math.min(620, window.innerHeight - 16)
-  })
-
-  useLayoutEffect(() => {
-    const popover = popoverRef.current
-    if (!popover) return
-    const updatePosition = (): void => {
-      const rect = popover.getBoundingClientRect()
-      const left = Math.min(window.innerWidth - rect.width - 8, Math.max(8, anchor.right - rect.width))
-      const gap = 6
-      const viewportMargin = 8
-      const belowSpace = Math.max(0, window.innerHeight - anchor.bottom - gap - viewportMargin)
-      const aboveSpace = Math.max(0, anchor.top - gap - viewportMargin)
-      const placeBelow = rect.height <= belowSpace || belowSpace >= aboveSpace
-      const availableHeight = placeBelow ? belowSpace : aboveSpace
-      const maxHeight = Math.min(620, Math.max(48, availableHeight))
-      const top = placeBelow
-        ? anchor.bottom + gap
-        : Math.max(viewportMargin, anchor.top - gap - Math.min(rect.height, maxHeight))
-      setPosition({ left, top, maxHeight })
-    }
-    const observer = new ResizeObserver(updatePosition)
-    observer.observe(popover)
-    updatePosition()
-    window.addEventListener('resize', updatePosition)
-    return () => {
-      observer.disconnect()
-      window.removeEventListener('resize', updatePosition)
-    }
-  }, [anchor])
-
-  useEffect(() => {
-    if (availableProjects.some((project) => project.id === moveProjectId)) return
-    setMoveProjectId(availableProjects[0]?.id || '')
-  }, [availableProjects, moveProjectId])
-
-  useEffect(() => {
-    if (availableBoards.some((board) => board.id === moveBoardId)) return
-    setMoveBoardId(availableBoards[0]?.id || '')
-  }, [availableBoards, moveBoardId])
-
-  useEffect(() => {
-    const closeOnOutside = (event: PointerEvent): void => {
-      const target = event.target as Element
-      if (target.closest('.themed-picker-popover')) return
-      const trigger = target.closest<HTMLElement>('[data-card-editor-trigger]')
-      if (trigger) {
-        if (timeFieldsRef.current?.validate() === false) {
-          event.preventDefault()
-          event.stopPropagation()
-          return
-        }
-        const triggerRect = trigger.getBoundingClientRect()
-        const isCurrentTrigger = Math.abs(triggerRect.left - anchor.left) < 1
-          && Math.abs(triggerRect.top - anchor.top) < 1
-          && Math.abs(triggerRect.width - anchor.width) < 1
-          && Math.abs(triggerRect.height - anchor.height) < 1
-        // Let the current trigger's own click handler toggle the menu closed.
-        // A different card trigger is outside this menu: close first, then let
-        // that trigger open its own card menu during the normal click phase.
-        if (isCurrentTrigger) return
-      }
-      if (!popoverRef.current?.contains(target) && timeFieldsRef.current?.validate() !== false) onClose()
-    }
-    const closeOnEscape = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape' && timeFieldsRef.current?.validate() !== false) onClose()
-    }
-    document.addEventListener('pointerdown', closeOnOutside, true)
-    document.addEventListener('keydown', closeOnEscape)
-    return () => {
-      document.removeEventListener('pointerdown', closeOnOutside, true)
-      document.removeEventListener('keydown', closeOnEscape)
-    }
-  }, [anchor, onClose])
+  const { popoverRef, position } = useManagementMenu(anchor, onClose, () => timeFieldsRef.current?.validate() !== false)
 
   function changeRepeatUnit(repeatUnit: RepeatUnit): void {
     const nextRepeatBaseDate = card.repeatEnabled ? new Date() : repeatBaseDate
@@ -165,7 +102,9 @@ export function CardEditorPopover({ card, waiting, anchor, hasChildren, onChange
     const title = localizeGeneratedName(card.title, card.titleAutoGenerated) || localize('无标题', 'Untitled')
     const confirmed = await showAppConfirm({
       title: localize('确认删除卡片', 'Confirm deleting card'),
-      message: hasChildren
+      message: card.repeatInstance || card.generatedByRuleId
+          ? formatLocalized('仅将本次任务“{title}”移到已删除，可恢复。后续任务不受影响。', 'Only this occurrence of “{title}” will move to Deleted. You can restore it later. Future tasks are unaffected.', { title })
+          : hasChildren
         ? formatLocalized('“{title}”将移到已删除，其子卡片会随之隐藏；恢复父卡片后，子卡片仍保持删除前的状态。', '“{title}” will be moved to Deleted and its subcards will be hidden. Restoring the parent preserves their previous states.', { title })
         : formatLocalized('“{title}”将移到已删除，可在设置中恢复。', '“{title}” will be moved to Deleted and can be restored in Settings.', { title }),
       cancelLabel: localize('取消', 'Cancel'),
@@ -207,29 +146,21 @@ export function CardEditorPopover({ card, waiting, anchor, hasChildren, onChange
   }
 
   return createPortal(<section ref={popoverRef} className="card-management-popover app-floating-menu" style={position} role="menu" aria-label={localize("卡片管理", "Card actions")}>
-      <button type="button" className="card-management-menu-item" onClick={() => runAfterTimeValidation(() => onEditField('title'))}>{localize("编辑标题", "Edit title")}</button>
-      <button type="button" className="card-management-menu-item" onClick={() => runAfterTimeValidation(() => onEditField('content'))}>{localize("编辑内容", "Edit details")}</button>
+      {onRestoreField && card.repeatInstance && ([
+        ['title', localize('标题', 'title')], ['content', localize('正文', 'description')],
+        ['flagged', localize('重要标记', 'importance')], ['tagIds', localize('标签', 'tags')],
+        ['reminders', localize('提醒', 'reminders')]
+      ] as const).map(([field, label]) => card.instanceOverrides?.includes(field) &&
+        <button key={field} type="button" className="card-management-menu-item"
+          onClick={() => runAfterTimeValidation(() => onRestoreField(field))}>
+          {formatLocalized('恢复继承{label}', 'Inherit {label} again', { label })}
+        </button>)}
       {onBatchAddChildren && <button type="button" className="card-management-menu-item" onClick={() => runAfterTimeValidation(onBatchAddChildren)}>{localize("批量添加", "Batch add")}</button>}
       {onLocate && <button type="button" className="card-management-menu-item locate" onClick={() => runAfterTimeValidation(onLocate)}>{localize("在项目中定位", "Locate in project")}</button>}
-      {!card.repeatInstance && <>
-        <button type="button" className={`card-management-menu-item move${moveOpen ? ' selected' : ''}`} onClick={() => setMoveOpen((value) => !value)}
-          aria-expanded={moveOpen}>{localize("移动到看板", "Move to board")}</button>
-        {moveOpen && <div className="card-management-move-panel">
-          {availableProjects.length ? <>
-            <label><span>{localize("项目", "Project")}</span><select value={moveProjectId} onChange={(event) => {
-              const projectId = event.target.value
-              setMoveProjectId(projectId)
-              setMoveBoardId(boards.filter((board) => board.projectId === projectId).sort((left, right) => left.sort - right.sort)[0]?.id || '')
-            }}>{availableProjects.map((project) => <option key={project.id} value={project.id}>{localizeGeneratedName(project.title, project.titleAutoGenerated)}</option>)}</select></label>
-            <label><span>{localize("看板", "Board")}</span><select value={moveBoardId} onChange={(event) => setMoveBoardId(event.target.value)}>
-              {availableBoards.map((board) => <option key={board.id} value={board.id}>{localizeGeneratedName(board.title, board.titleAutoGenerated)}</option>)}
-            </select></label>
-            <button type="button" className="assignment-confirm" disabled={!moveBoardId} onClick={() => { if (moveBoardId) runAfterTimeValidation(() => onMove(moveBoardId)) }}>{localize("移动", "Move")}</button>
-          </> : <span className="assignment-empty">{localize("请先在项目中创建看板", "Create a board in a project first")}</span>}
-        </div>}
-      </>}
+      {!card.repeatInstance && <MoveToKanban boardId={card.boardId} boards={boards} projects={projects}
+        onMove={id => runAfterTimeValidation(() => onMove(id))} />}
       {card.kind === 'task' && !card.isDirectory && !card.repeatEnabled && !card.repeatInstance
-        && <button type="button" className="card-management-menu-item" onClick={() => runAfterTimeValidation(() => onSetCardType('directory'))}>{localize('设为目录', 'Make directory')}</button>}
+        && <button type="button" className="card-management-menu-item" onClick={() => runAfterTimeValidation(() => onMakeDirectory())}>{localize('设为目录', 'Make directory')}</button>}
       <section className="card-management-section" aria-label={localize("设置状态", "Setting status")}>
         <strong>{localize("设置状态", "Setting status")}</strong>
         <div className="card-status-options" role="radiogroup" aria-label={localize("卡片状态", "Card status")}>
@@ -240,7 +171,14 @@ export function CardEditorPopover({ card, waiting, anchor, hasChildren, onChange
           </label>)}
         </div>
       </section>
-      {card.kind === 'task' && !card.isDirectory && <CardTimeFields ref={timeFieldsRef} card={card} onChange={(patch) => onChange({ ...card, ...patch })} />}
+      {(card.repeatEnabled || (card.kind === 'task' && !card.isDirectory)) && <details key={card.id} className="card-time-disclosure">
+        <summary className="card-management-menu-item" onClick={event => {
+          if (event.currentTarget.parentElement?.hasAttribute('open') && timeFieldsRef.current?.validate() === false) event.preventDefault()
+        }}>
+          {card.repeatEnabled ? localize('规则提醒', 'Rule reminders') : localize('时间与提醒', 'Time and reminders')}
+        </summary>
+        <CardTimeFields ref={timeFieldsRef} card={card} remindersOnly={card.repeatEnabled} onChange={(patch) => onChange({ ...card, ...patch })} />
+      </details>}
       {card.kind === 'task' && !card.repeatInstance && !hideRepeat && <section className="card-management-section card-repeat-section">
         <div className="repeat-section-heading">
           <label className="repeat-enabled-toggle"><input type="checkbox" checked={card.repeatEnabled}
@@ -252,7 +190,7 @@ export function CardEditorPopover({ card, waiting, anchor, hasChildren, onChange
             : <button type="button" className="repeat-pause-button" onClick={() => runAfterTimeValidation(onToggleRepeatPaused)}>{localize('暂停', 'Pause')}</button>)}
         </div>
         <div className="repeat-row">
-          <input type="number" min="1" value={card.repeatInterval} disabled={!card.repeatEnabled} onChange={(event) => onChange({ ...card, repeatInterval: Math.max(1, Number(event.target.value)) })} />
+          <input type="number" min="1" value={card.repeatInterval} disabled={!card.repeatEnabled} onChange={(event) => onChange({ ...card, repeatInterval: Math.max(1, Math.floor(Number(event.target.value) || 1)) })} />
           <select value={card.repeatUnit} disabled={!card.repeatEnabled} onChange={(event) => changeRepeatUnit(event.target.value as RepeatUnit)}><option value="minute">{localize("分钟", "minutes")}</option><option value="hour">{localize("小时", "hours")}</option><option value="day">{localize("天", "days")}</option><option value="week">{localize("周", "weeks")}</option><option value="month">{localize("月", "months")}</option></select></div>
         {card.repeatEnabled && card.repeatUnit === 'week' && <div className="repeat-schedule-picker">
           <strong>{localize("每周的星期", "Weekdays")}</strong>
@@ -309,29 +247,46 @@ export function CardEditorPopover({ card, waiting, anchor, hasChildren, onChange
             </select>}
           </label>
         </div>}
+        {card.repeatEnabled && <div className="repeat-policy">
+          <label>{localize('结束日期', 'End date')}
+            <input type="date" value={endDate} onChange={event => changePolicy({ date: event.target.value || undefined })} />
+          </label>
+          <label>{localize('重复次数', 'Occurrence limit')}
+            <input type="number" min={1} max={10000} placeholder={localize('不限', 'Unlimited')}
+              value={policy.count ?? ''} onChange={event => {
+                if (event.target.validity.valid) changePolicy({ count: event.target.value ? event.target.valueAsNumber : undefined })
+              }} />
+          </label>
+          {(endDate || policy.count) && <small>{localize('从首次触发起计数，先达到的限制生效。已生成的任务保留。', 'Count from the first occurrence. The earlier limit applies. Existing tasks are kept.')}</small>}
+        </div>}
+        {card.repeatEnabled && !card.repeatPaused && (preview.length
+          ? <details className="repeat-preview"><summary>{localize('下次触发', 'Next occurrence')} {preview[0]}</summary>
+            {preview.slice(1).map((time, index) => <div key={index}>{time}</div>)}</details>
+          : endDate || policy.count ? <small>{localize("已无后续触发", "No more occurrences")}</small> : <small role="alert">{localize('没有有效的触发日期，请调整间隔或日期。', 'No valid occurrence. Adjust the interval or dates.')}</small>)}
         {card.repeatEnabled && <div className="repeat-auto-abandon-row">
           <label className="check-label"><input type="checkbox" checked={card.repeatAutoAbandonEnabled}
-            onChange={(event) => onChange({ ...card, repeatAutoAbandonEnabled: event.target.checked })} />{localize("过期自动删除", "Auto-delete overdue instances")}</label>
+            onChange={(event) => onChange({ ...card, repeatAutoAbandonEnabled: event.target.checked })} />{localize("过期自动暂停", "Auto-pause expired instances")}</label>
           {card.repeatAutoAbandonEnabled && <>
             <input type="number" min="1" value={card.repeatAutoAbandonAfter}
-              aria-label={localize("自动删除周期数", "Cycles before auto-delete")}
+              aria-label={localize("自动暂停周期数", "Cycles before auto-pause")}
               onChange={(event) => onChange({ ...card, repeatAutoAbandonAfter: Math.max(1, Math.floor(Number(event.target.value) || 1)) })} />
-            <span>{localize("个周期后删除", "cycles before deleting")}</span>
+            <span>{localize("个周期后暂停", "cycles before pausing")}</span>
           </>}
         </div>}
       </section>}
-      {card.kind !== 'note' && (hasChildren || card.repeatEnabled) && <section className="card-management-section">
+      {(hasChildren || card.repeatEnabled) && <section className="card-management-section">
         <strong>{localize("子卡片执行方式", "Subcard execution")}</strong>
-        <label className="card-child-mode">
-          <select value={card.childMode}
-            onChange={(event) => {
-              const childMode = event.target.value as ChildMode
-              onChange({ ...card, childMode })
-            }}>
-            <option value="parallel">{localize("并行 · 卡片独立开始", "Parallel · Cards start independently")}</option>
-            <option value="serial">{localize("顺序 · 按卡片排列依次开始", "Serial · Cards start in order")}</option>
-          </select>
-        </label>
+        <div className="card-status-options" role="radiogroup" aria-label={localize('子卡片执行方式', 'Subcard execution')}>
+          {(['parallel', 'serial'] as const).map(mode => (
+            <label key={mode} className={card.childMode === mode ? 'selected' : ''}
+              data-tooltip={mode === 'parallel' ? localize('子卡片独立开始', 'Subcards start independently')
+                : localize('按子卡片排列依次开始', 'Subcards start in order')}>
+              <input type="radio" name={'child-mode-' + card.id} checked={card.childMode === mode}
+                onChange={() => onChange({ ...card, childMode: mode })} />
+              <span>{mode === 'parallel' ? localize('并行', 'Parallel') : localize('顺序', 'Sequential')}</span>
+            </label>
+          ))}
+        </div>
       </section>}
       <div className="card-management-lifecycle-actions">
         <button type="button" className="card-management-menu-item danger" onClick={() => runAfterTimeValidation(() => { void confirmDelete() })}>{localize('删除卡片', 'Delete card')}</button>

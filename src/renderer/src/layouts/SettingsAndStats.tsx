@@ -1,39 +1,11 @@
 import { SettingsPage, type SettingsLocation } from '../features/settings/SettingsPage'
-import { StatisticsPage, type StatisticPeriod } from '../pages/StatisticsPage'
-import type { ActiveWorkspaceCounts, BoardState, DataManagementLocateTarget, Project } from '../../../shared/types'
-
-export type DataManagementType = '项目' | '看板' | '卡片' | '习惯' | 'Tag'
-
-export interface StatisticsViewProps {
-  statistics: {
-    habitCount: number
-    current: {
-      started: number
-      important: number
-      overdue: number
-      importantOverdue: number
-      totalCompletedCards: number
-      totalPomodoros: number
-      totalHours: number
-    }
-    today: StatisticPeriod
-    week: StatisticPeriod
-    month: StatisticPeriod
-    year: StatisticPeriod
-  }
-  projects: Project[]
-  selectedProjectIds: Set<string>
-  onProjectIdsChange: (value: Set<string>) => void
-}
-
-export function StatisticsView({ statistics, projects, selectedProjectIds, onProjectIdsChange }: StatisticsViewProps): React.JSX.Element {
-  return <StatisticsPage statistics={statistics} projects={projects} selectedProjectIds={selectedProjectIds} onProjectIdsChange={onProjectIdsChange} />
-}
+export { StatisticsPage as StatisticsView } from '../pages/StatisticsPage'
+import type { ActiveWorkspaceCounts, BoardState, DataManagementLocateTarget, DataManagementRecord } from '../../../shared/types'
 
 export interface SettingsViewProps {
   state: BoardState
   workspaceSummary: ActiveWorkspaceCounts | null
-  workspaceSummaryHidden: boolean
+  privacyHidesProjects: boolean
   workspaceSummaryError: boolean
   switching: boolean
   purchaseStatus: PurchaseStatus
@@ -49,16 +21,17 @@ export interface SettingsViewProps {
   onUseDefault(id?: string): unknown
   onDeleteWorkspace(id: string): unknown
   onOpenBoardLayoutTuner: () => void
-  onCreateTheme: () => void
+  onCreateTheme: (copyId?: string) => void
   onEditTheme: (themeId: string) => void
   onDeleteTheme: (themeId: string) => void
-  onPermanentlyDelete: (type: DataManagementType, id: string) => void
+  onPermanentlyDelete: (record: DataManagementRecord) => Promise<void>
   onShowNotice: (message: string) => void
+  onImportantNotice: (message: string) => void
 }
 
 export function SettingsView(p: SettingsViewProps): React.JSX.Element {
   const { state } = p
-  return <SettingsPage workspaceSummary={p.workspaceSummary} workspaceSummaryHidden={p.workspaceSummaryHidden}
+  return <SettingsPage workspaceSummary={p.workspaceSummary} privacyHidesProjects={p.privacyHidesProjects}
     workspaceSummaryError={p.workspaceSummaryError}
     hiddenProjectIds={p.hiddenProjectIds}
     switching={p.switching} purchaseStatus={p.purchaseStatus} onCreate={p.onCreate as (name: string, parentDirectory?: string) => Promise<DatabaseInfo | null>} onChoose={p.onChoose as () => Promise<DatabaseInfo | null>}
@@ -70,11 +43,24 @@ export function SettingsView(p: SettingsViewProps): React.JSX.Element {
     boardHeight={state.displaySettings.boardHeight} fontSize={state.displaySettings.fontSize} themeSettings={state.themeSettings}
     dockTimerEnabled={state.displaySettings.dockTimerEnabled} statusBarTimerEnabled={state.displaySettings.statusBarTimerEnabled}
     focusDurationMinutes={state.focusSettings.durationMinutes}
+    notifications={state.displaySettings.notificationPreferences}
+    onNotificationsChange={(notificationPreferences) => p.setState((current) => current ? {
+      ...current, displaySettings: { ...current.displaySettings, notificationPreferences }
+    } : current)}
+    defaultStartReminderMinutes={state.scheduleSettings.defaultStartReminderMinutes}
+    defaultDueReminderMinutes={state.scheduleSettings.defaultDueReminderMinutes}
+    onReminderDefaultChange={(key, minutes) => p.setState((current) => current ? {
+      ...current, scheduleSettings: { ...current.scheduleSettings, [key]: minutes }
+    } : current)}
     defaultStartTime={state.scheduleSettings.defaultStartTime} defaultDueTime={state.scheduleSettings.defaultDueTime}
     repeatDefaultStartTime={state.scheduleSettings.repeatDefaultStartTime}
     repeatHourlyStartMinute={state.scheduleSettings.repeatHourlyStartMinute}
     repeatHourlyDurationMinutes={state.scheduleSettings.repeatHourlyDurationMinutes}
     repeatLongDurationHours={state.scheduleSettings.repeatLongDurationHours}
+    allowFutureHabitCheckins={state.scheduleSettings.allowFutureHabitCheckins}
+    onFutureHabitCheckinsChange={allowFutureHabitCheckins => p.setState(current => current ? {
+      ...current, scheduleSettings: { ...current.scheduleSettings, allowFutureHabitCheckins }
+    } : current)}
     repeatEarlyCompletionLimit={state.scheduleSettings.repeatEarlyCompletionLimit}
     inboxShortcut={state.shortcuts.inbox} appShortcuts={state.shortcuts}
     onLanguageChange={(language) => p.setState((current) => current ? { ...current, displaySettings: { ...current.displaySettings, language } } : current)}
@@ -98,7 +84,7 @@ export function SettingsView(p: SettingsViewProps): React.JSX.Element {
     onInboxShortcutChange={(inbox) => p.setState((current) => current ? { ...current, shortcuts: { ...current.shortcuts, inbox } } : current)}
     onAppShortcutChange={(key, value) => p.setState((current) => current ? { ...current, shortcuts: { ...current.shortcuts, [key]: value } } : current)}
     locateTarget={p.dataManagementLocateTarget} requestedLocation={p.requestedLocation} onLocationChange={p.onLocationChange}
-    onPermanentlyDelete={p.onPermanentlyDelete} onShowNotice={p.onShowNotice} />
+    onPermanentlyDelete={p.onPermanentlyDelete} onShowNotice={p.onShowNotice} onImportantNotice={p.onImportantNotice} />
 }
 
 export default SettingsView

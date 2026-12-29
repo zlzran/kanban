@@ -33,6 +33,10 @@ for (const file of files) {
   const content = readFileSync(join(root, file), 'utf8')
   for (const match of content.matchAll(legacyPattern)) {
     if (compatibilityFiles.has(file)) continue
+    // Preserve existing local checkout and development profile paths.
+    if (file === 'scripts/worktree.mjs' && content.startsWith("'../Cardex-worktrees'", match.index - 4)) continue
+    if (file === 'src/main/index.ts' && content.startsWith("'Cardex-Worktrees'", match.index - 1)) continue
+    if (file === 'scripts/test-worktree-isolation.mjs' && content.startsWith("'/Cardex-Worktrees/'", match.index - 2)) continue
     const line = content.slice(0, match.index).split('\n').length
     violations.push(`${relative(root, join(root, file))}:${line}: ${match[0]}`)
   }

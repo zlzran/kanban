@@ -167,3 +167,42 @@
   & > footer { padding-block: 10px; border-top: none; }
   & > footer button { min-width: 64px; }
 }
+
+/* Naming dialogs share the same quiet field and compact action row. */
+.app-dialog-popover.project-name-dialog {
+  width: min(344px, calc(100vw - 32px));
+  padding: 18px 20px 16px;
+  gap: 14px;
+  border-radius: var(--radius-dialog);
+}
+
+.project-name-dialog .project-name-input,
+.workspace-create-popover input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: max(36px, 2.5em);
+  padding: 0 11px;
+  border: 1px solid var(--dialog-edge);
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+  font-size: var(--font-body);
+  caret-color: var(--control-primary);
+  &::placeholder { color: var(--text-muted); }
+  &:focus {
+    outline: none;
+    box-shadow: none;
+    border-color: color-mix(in srgb, var(--control-primary) 40%, var(--dialog-edge));
+    background: var(--control-surface);
+  }
+}
+
+.project-name-dialog .app-dialog-popover-actions {
+  margin-top: 2px;
+  gap: 8px;
+  & > button { min-width: 64px; }
+}
+
+/* Only keyboard navigation to an action should draw a focus ring. */
+:is(.app-dialog-popover, .card-delete-popover):focus { outline: none; }

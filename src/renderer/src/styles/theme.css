@@ -49,6 +49,14 @@ button:focus-visible { outline: var(--control-outline); outline-offset: 2px; }
  * transparent (including under Apple Glass). Components may still specialize
  * spacing and dimensions, but should not need to recreate the surface layer.
  */
+.viewport-context-menu {
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
 .app-floating-menu {
   font-size: var(--floating-menu-font-size) !important;
   border: 1px solid var(--control-border, var(--border-control));
@@ -73,8 +81,7 @@ body > .app-floating-menu {
 }
 
 /* Every hover-only hint uses this single typography contract. */
-.global-hover-tooltip,
-[data-tooltip]::after {
+.global-hover-tooltip {
   font-family: var(--hover-tooltip-font-family) !important;
   font-size: var(--hover-tooltip-font-size) !important;
   font-style: normal !important;
@@ -228,8 +235,6 @@ body > .app-floating-menu {
   .switch-control.active,
   .repeat-weekdays button.selected,
   .repeat-month-days button.selected,
-  .theme-save-row > button,
-  .theme-floating-editor > footer button.primary,
   .board-layout-tuner > footer button.primary,
   .workspace-create-popover footer button.confirm,
   .tag-tree-editor button.confirm,
@@ -245,8 +250,6 @@ body > .app-floating-menu {
 :is(
   .repeat-weekdays button.selected,
   .repeat-month-days button.selected,
-  .theme-save-row > button,
-  .theme-floating-editor > footer button.primary,
   .board-layout-tuner > footer button.primary,
   .workspace-create-popover footer button.confirm,
   .tag-tree-editor button.confirm,

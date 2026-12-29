@@ -94,8 +94,9 @@ test('task controls and list folds occupy stable slots in the shared block gutte
   assert.match(noteStyles, /ul\[data-type='taskList'\] > li > label \{ position:\s*absolute; left:\s*-23px;/)
   assert.match(noteStyles, /\.note-block-list-fold-toggle \{ position:\s*absolute; left:\s*calc\(-1 \* var\(--note-block-gutter-width\)\);/)
   assert.match(editorSource, /blockAction\.anchor\.left - 62/)
-  assert.match(editorSource, /event\.clientX < anchor\.left - 74 \|\| event\.clientX > anchor\.left \+ 12/)
-  assert.match(editorSource, /blockActionHoverTimerRef\.current = window\.setTimeout\([\s\S]*?220\)/)
+  const hover = editorSource.slice(editorSource.indexOf('const trackBlock ='), editorSource.indexOf('const clearBlock ='))
+  assert.match(hover, /setBlockAction\(\{ blockId/)
+  assert.doesNotMatch(hover, /setTimeout|requestAnimationFrame|event\.clientX > anchor\.left/)
   assert.match(noteStyles, /\.note-block-action-trigger \{[^}]*background:\s*transparent;[^}]*opacity:\s*\.56;/)
 })
 

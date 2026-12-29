@@ -1,3 +1,12 @@
+export function formatFocusTime(minutes: number): string {
+  if (!Number.isFinite(minutes) || minutes <= 0) return '0m'
+  if (minutes < 1) return '<1m'
+  const total = Math.round(minutes)
+  const hours = Math.floor(total / 60)
+  const rest = total % 60
+  return hours ? `${hours}h${rest ? ' ' + rest + 'm' : ''}` : `${rest}m`
+}
+
 export function formatDuration(milliseconds: number): string {
   const seconds = Math.max(0, Math.ceil(milliseconds / 1000))
   return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`

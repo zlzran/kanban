@@ -1,4 +1,6 @@
-import { test, expect } from './fixtures'
+import { test, expect, createTestProject } from './fixtures'
+
+test.use({ freeEdition: false })
 
 test('privacy setup requires two security questions and recovery verifies both', async ({ mainPage }) => {
   await mainPage.locator('.app-bottom-bar').hover()
@@ -56,4 +58,30 @@ test('privacy setup rejects duplicate security questions', async ({ mainPage }) 
   await dialog.getByPlaceholder('再次输入新密码').fill('privacy-test-password')
   await dialog.getByRole('button', { name: '确认' }).click()
   await expect(dialog.getByText('请选择两个不同的安全问题')).toBeVisible()
+})
+
+test('a locked startup omits private projects and unlocking restores their shells', async ({ mainPage: page }) => {
+  await createTestProject(page)
+  const tab = page.locator('.project-tab', { hasText: '测试项目' })
+  await expect(tab).toBeVisible()
+  const password = 'workspace-only-fixture'
+  const id = await page.evaluate(async secret => {
+    const project = (await window.api.loadBoards()).projects.find(item => item.title === '测试项目')!
+    await window.api.setupProjectPrivacy(secret, [
+      { questionId: 'first_school', answer: 'test school' },
+      { questionId: 'childhood_nickname', answer: 'test name' }
+    ])
+    await window.api.setProjectPrivate(project.id, true)
+    await window.api.lockProjectPrivacy()
+    return project.id
+  }, password)
+  await page.reload()
+  await page.locator('.app-bottom-bar').hover()
+  await expect(tab).toHaveCount(0)
+  expect(await page.evaluate(async id => (await window.api.loadBoards()).projects.some(p => p.id === id), id)).toBe(false)
+  await page.getByRole('button', { name: '解锁隐私空间' }).click()
+  const input = page.getByRole('dialog', { name: '解锁隐私空间' }).getByPlaceholder('当前密码')
+  await input.fill(password)
+  await input.press('Enter')
+  await expect(tab).toBeVisible()
 })

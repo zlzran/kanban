@@ -1,3 +1,9 @@
+import { calendarSlotsSQL } from './calendarSlots.generated'
+import { normalizeOverdueRange, isOverdueRange } from '../../shared/utils/overdueRange'
+import { homeMetadata } from './noteHome'
+import { randomUUID as homeBlockId } from 'node:crypto'
+import { hasNote } from './noteProjection'
+import { notificationPreferences } from '../../shared/types'
 import { deferPick, isStale, rankChoices, recommendationHistory, rememberBatch, type Choice } from './nowRecommendations'
 // Reader: load a full StoredState out of the currently-open SQLite DB.
 import { currentDatabase, parseStoredNumberArray } from './connection'
@@ -6,25 +12,24 @@ import { DEFAULT_PAGE_FILTER_SETTINGS, DEFAULT_SCHEDULE_SETTINGS, INBOX_BOARD_ID
 import type {
   BoardRow,
   CardRow,
-  ProjectRow,
   StoredCard,
   StoredFocus,
-  StoredState,
-  TagRow
+  StoredState
 } from './types'
-import { DEFAULT_CUSTOM_BOARD_LAYOUT } from '../../shared/types'
-import type { ActiveWorkspaceCounts, BoardCardPage, BoardCardPageCursor, BoardCardPageQuery, BoardShell, BoardStatistics, CalendarCardQuery, CardExecutionContext, CardHierarchyStatistics, CardHierarchySummary, CardLoadContext, CardReference, DataManagementPage, DataManagementRecord, EntityBacklink, FocusAllocationTarget, FocusStatisticsSummary, GlobalCardPage, GlobalCardPageCursor, ImportantCardQuery, NoteReferenceTarget, NoteTaskGroup, NoteTaskGroupPage, NowCandidate, NowCardPage, NowCardQuery, OverdueCardQuery, PermanentDeletionImpact, ProjectStatusCardQuery, ReferenceTargetLocation, ScheduleCardQuery, SearchFilterSettings, SearchPage, SearchPageCursor, SearchResult, SearchResultType, StoredNoteDocument, TagCardQuery, TaskStatisticsSummary } from '../../shared/types'
+import { normalizeReminderDefault, DEFAULT_CUSTOM_BOARD_LAYOUT } from '../../shared/types'
+import type { ActiveWorkspaceCounts, BoardCardPage, BoardCardPageCursor, BoardCardPageQuery, BoardShell, BoardStatistics, CalendarCardQuery, CardExecutionContext, CardHierarchyStatistics, CardHierarchySummary, CardLoadContext, CardReference, DataManagementPage, DataManagementRecord, EntityBacklink, FocusAllocationTarget, FocusStatisticsSummary, GlobalCardPage, GlobalCardPageCursor, ImportantCardQuery, NoteTaskGroupPage, NowCandidate, NowCardPage, NowCardQuery, OverdueCardQuery, PermanentDeletionImpact, ProjectStatusCardQuery, ReferenceTargetLocation, ScheduleCardQuery, SearchFilterSettings, SearchPage, SearchPageCursor, SearchResult, SearchResultType, StoredNoteDocument, TagCardQuery, TaskStatisticsSummary } from '../../shared/types'
 import { parseNoteBlockDocument } from '../../shared/utils/noteBlocks'
 import { normalizeVisitHistory } from './visitHistory'
 
 export function loadNoteDocument(noteId: unknown): StoredNoteDocument {
   if (typeof noteId !== 'string' || !noteId) throw new TypeError('Invalid note id')
   const target = currentDatabase()
-  const card = target.prepare('SELECT content, updated_at, card_type, kind FROM cards WHERE id = ?').get(noteId) as {
-    content: string; updated_at: string; card_type: string; kind: string
-  } | undefined
-  if (!card || card.card_type !== 'note' && card.kind !== 'note') {
-    throw new Error('The note could not be found')
+  if (!hasNote(target, noteId)) {
+    const home = homeMetadata(target, noteId)
+    if (!home) throw new Error('The note could not be found')
+    return { noteId, format: 'blocks_v1', schemaVersion: 1, revision: 0, updatedAt: home.updatedAt,
+      markdownProjection: '', plainTextProjection: '',
+      document: { version: 1, documentId: noteId, blocks: [{ id: homeBlockId(), type: 'paragraph' }] } }
   }
   const row = target.prepare(`SELECT format, schema_version, document_json, markdown_projection,
     plain_text_projection, revision, updated_at FROM note_documents WHERE note_id = ?`).get(noteId) as {
@@ -42,67 +47,6 @@ export function loadNoteDocument(noteId: unknown): StoredNoteDocument {
     revision: Math.max(0, Number(row.revision) || 0),
     updatedAt: row.updated_at
   }
-}
-
-export function searchNoteReferenceTargets(queryValue: unknown, limitValue: unknown): NoteReferenceTarget[] {
-  if (typeof queryValue !== 'string') throw new TypeError('Invalid reference query')
-  const query = queryValue.trim()
-  const limit = Math.min(30, Math.max(1, Math.floor(Number(limitValue) || 12)))
-  const blockLimit = Math.max(1, Math.ceil(limit / 2))
-  if (!query) return []
-  const target = currentDatabase()
-  const blocks = query.length >= 3 ? target.prepare(`
-    SELECT f.block_id, f.note_id, nb.text_preview, nb.block_name, c.title,
-      trim(COALESCE(p.title || ' / ', '') || kb.title || ' / ' || c.title) AS path
-    FROM note_blocks_fts f
-    JOIN note_blocks nb ON nb.block_id = f.block_id
-    JOIN cards c ON c.id = f.note_id
-    JOIN boards kb ON kb.id = c.board_id
-    LEFT JOIN projects p ON p.id = kb.project_id
-    WHERE note_blocks_fts MATCH ?
-      AND c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL
-    ORDER BY rank LIMIT ?
-  `).all(`"${query.replaceAll('"', '""')}"`, blockLimit) as unknown as Array<{
-    block_id: string; note_id: string; text_preview: string; block_name: string; title: string; path: string
-  }> : target.prepare(`
-    SELECT nb.block_id, nb.note_id, nb.text_preview, nb.block_name, c.title,
-      trim(COALESCE(p.title || ' / ', '') || kb.title || ' / ' || c.title) AS path
-    FROM note_blocks nb JOIN cards c ON c.id = nb.note_id
-    JOIN boards kb ON kb.id = c.board_id
-    LEFT JOIN projects p ON p.id = kb.project_id
-    WHERE (nb.text_preview LIKE ? ESCAPE '\\' OR nb.block_name LIKE ? ESCAPE '\\'
-      OR nb.aliases_json LIKE ? ESCAPE '\\' OR nb.memo LIKE ? ESCAPE '\\')
-      AND c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL
-    ORDER BY c.updated_at DESC, nb.note_id, nb.sort LIMIT ?
-  `).all(...Array(4).fill(`%${query.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}%`), blockLimit) as unknown as Array<{
-    block_id: string; note_id: string; text_preview: string; block_name: string; title: string; path: string
-  }>
-  const results: NoteReferenceTarget[] = blocks.map((row) => ({
-    targetType: 'note_block', targetId: row.block_id, noteId: row.note_id,
-    title: row.block_name || row.title, preview: row.text_preview, path: row.path
-  }))
-  if (results.length < limit) {
-    const cards = target.prepare(`
-      SELECT c.id, c.title, c.content, c.card_type,
-        trim(COALESCE(p.title || ' / ', '') || kb.title || ' / ' || c.title) AS path
-      FROM cards_fts f JOIN cards c ON c.rowid = f.rowid
-      JOIN boards kb ON kb.id = c.board_id
-      LEFT JOIN projects p ON p.id = kb.project_id
-      WHERE cards_fts MATCH ? AND c.deleted_at IS NULL AND c.lifecycle_status = 'normal'
-        AND c.note_archived_at IS NULL AND c.status <> 'deleted'
-      ORDER BY c.updated_at DESC LIMIT ?
-    `).all(`"${query.replaceAll('"', '""')}"`, limit - results.length) as unknown as Array<{
-      id: string; title: string; content: string; card_type: string; path: string
-    }>
-    results.push(...cards.map((row) => ({
-      targetType: row.card_type === 'note' ? 'note' as const : 'card' as const,
-      targetId: row.id,
-      noteId: row.card_type === 'note' ? row.id : null,
-      title: row.title,
-      preview: row.content.slice(0, 180), path: row.path
-    })))
-  }
-  return results
 }
 
 export function loadEntityBacklinks(targetTypeValue: unknown, targetIdValue: unknown): EntityBacklink[] {
@@ -160,13 +104,13 @@ export function storedCardFromRow(row: CardRow & { direct_child_count?: number }
     dueAt: Boolean(row.repeat_enabled) ? null : row.due_at,
     triggerAt: row.trigger_at || (row.repeat_instance ? row.due_at : null),
     availableAt: Boolean(row.repeat_enabled) ? null : row.available_at,
-    startedAt: row.started_at || (row.status === 'in_progress' ? row.created_at : null),
+    startedAt: row.started_at || (row.card_type !== 'note' && row.kind !== 'note' && row.status === 'in_progress' ? row.created_at : null),
     repeatEnabled: Boolean(row.repeat_enabled),
     repeatPaused: Boolean(row.repeat_enabled) && Boolean(row.repeat_paused),
     repeatPausedAt: Boolean(row.repeat_enabled) && row.repeat_paused ? row.repeat_paused_at : null,
     repeatInstance: Boolean(row.repeat_instance),
     isDirectory: Boolean(row.is_directory) || Boolean(row.repeat_enabled), repeatInterval: row.repeat_interval,
-    repeatUnit: row.repeat_unit, repeatStart: row.repeat_start,
+    repeatUnit: row.repeat_unit, repeatStart: row.repeat_start, repeatPolicy: row.repeat_policy ?? null,
     repeatWeekdays: parseStoredNumberArray(row.repeat_weekdays, 0, 6),
     repeatMonthDays: parseStoredNumberArray(row.repeat_month_days, 1, 31),
     repeatAutoAbandonEnabled: Boolean(row.repeat_auto_abandon_enabled),
@@ -184,6 +128,7 @@ export function storedCardFromRow(row: CardRow & { direct_child_count?: number }
     pomodoroCount: row.pomodoro_count, createdAt: row.created_at, updatedAt: row.updated_at,
     recordVersion: Math.max(1, Number(row.record_version) || 1),
     syncRevision: Math.max(0, Number(row.sync_revision) || 0),
+    reminderCount: Number(row.reminder_count) || 0,
     referenceCount: Math.max(0, Number(row.reference_count) || 0),
     ...(row.direct_child_count === undefined ? {} : { directChildCount: Math.max(0, Number(row.direct_child_count) || 0) })
   }
@@ -229,9 +174,9 @@ export function resolveReferenceTarget(targetTypeValue: unknown, targetIdValue: 
     JOIN boards b ON b.id = c.board_id
     LEFT JOIN projects p ON p.id = b.project_id
     LEFT JOIN note_blocks nb ON ? = 'note_block' AND nb.note_id = c.id AND nb.block_id = ?
-    WHERE c.id = CASE WHEN ? = 'note_block' THEN nb.note_id ELSE ? END
+    WHERE c.id = CASE WHEN ? = 'note_block' THEN (SELECT note_id FROM note_blocks WHERE block_id = ?) ELSE ? END
       AND (? <> 'note_block' OR nb.block_id IS NOT NULL)
-    LIMIT 1`).get(targetType, targetIdValue, targetType, targetIdValue, targetType) as Record<string, unknown> | undefined
+    LIMIT 1`).get(targetType, targetIdValue, targetType, targetIdValue, targetIdValue, targetType) as Record<string, unknown> | undefined
   if (!row) return null
   const deleted = Boolean(row.deleted_at || row.project_deleted_at) || row.lifecycle_status === 'deleted' || row.board_status === 'deleted'
   const archived = !deleted && (Boolean(row.note_archived_at || row.project_archived_at) || row.lifecycle_status === 'archived' || row.board_status === 'archived')
@@ -286,16 +231,11 @@ export function loadStartupState(): StartupState {
   return { focus, displaySettings: { language, dockTimerEnabled, statusBarTimerEnabled }, shortcuts }
 }
 
-function loadWorkspaceShellState(): StoredState {
+type WorkspaceCatalog = import('../../application/kernel/contracts').KernelWorkspaceCatalog
+
+function loadWorkspaceShellState({ projects, tags }: WorkspaceCatalog): StoredState {
   const target = currentDatabase()
-  const projectRows = target.prepare(`
-    SELECT id, title, title_auto_generated, color, sort, focus_minutes, pomodoro_count, record_version, sync_revision, created_at, updated_at, deleted_at, archived_at
-    FROM projects ORDER BY sort, id
-  `).all() as unknown as ProjectRow[]
-  const tagRows = target.prepare(`
-    SELECT id, title, title_auto_generated, parent_id, sort, record_version, sync_revision, created_at, updated_at, deleted_at FROM tags ORDER BY parent_id, sort, id
-  `).all() as unknown as TagRow[]
-  const deferredProjectIds = projectRows.filter((row) => Boolean(row.archived_at || row.deleted_at)).map((row) => row.id)
+  const deferredProjectIds = projects.filter(row => row.archivedAt || row.deletedAt).map(row => row.id)
   const focusRow = target.prepare("SELECT value_json FROM app_state WHERE key = 'focus'").get() as { value_json: string } | undefined
   const displaySettingsRow = target.prepare("SELECT value_json FROM app_state WHERE key = 'display_settings'").get() as { value_json: string } | undefined
   const boardDisplaySettingsRow = target.prepare("SELECT value_json FROM app_state WHERE key = 'board_display_settings'").get() as { value_json: string } | undefined
@@ -320,13 +260,16 @@ function loadWorkspaceShellState(): StoredState {
   let fontSize: 'small' | 'medium' | 'large' | 'extra-large' = 'medium'
   let dockTimerEnabled = true
   let statusBarTimerEnabled = true
+  let notifications = notificationPreferences()
   let inAppFocusBannerEnabled = true
   let language: StoredState['displaySettings']['language'] = 'zh-CN'
   let boardDisplaySettings: StoredState['boardDisplaySettings'] = {}
   let tagViewSettings: StoredState['tagViewSettings'] = {}
   let themeSettings = normalizeStoredThemeSettings(null)
   let shortcuts = normalizeShortcuts(null)
-  let lastProjectId: string | null = navigationRow ? null : projectRows.find((row) => !row.deleted_at)?.id || null
+  let closedProjectIds: string[] = []
+  let pinnedProjectIds: string[] = []
+  let lastProjectId: string | null = navigationRow ? null : projects.find((row) => !row.deletedAt)?.id || null
   let lastView: StoredState['lastView'] = 'boards'
   let focusDurationMinutes = 60
   let scheduleSettings: StoredState['scheduleSettings'] = { ...DEFAULT_SCHEDULE_SETTINGS }
@@ -352,7 +295,7 @@ function loadWorkspaceShellState(): StoredState {
     assignmentDestinations = { ...(systemInbox ? { systemInbox } : {}), projects }
   } catch { assignmentDestinations = undefined }
   try {
-    const stored = displaySettingsRow ? JSON.parse(displaySettingsRow.value_json) as { language?: unknown; boardColumns?: unknown; boardWidth?: unknown; customBoardLayoutEnabled?: unknown; customBoardLayout?: Partial<typeof DEFAULT_CUSTOM_BOARD_LAYOUT>; boardHeight?: unknown; fontSize?: unknown; dockTimerEnabled?: unknown; statusBarTimerEnabled?: unknown; inAppFocusBannerEnabled?: unknown } : null
+    const stored = displaySettingsRow ? JSON.parse(displaySettingsRow.value_json) as { language?: unknown; boardColumns?: unknown; boardWidth?: unknown; customBoardLayoutEnabled?: unknown; customBoardLayout?: Partial<typeof DEFAULT_CUSTOM_BOARD_LAYOUT>; boardHeight?: unknown; fontSize?: unknown; dockTimerEnabled?: unknown; statusBarTimerEnabled?: unknown; notificationPreferences?: unknown; inAppFocusBannerEnabled?: unknown } : null
     language = stored?.language === 'en' ? 'en' : 'zh-CN'
     boardColumns = stored?.boardColumns === 'auto' ? 'auto' : Math.min(8, Math.max(3, Number(stored?.boardColumns) || 4))
     const width = (stored as { boardWidth?: unknown } | null)?.boardWidth
@@ -373,6 +316,7 @@ function loadWorkspaceShellState(): StoredState {
     if (size === 'small' || size === 'medium' || size === 'large' || size === 'extra-large') fontSize = size
     dockTimerEnabled = stored?.dockTimerEnabled !== false
     statusBarTimerEnabled = stored?.statusBarTimerEnabled !== false
+    notifications = notificationPreferences(stored?.notificationPreferences)
     inAppFocusBannerEnabled = stored?.inAppFocusBannerEnabled !== false
   } catch { boardColumns = 4 }
   try {
@@ -460,10 +404,10 @@ function loadWorkspaceShellState(): StoredState {
         : {}
       const requestedActiveId = typeof value.activeViewId === 'string' ? value.activeViewId : value.enabled === true ? views[0]?.id || null : null
       let taskViewPinned = value.taskViewPinned !== false
-      const statusViewPinned = value.statusViewPinned !== false
-      const notesViewPinned = value.notesViewPinned !== false
+      const statusViewPinned = value.statusViewPinned === true
+      const notesViewPinned = value.notesViewPinned === true
       if (!taskViewPinned && !statusViewPinned && !notesViewPinned) taskViewPinned = true
-      if (!views.length && requestedActiveId !== STATUS_VIEW_ID && requestedActiveId !== NOTES_VIEW_ID && value.projectInboxVisible !== false && taskViewPinned && statusViewPinned && notesViewPinned && value.notesHideEmptyContainers !== true && !statusViewBoardOrder.length && !Object.keys(statusViewBoardHeights).length) return []
+      if (!views.length && requestedActiveId !== STATUS_VIEW_ID && requestedActiveId !== NOTES_VIEW_ID && value.projectInboxVisible !== false && taskViewPinned && !statusViewPinned && !notesViewPinned && value.notesHideEmptyContainers !== true && !statusViewBoardOrder.length && !Object.keys(statusViewBoardHeights).length) return []
       return [[projectId, {
         activeViewId: requestedActiveId === STATUS_VIEW_ID || requestedActiveId === NOTES_VIEW_ID || views.some((view) => view.id === requestedActiveId) ? requestedActiveId : null,
         projectInboxVisible: value.projectInboxVisible !== false,
@@ -483,7 +427,9 @@ function loadWorkspaceShellState(): StoredState {
     themeSettings = normalizeStoredThemeSettings(themeSettingsRow ? JSON.parse(themeSettingsRow.value_json) : null)
   } catch { themeSettings = normalizeStoredThemeSettings(null) }
   try {
-    const stored = navigationRow ? JSON.parse(navigationRow.value_json) as { lastProjectId?: unknown; lastView?: unknown } : null
+    const stored = navigationRow ? JSON.parse(navigationRow.value_json) as { lastProjectId?: unknown; lastView?: unknown; closedProjectIds?: unknown; pinnedProjectIds?: unknown } : null
+    if (Array.isArray(stored?.closedProjectIds)) closedProjectIds = stored.closedProjectIds.filter(id => typeof id === 'string')
+    if (Array.isArray(stored?.pinnedProjectIds)) pinnedProjectIds = stored.pinnedProjectIds.filter(id => typeof id === 'string')
     if (typeof stored?.lastProjectId === 'string' && stored.lastProjectId) lastProjectId = stored.lastProjectId
     if (isPersistedAppView(stored?.lastView)) lastView = stored.lastView
   } catch { lastProjectId = null; lastView = 'boards' }
@@ -497,6 +443,9 @@ function loadWorkspaceShellState(): StoredState {
       typeof candidate === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(candidate) ? candidate : fallback
     const requestedRepeatEarlyCompletionLimit = Number(stored?.repeatEarlyCompletionLimit)
     scheduleSettings = {
+      allowFutureHabitCheckins: stored?.allowFutureHabitCheckins === true,
+      defaultStartReminderMinutes: normalizeReminderDefault(stored?.defaultStartReminderMinutes),
+      defaultDueReminderMinutes: normalizeReminderDefault(stored?.defaultDueReminderMinutes),
       defaultStartTime: normalizeTime(stored?.defaultStartTime, DEFAULT_SCHEDULE_SETTINGS.defaultStartTime),
       defaultDueTime: normalizeTime(stored?.defaultDueTime, DEFAULT_SCHEDULE_SETTINGS.defaultDueTime),
       repeatDefaultStartTime: normalizeTime(stored?.repeatDefaultStartTime, DEFAULT_SCHEDULE_SETTINGS.repeatDefaultStartTime),
@@ -522,12 +471,12 @@ function loadWorkspaceShellState(): StoredState {
     const rawSettingsLocation = stored?.settingsLocation
     const settingsTab = rawSettingsLocation?.tab === 'data' || rawSettingsLocation?.tab === 'sync'
       || rawSettingsLocation?.tab === 'display' || rawSettingsLocation?.tab === 'shortcuts'
-      || rawSettingsLocation?.tab === 'card' || rawSettingsLocation?.tab === 'system'
+      || rawSettingsLocation?.tab === 'card' || rawSettingsLocation?.tab === 'reminders' || rawSettingsLocation?.tab === 'system'
       ? rawSettingsLocation.tab : 'data'
     const settingsLocation: StoredState['pageFilterSettings']['settingsLocation'] = {
       tab: settingsTab,
       ...(settingsTab === 'data' ? {
-        dataTab: rawSettingsLocation?.dataTab === 'deleted' ? 'deleted' : 'archived'
+        dataTab: rawSettingsLocation?.dataTab === 'deleted' || rawSettingsLocation?.dataTab === 'archived' || rawSettingsLocation?.dataTab === 'cloud' ? rawSettingsLocation.dataTab : 'workspace'
       } : {})
     }
     const legacyTagStatus = (stored as (typeof stored & { tagCardStatus?: unknown }))?.tagCardStatus
@@ -618,6 +567,7 @@ function loadWorkspaceShellState(): StoredState {
       },
       calendarFlaggedOnly: stored?.calendarFlaggedOnly === true,
       scheduleFlaggedOnly: stored?.scheduleFlaggedOnly === true,
+      overdueRange: normalizeOverdueRange(stored?.overdueRange),
       overdueFlaggedOnly: stored?.overdueFlaggedOnly === true,
       importantProjectIds: normalizeIds(stored?.importantProjectIds),
       selectedTagId: typeof stored?.selectedTagId === 'string' && stored.selectedTagId ? stored.selectedTagId : null,
@@ -689,12 +639,17 @@ function loadWorkspaceShellState(): StoredState {
     deferredHydrationVersion: 0,
     focus,
     focusRecords: [],
-    lastProjectId,
+    lastProjectId, closedProjectIds, pinnedProjectIds,
     lastView,
     boardDisplaySettings,
+    tagPreferences: (() => {
+      const row = target.prepare("SELECT value_json FROM app_state WHERE key = 'tag_preferences'").get() as { value_json: string } | undefined
+      try { return Object.fromEntries(Object.entries(JSON.parse(row?.value_json ?? '{}')).filter(([, v]) => typeof v === 'string')) as Record<string,string> }
+      catch { return {} }
+    })(),
     tagViewSettings,
     themeSettings,
-    displaySettings: { language, boardColumns, boardWidth, customBoardLayoutEnabled, customBoardLayout, boardHeight, fontSize, dockTimerEnabled, statusBarTimerEnabled, inAppFocusBannerEnabled },
+    displaySettings: { language, boardColumns, boardWidth, customBoardLayoutEnabled, customBoardLayout, boardHeight, fontSize, dockTimerEnabled, statusBarTimerEnabled, inAppFocusBannerEnabled, notificationPreferences: notifications },
     inboxSettings,
     importantSettings,
     pageFilterSettings,
@@ -704,21 +659,27 @@ function loadWorkspaceShellState(): StoredState {
     noteTaskDestination,
     assignmentDestinations,
     visitHistory: normalizeVisitHistory(visitHistoryRow ? (() => { try { return JSON.parse(visitHistoryRow.value_json) as unknown } catch { return [] } })() : []),
-    projects: projectRows.map((row) => ({
-      id: row.id, title: row.title, titleAutoGenerated: Boolean(row.title_auto_generated), color: row.color, sort: row.sort,
-      focusMinutes: Number(row.focus_minutes) || 0, pomodoroCount: Number(row.pomodoro_count) || 0,
-      createdAt: row.created_at, updatedAt: row.updated_at, deletedAt: row.deleted_at, archivedAt: row.archived_at,
-      recordVersion: Math.max(1, Number(row.record_version) || 1), syncRevision: Math.max(0, Number(row.sync_revision) || 0)
-    })),
-    tags: tagRows.map((row) => ({
-      id: row.id, title: row.title, titleAutoGenerated: Boolean(row.title_auto_generated), parentId: row.parent_id, sort: row.sort, createdAt: row.created_at, updatedAt: row.updated_at, deletedAt: row.deleted_at,
-      recordVersion: Math.max(1, Number(row.record_version) || 1), syncRevision: Math.max(0, Number(row.sync_revision) || 0)
-    })),
+    projects,
+    tags,
     boards: []
   }
 }
 
-export function loadProjectBoardShells(projectId: unknown): BoardShell[] {
+// Home documents use the note transport but never contribute cards to the UI.
+// Home documents are persisted items, never compact occurrences. Avoid
+// materializing the full cards view for each correlated shell count.
+function itemIndexTable(db = currentDatabase()): 'ys_owned_items' | 'workspace_items' | 'cards' {
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='ys_owned_items'").get()) return 'ys_owned_items'
+  return db.prepare("SELECT 1 FROM sqlite_schema WHERE name='workspace_items'").get() ? 'workspace_items' : 'cards'
+}
+const visibleCardCount = () => `COALESCE(m.active_card_count, 0) - (SELECT COUNT(*) FROM ${itemIndexTable()} home
+  WHERE home.id GLOB 'ys-home-v1:*' AND home.board_id=b.id AND home.deleted_at IS NULL
+    AND home.lifecycle_status='normal' AND home.status<>'deleted' AND home.note_archived_at IS NULL)`
+const visibleRootCount = () => `COALESCE(m.active_root_count, 0) - EXISTS(SELECT 1 FROM ${itemIndexTable()} home
+  WHERE home.id='ys-home-v1:kanban:'||b.id AND home.parent_id IS NULL AND home.deleted_at IS NULL
+    AND home.lifecycle_status='normal' AND home.status<>'deleted' AND home.note_archived_at IS NULL)`
+
+export function loadProjectBoardShells(projectId: unknown, onlyBoardId?: string): BoardShell[] {
   // The system inbox deliberately uses an empty project id. Reject non-string
   // input, but keep '' as a valid, explicit scope rather than treating it as
   // a missing project identifier.
@@ -728,13 +689,13 @@ export function loadProjectBoardShells(projectId: unknown): BoardShell[] {
       b.color, b.sort, b.height, b.execution_mode, b.focus_minutes, b.pomodoro_count,
       b.filter_pending, b.filter_staged, b.filter_in_progress, b.filter_done, b.filter_abandoned, b.filter_deleted,
       b.record_version, b.sync_revision, b.created_at, b.updated_at, b.deleted_at,
-      COALESCE(m.active_card_count, 0) AS card_count,
-      COALESCE(m.active_root_count, 0) AS root_card_count
+      ${visibleCardCount()} AS card_count,
+      ${visibleRootCount()} AS root_card_count
     FROM boards b
     LEFT JOIN board_card_metrics m ON m.board_id = b.id
-    WHERE b.project_id = ? AND b.status = 'active'
+    WHERE b.project_id = ? AND b.status = 'active' ${onlyBoardId ? 'AND b.id = ?' : ''}
     ORDER BY b.sort, b.id
-  `).all(projectId) as unknown as Array<BoardRow & { card_count: number; root_card_count: number }>
+  `).all(projectId, ...(onlyBoardId ? [onlyBoardId] : [])) as unknown as Array<BoardRow & { card_count: number; root_card_count: number }>
   return rows.map((row) => ({
     id: row.id,
     projectId: row.project_id,
@@ -786,6 +747,23 @@ export function loadKanbanRecordVersion(kanbanId: unknown): number | null {
   return row ? Math.max(1, Number(row.record_version) || 1) : null
 }
 
+// One bounded routing read, independent of descendant count. The Go transaction
+// must still recheck entity type, note binding and version before committing.
+export function loadBatchTaskTargets(ids: string[]): Map<string, { version: number; ordinary: boolean }> {
+  if (!ids.length) return new Map()
+  if (ids.length > 1000) throw new TypeError('Invalid batch size')
+  const rows = currentDatabase().prepare(`
+    SELECT id, record_version, is_directory, card_type FROM cards
+    WHERE id IN (SELECT value FROM json_each(?))
+      AND kind <> 'note' AND COALESCE(card_type, 'task') IN ('task','directory')
+      AND repeat_enabled=0 AND repeat_instance=0 AND generated_by_rule_id IS NULL
+      AND (source_note_block_id IS NULL OR source_note_missing<>0)
+  `).all(JSON.stringify(ids)) as Array<{ id: string; record_version: number; is_directory: number; card_type: string }>
+  return new Map(rows.map(row => [row.id, {
+    version: row.record_version, ordinary: !row.is_directory && row.card_type !== 'directory'
+  }]))
+}
+
 export interface CardKernelMutationMetadata {
   recordVersion: number
   ordinaryTask: boolean
@@ -805,24 +783,13 @@ export function loadCardKernelMutationMetadata(cardId: unknown): CardKernelMutat
   const row = currentDatabase().prepare(`
     SELECT record_version, kind, card_type, repeat_enabled, repeat_instance, is_directory, generated_by_rule_id,
       board_id, parent_id, sort, status, lifecycle_status, deleted_at,
-      NOT EXISTS (
-        WITH RECURSIVE branch(id,path) AS (
-          SELECT id,','||id||',' FROM cards WHERE id = ?
-          UNION ALL
-          SELECT child.id,branch.path||child.id||',' FROM cards child JOIN branch
-            ON child.parent_id=branch.id OR child.generated_by_rule_id=branch.id
-          WHERE instr(branch.path,','||child.id||',')=0
-        )
-        SELECT 1 FROM cards descendant JOIN branch ON branch.id=descendant.id
-        WHERE COALESCE(descendant.card_type, CASE WHEN descendant.kind='note' THEN 'note' ELSE 'task' END)
-          NOT IN ('task','note','directory','recurrence_rule')
-      ) AS permanently_deletable
+      note_archived_at
     FROM cards WHERE id = ?
-  `).get(cardId, cardId) as {
+  `).get(cardId) as {
     record_version: number; kind: string; card_type: string | null; repeat_enabled: number
     repeat_instance: number; is_directory: number; generated_by_rule_id: string | null
     board_id: string; parent_id: string | null; sort: number; status: string; lifecycle_status: string; deleted_at: string | null
-    permanently_deletable: number
+    note_archived_at: string | null
   } | undefined
   if (!row) return null
   return {
@@ -838,11 +805,8 @@ export function loadCardKernelMutationMetadata(cardId: unknown): CardKernelMutat
       && !row.repeat_instance && !row.generated_by_rule_id,
     recurrenceInstance: row.kind !== 'note' && row.card_type === 'task' && !row.repeat_enabled
       && Boolean(row.repeat_instance) && Boolean(row.generated_by_rule_id),
-    restorable: (!row.card_type || row.card_type === 'task' || row.card_type === 'note'
-      || row.card_type === 'directory' || row.card_type === 'recurrence_rule')
-      && (row.status === 'deleted' || row.lifecycle_status === 'deleted' || Boolean(row.deleted_at)),
-    permanentlyDeletable: Boolean(row.permanently_deletable)
-      && (row.status === 'deleted' || row.lifecycle_status === 'deleted' || Boolean(row.deleted_at))
+    restorable: row.status === 'deleted' || row.lifecycle_status !== 'normal' || Boolean(row.deleted_at || row.note_archived_at),
+    permanentlyDeletable: row.status === 'deleted' || row.lifecycle_status !== 'normal' || Boolean(row.deleted_at || row.note_archived_at)
   }
 }
 
@@ -933,7 +897,7 @@ export function loadBoardCardPage(boardId: unknown, cursorValue: unknown, limitV
   const query = parseBoardCardPageQuery(queryValue)
   const qualification = cardPageQualification(query, 'c', 'b')
   const childQualification = cardPageQualification(query, 'child', 'b')
-  const activePredicate = "c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.status <> 'deleted' AND c.note_archived_at IS NULL"
+  const activePredicate = "c.id NOT GLOB 'ys-home-v1:*' AND c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.status <> 'deleted' AND c.note_archived_at IS NULL"
   const rootRows = currentDatabase().prepare(`
     SELECT c.id, c.sort FROM cards c JOIN boards b ON b.id = c.board_id
     WHERE c.board_id = ? AND c.parent_id IS NULL AND ${activePredicate}
@@ -950,20 +914,30 @@ export function loadBoardCardPage(boardId: unknown, cursorValue: unknown, limitV
     SELECT COUNT(*) AS count FROM cards c JOIN boards b ON b.id = c.board_id
     WHERE c.board_id = ? AND c.parent_id IS NULL AND ${activePredicate} ${qualification.sql}
   `).get(boardId, ...qualification.params) as { count: number } | undefined : currentDatabase().prepare(`
-    SELECT active_root_count AS count FROM board_card_metrics WHERE board_id = ?
+    SELECT ${visibleRootCount()} AS count FROM boards b LEFT JOIN board_card_metrics m ON m.board_id=b.id WHERE b.id = ?
   `).get(boardId) as { count: number } | undefined
   if (!pageRoots.length) return { boardId, cards: [], rootCount: Number(rootCountRow?.count) || 0, nextCursor: null }
 
   const placeholders = pageRoots.map(() => '?').join(', ')
+  // On startup count ordinary children by parent and compact children by
+  // run range. A correlated scan of the union view builds a temporary index
+  // over the entire workspace. Filtered pages still need the effective fields.
+  const rootIds = pageRoots.map(row => row.id)
+  const childTable = query ? 'cards' : itemIndexTable()
+  const compactCount = !query && currentDatabase().prepare("SELECT 1 FROM sqlite_schema WHERE name='ys_slots'").get()
+    ? ` + (SELECT COUNT(*) FROM ys_runs run CROSS JOIN ys_slots slot
+        WHERE run.rule=c.id AND slot.id BETWEEN run.lo AND run.hi AND slot.batch=run.seq)`
+    : ''
   const cardRows = currentDatabase().prepare(`
-    SELECT c.*,
-      (SELECT COUNT(*) FROM cards child WHERE child.parent_id = c.id
+    SELECT c.*, (SELECT COUNT(*) FROM reminders r WHERE r.card_id = c.id) AS reminder_count,
+      (SELECT COUNT(*) FROM ${childTable} child WHERE child.id NOT GLOB 'ys-home-v1:*' AND child.parent_id = c.id
+        ${query ? `AND child.parent_id IN (${placeholders})` : ''}
         AND child.deleted_at IS NULL AND child.lifecycle_status = 'normal'
         AND child.status <> 'deleted' AND child.note_archived_at IS NULL
-        ${childQualification.sql}) AS direct_child_count
+        ${childQualification.sql})${compactCount} AS direct_child_count
     FROM cards c JOIN boards b ON b.id = c.board_id WHERE c.id IN (${placeholders})
     ORDER BY c.sort, c.id
-  `).all(...childQualification.params, ...pageRoots.map((row) => row.id)) as unknown as CardRow[]
+  `).all(...(query ? rootIds : []), ...childQualification.params, ...rootIds) as unknown as CardRow[]
   const tagIdsByCard = new Map<string, string[]>()
   for (let offset = 0; offset < cardRows.length; offset += 400) {
     const ids = cardRows.slice(offset, offset + 400).map((row) => row.id)
@@ -981,65 +955,6 @@ export function loadBoardCardPage(boardId: unknown, cursorValue: unknown, limitV
   }
 }
 
-export function loadNoteTaskGroups(boardIdValue: unknown, nowValue: unknown): NoteTaskGroup[] {
-  if (typeof boardIdValue !== 'string' || !boardIdValue) throw new TypeError('Invalid kanban id')
-  const now = typeof nowValue === 'string' && !Number.isNaN(Date.parse(nowValue)) ? nowValue : new Date().toISOString()
-  const db = currentDatabase()
-  // Older workspaces can share the current schema version without this optional index.
-  const indexHint = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND tbl_name='cards' AND name='idx_cards_notes_by_board'").get()
-    ? 'INDEXED BY idx_cards_notes_by_board' : ''
-  return (db.prepare(`
-    WITH RECURSIVE bound_roots AS (
-      SELECT task.id AS root_id, task.id, task.source_note_id AS note_id
-      FROM cards note ${indexHint}
-      CROSS JOIN cards task ON task.source_note_id = note.id
-      WHERE note.board_id = ? AND (note.card_type = 'note' OR note.kind = 'note')
-        AND task.source_note_missing = 0
-        AND task.deleted_at IS NULL AND task.lifecycle_status = 'normal'
-        AND task.status <> 'deleted' AND task.note_archived_at IS NULL
-        AND note.deleted_at IS NULL AND note.lifecycle_status = 'normal'
-        AND note.status <> 'deleted' AND note.note_archived_at IS NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM cards parent
-          WHERE parent.id = task.parent_id AND parent.source_note_id = task.source_note_id
-            AND parent.source_note_missing = 0 AND parent.deleted_at IS NULL
-            AND parent.lifecycle_status = 'normal' AND parent.status <> 'deleted'
-            AND parent.note_archived_at IS NULL
-        )
-    ), branch(root_id, id, note_id, path) AS (
-      SELECT root_id, id, note_id, ',' || id || ',' FROM bound_roots
-      UNION ALL
-      SELECT branch.root_id, child.id, branch.note_id, branch.path || child.id || ','
-      FROM branch JOIN cards child ON child.parent_id = branch.id
-      WHERE child.deleted_at IS NULL AND child.lifecycle_status = 'normal'
-        AND child.status <> 'deleted' AND child.note_archived_at IS NULL
-        AND instr(branch.path, ',' || child.id || ',') = 0
-    )
-    SELECT note.id AS note_id, note.board_id, note.title, note.title_auto_generated,
-      COUNT(DISTINCT branch.root_id) AS direct_child_count,
-      COUNT(DISTINCT branch.id) AS descendant_count,
-      COUNT(DISTINCT CASE WHEN entity.status = 'done' THEN branch.id END) AS completed_count,
-      COUNT(DISTINCT CASE WHEN entity.status NOT IN ('done','abandoned','deleted')
-        AND entity.due_at IS NOT NULL AND entity.due_at < ? THEN branch.id END) AS overdue_count
-    FROM branch
-    CROSS JOIN cards note ON note.id = branch.note_id
-    CROSS JOIN cards entity ON entity.id = branch.id
-    GROUP BY note.id, note.board_id, note.title, note.title_auto_generated, note.sort
-    HAVING COUNT(DISTINCT CASE WHEN entity.status NOT IN ('done','abandoned','deleted') THEN branch.id END) > 0
-    ORDER BY note.sort, note.id
-  `).all(boardIdValue, now) as Array<{
-    note_id: string; board_id: string; title: string; title_auto_generated: number
-    direct_child_count: number; descendant_count: number; completed_count: number; overdue_count: number
-  }>).map((row) => ({
-    noteId: row.note_id, boardId: row.board_id, title: row.title,
-    titleAutoGenerated: Boolean(row.title_auto_generated),
-    directChildCount: Math.max(0, Number(row.direct_child_count) || 0),
-    descendantCount: Math.max(0, Number(row.descendant_count) || 0),
-    completedDescendantCount: Math.max(0, Number(row.completed_count) || 0),
-    overdueDescendantCount: Math.max(0, Number(row.overdue_count) || 0)
-  }))
-}
-
 export function loadNoteTaskGroupCards(noteIdValue: unknown, boardIdValue: unknown, cursorValue: unknown,
   limitValue: unknown, queryValue?: unknown): NoteTaskGroupPage {
   if (typeof noteIdValue !== 'string' || !noteIdValue || typeof boardIdValue !== 'string' || !boardIdValue) {
@@ -1055,38 +970,38 @@ export function loadNoteTaskGroupCards(noteIdValue: unknown, boardIdValue: unkno
   const childQualification = cardPageQualification(query, 'child', 'b')
   const active = "task.deleted_at IS NULL AND task.lifecycle_status = 'normal' AND task.status <> 'deleted' AND task.note_archived_at IS NULL"
   const target = currentDatabase()
-  const rows = target.prepare(`
-    SELECT task.*,
-      (SELECT COUNT(*) FROM cards child WHERE child.parent_id = task.id
-        AND child.deleted_at IS NULL AND child.lifecycle_status = 'normal'
-        AND child.status <> 'deleted' AND child.note_archived_at IS NULL
-        ${childQualification.sql}) AS direct_child_count
-    FROM cards task JOIN boards b ON b.id = task.board_id JOIN cards note ON note.id = task.source_note_id
-    WHERE task.source_note_id = ? AND task.source_note_missing = 0 AND note.board_id = ? AND ${active}
+  // Compact recurrence leaves cannot own a note binding. Page the indexed
+  // metadata first, then hydrate just those roots and their child counts.
+  const items = itemIndexTable(target)
+  const roots = `
+    FROM ${items} task JOIN boards b ON b.id = task.board_id JOIN ${items} note ON note.id = task.source_note_id
+    WHERE task.source_note_id = ? AND note.id NOT GLOB 'ys-home-v1:*' AND task.source_note_missing = 0 AND note.board_id = ? AND ${active}
       AND NOT EXISTS (
-        SELECT 1 FROM cards parent
+        SELECT 1 FROM ${items} parent
         WHERE parent.id = task.parent_id AND parent.source_note_id = task.source_note_id
           AND parent.source_note_missing = 0 AND parent.deleted_at IS NULL
           AND parent.lifecycle_status = 'normal' AND parent.status <> 'deleted'
           AND parent.note_archived_at IS NULL
       )
-      ${qualification.sql}
-      ${cursor ? 'AND (task.sort > ? OR (task.sort = ? AND task.id > ?))' : ''}
-    ORDER BY task.sort, task.id LIMIT ?
-  `).all(...childQualification.params, noteIdValue, boardIdValue, ...qualification.params, ...(cursor
-    ? [cursor.sort, cursor.sort, cursor.id, limit + 1] : [limit + 1])) as unknown as Array<CardRow & { direct_child_count: number }>
-  const hasMore = rows.length > limit
-  const pageRows = rows.slice(0, limit)
-  const total = target.prepare(`SELECT COUNT(*) AS count FROM cards task JOIN boards b ON b.id = task.board_id JOIN cards note ON note.id = task.source_note_id
-    WHERE task.source_note_id = ? AND task.source_note_missing = 0 AND note.board_id = ? AND ${active}
-      AND NOT EXISTS (
-        SELECT 1 FROM cards parent
-        WHERE parent.id = task.parent_id AND parent.source_note_id = task.source_note_id
-          AND parent.source_note_missing = 0 AND parent.deleted_at IS NULL
-          AND parent.lifecycle_status = 'normal' AND parent.status <> 'deleted'
-          AND parent.note_archived_at IS NULL
-      ) ${qualification.sql}`)
-    .get(noteIdValue, boardIdValue, ...qualification.params) as { count: number }
+      ${qualification.sql}`
+  const params = [noteIdValue, boardIdValue, ...qualification.params]
+  const ids = target.prepare(`SELECT task.id ${roots}
+    ${cursor ? 'AND (task.sort > ? OR (task.sort = ? AND task.id > ?))' : ''}
+    ORDER BY task.sort, task.id LIMIT ?`).all(...params, ...(cursor
+      ? [cursor.sort, cursor.sort, cursor.id, limit + 1] : [limit + 1])).map(row => String(row.id))
+  const hasMore = ids.length > limit
+  const pageIds = ids.slice(0, limit)
+  const placeholders = pageIds.map(() => '?').join(', ')
+  const pageRows = pageIds.length ? target.prepare(`
+    SELECT task.*, (SELECT COUNT(*) FROM reminders r WHERE r.card_id = task.id) AS reminder_count,
+      (SELECT COUNT(*) FROM cards child WHERE child.id NOT GLOB 'ys-home-v1:*' AND child.parent_id = task.id AND child.parent_id IN (${placeholders})
+        AND child.deleted_at IS NULL AND child.lifecycle_status = 'normal'
+        AND child.status <> 'deleted' AND child.note_archived_at IS NULL
+        ${childQualification.sql}) AS direct_child_count
+    FROM cards task JOIN boards b ON b.id = task.board_id
+    WHERE task.id IN (${placeholders}) ORDER BY task.sort, task.id
+  `).all(...pageIds, ...childQualification.params, ...pageIds) as unknown as Array<CardRow & { direct_child_count: number }> : []
+  const total = target.prepare(`SELECT COUNT(*) AS count ${roots}`).get(...params) as { count: number }
   const tagsByCard = new Map<string, string[]>()
   if (pageRows.length) {
     const tagRows = target.prepare(`SELECT card_id, tag_id FROM card_tags WHERE card_id IN (${pageRows.map(() => '?').join(', ')})`)
@@ -1117,13 +1032,13 @@ export function loadCardChildren(parentId: unknown, cursorValue: unknown, limitV
   const grandchildQualification = cardPageQualification(query, 'grandchild', 'b')
   const activePredicate = "child.deleted_at IS NULL AND child.lifecycle_status = 'normal' AND child.status <> 'deleted' AND child.note_archived_at IS NULL"
   const rows = target.prepare(`
-    SELECT child.*,
+    SELECT child.*, (SELECT COUNT(*) FROM reminders r WHERE r.card_id = child.id) AS reminder_count,
       (SELECT COUNT(*) FROM cards grandchild WHERE grandchild.parent_id = child.id
         AND grandchild.deleted_at IS NULL AND grandchild.lifecycle_status = 'normal'
         AND grandchild.status <> 'deleted' AND grandchild.note_archived_at IS NULL
         ${grandchildQualification.sql}) AS direct_child_count
     FROM cards child JOIN boards b ON b.id = child.board_id
-    WHERE child.parent_id = ? AND ${activePredicate}
+    WHERE child.id NOT GLOB 'ys-home-v1:*' AND child.parent_id = ? AND ${activePredicate}
       ${qualification.sql}
       ${cursor ? 'AND (child.sort > ? OR (child.sort = ? AND child.id > ?))' : ''}
     ORDER BY child.sort, child.id LIMIT ?
@@ -1133,7 +1048,7 @@ export function loadCardChildren(parentId: unknown, cursorValue: unknown, limitV
   const hasMore = rows.length > limit
   const pageRows = rows.slice(0, limit)
   const total = target.prepare(`SELECT COUNT(*) AS count FROM cards child JOIN boards b ON b.id = child.board_id
-    WHERE child.parent_id = ? AND ${activePredicate} ${qualification.sql}`)
+    WHERE child.id NOT GLOB 'ys-home-v1:*' AND child.parent_id = ? AND ${activePredicate} ${qualification.sql}`)
     .get(parentId, ...qualification.params) as { count: number }
   const tagsByCard = new Map<string, string[]>()
   if (pageRows.length) {
@@ -1158,7 +1073,7 @@ export function loadCardHierarchySummary(cardId: unknown): CardHierarchySummary 
     WITH RECURSIVE descendants(id, parent_id, status, path) AS (
       SELECT child.id, child.parent_id, child.status, ',' || child.id || ','
       FROM cards child
-      WHERE child.parent_id = ? AND child.deleted_at IS NULL
+      WHERE child.id NOT GLOB 'ys-home-v1:*' AND child.parent_id = ? AND child.deleted_at IS NULL
         AND child.lifecycle_status = 'normal' AND child.status <> 'deleted' AND child.note_archived_at IS NULL
       UNION ALL
       SELECT child.id, child.parent_id, child.status, descendants.path || child.id || ','
@@ -1306,8 +1221,8 @@ export function loadCardEntities(cardIdsValue: unknown): BoardCardPage['cards'] 
   if (!ids.length) return []
   const placeholders = ids.map(() => '?').join(', ')
   const rows = currentDatabase().prepare(`
-    SELECT card.*,
-      (SELECT COUNT(*) FROM cards child WHERE child.parent_id = card.id
+    SELECT card.*, (SELECT COUNT(*) FROM reminders r WHERE r.card_id = card.id) AS reminder_count,
+      (SELECT COUNT(*) FROM cards child WHERE child.id NOT GLOB 'ys-home-v1:*' AND child.parent_id = card.id
         AND child.deleted_at IS NULL AND child.lifecycle_status = 'normal'
         AND child.status <> 'deleted' AND child.note_archived_at IS NULL) AS direct_child_count
     FROM cards card WHERE card.id IN (${placeholders})
@@ -1365,9 +1280,9 @@ export function loadBoardStatistics(boardIdsValue: unknown): Record<string, Boar
   if (!boardIds.length) return {}
   const placeholders = boardIds.map(() => '?').join(', ')
   const rows = currentDatabase().prepare(`
-    SELECT b.id AS board_id, COALESCE(m.active_card_count, 0) AS card_count,
+    SELECT b.id AS board_id, ${visibleCardCount()} AS card_count,
       COALESCE(SUM(CASE WHEN c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.status <> 'deleted'
-        AND c.note_archived_at IS NULL AND (c.card_type = 'note' OR c.kind = 'note') THEN 1 ELSE 0 END), 0) AS note_card_count,
+        AND c.note_archived_at IS NULL AND c.id NOT GLOB 'ys-home-v1:*' AND (c.card_type = 'note' OR c.kind = 'note') THEN 1 ELSE 0 END), 0) AS note_card_count,
       COALESCE(SUM(CASE WHEN c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.status <> 'deleted'
         AND c.note_archived_at IS NULL THEN c.focus_minutes ELSE 0 END), 0) AS focus_minutes,
       COALESCE(SUM(CASE WHEN c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.status <> 'deleted'
@@ -1429,7 +1344,7 @@ export function loadCardContext(cardId: unknown): CardLoadContext | null {
         FROM cards child JOIN descendants ON child.parent_id = descendants.id
         WHERE instr(descendants.path, ',' || child.id || ',') = 0
       ), branch AS (SELECT id FROM ancestors UNION SELECT id FROM descendants)
-    SELECT cards.* FROM branch JOIN cards ON cards.id = branch.id ORDER BY cards.sort, cards.id
+    SELECT cards.*, (SELECT COUNT(*) FROM reminders r WHERE r.card_id = cards.id) AS reminder_count FROM branch JOIN cards ON cards.id = branch.id ORDER BY cards.sort, cards.id
   `).all(cardId, location.board_id, location.board_id) as unknown as CardRow[]
   const tagIdsByCard = new Map<string, string[]>()
   if (cardRows.length) {
@@ -1446,110 +1361,6 @@ export function loadCardContext(cardId: unknown): CardLoadContext | null {
       done: Boolean(row.filter_done), abandoned: Boolean(row.filter_abandoned), deleted: Boolean(row.filter_deleted) },
     cards: cardRows.map((card) => storedCardFromRow(card, tagIdsByCard.get(card.id) || [])) as CardLoadContext['board']['cards']
   } }
-}
-
-/** Discover due recurrence work in SQLite instead of scanning React state. */
-export function loadDueRecurrenceContexts(atValue: unknown): CardLoadContext[] {
-  if (typeof atValue !== 'string' || !Number.isFinite(new Date(atValue).getTime())) {
-    throw new TypeError('Invalid recurrence check time')
-  }
-  const rows = currentDatabase().prepare(`
-    WITH RECURSIVE rule_ancestors(rule_id, id, parent_id, path) AS (
-      SELECT id, id, parent_id, ',' || id || ',' FROM cards WHERE repeat_enabled = 1
-      UNION ALL
-      SELECT chain.rule_id, parent.id, parent.parent_id, chain.path || parent.id || ','
-      FROM rule_ancestors chain JOIN cards parent ON parent.id = chain.parent_id
-      WHERE instr(chain.path, ',' || parent.id || ',') = 0
-    ), blocked_rules AS (
-      SELECT DISTINCT chain.rule_id
-      FROM rule_ancestors chain JOIN cards ancestor ON ancestor.id = chain.id
-      WHERE chain.id <> chain.rule_id
-        AND (ancestor.status = 'done' OR ancestor.deleted_at IS NOT NULL
-          OR ancestor.lifecycle_status <> 'normal' OR ancestor.note_archived_at IS NOT NULL)
-    )
-    SELECT rule.id
-    FROM cards rule
-    JOIN boards board ON board.id = rule.board_id
-    LEFT JOIN projects project ON project.id = board.project_id
-    WHERE rule.repeat_enabled = 1
-      AND rule.repeat_paused = 0
-      AND rule.status = 'in_progress'
-      AND rule.deleted_at IS NULL
-      AND rule.lifecycle_status = 'normal'
-      AND rule.note_archived_at IS NULL
-      AND board.status = 'active'
-      AND board.deleted_at IS NULL
-      AND (board.project_id = '' OR (project.id IS NOT NULL AND project.deleted_at IS NULL AND project.archived_at IS NULL))
-      AND NOT EXISTS (SELECT 1 FROM blocked_rules blocked WHERE blocked.rule_id = rule.id)
-      AND (
-        rule.repeat_start IS NULL
-        OR rule.repeat_auto_abandon_enabled = 1
-        OR (SELECT COUNT(*) FROM cards child
-            WHERE COALESCE(child.generated_by_rule_id,
-              CASE WHEN child.repeat_instance = 1 THEN child.parent_id END) = rule.id
-              AND child.deleted_at IS NULL
-              AND child.lifecycle_status = 'normal'
-              AND child.status NOT IN ('done', 'staged', 'abandoned', 'deleted')) < 2
-        OR NOT EXISTS (
-          SELECT 1 FROM cards future
-          WHERE COALESCE(future.generated_by_rule_id,
-            CASE WHEN future.repeat_instance = 1 THEN future.parent_id END) = rule.id
-            AND future.deleted_at IS NULL
-            AND future.lifecycle_status = 'normal'
-            AND future.status NOT IN ('done', 'staged', 'abandoned', 'deleted')
-            AND COALESCE(future.trigger_at, future.due_at) > ?
-        )
-      )
-    ORDER BY rule.repeat_start, rule.id
-    LIMIT 100
-  `).all(atValue) as Array<{ id: string }>
-  const target = currentDatabase()
-  return rows.flatMap(({ id }) => {
-    const boardRow = target.prepare(`
-      SELECT board.id, board.project_id, board.status, board.status_changed_at, board.title,
-        board.title_auto_generated, board.color, board.sort, board.height, board.execution_mode,
-        board.focus_minutes, board.pomodoro_count, board.filter_pending, board.filter_staged,
-        board.filter_in_progress, board.filter_done, board.filter_abandoned, board.filter_deleted
-      FROM cards rule JOIN boards board ON board.id = rule.board_id WHERE rule.id = ?
-    `).get(id) as unknown as BoardRow | undefined
-    if (!boardRow) return []
-    const cardRows = target.prepare(`
-      WITH RECURSIVE
-        ancestors(id, parent_id, path) AS (
-          SELECT id, parent_id, ',' || id || ',' FROM cards WHERE id = ?
-          UNION ALL
-          SELECT parent.id, parent.parent_id, ancestors.path || parent.id || ','
-          FROM cards parent JOIN ancestors ON parent.id = ancestors.parent_id
-          WHERE instr(ancestors.path, ',' || parent.id || ',') = 0
-        ),
-        descendants(id, path) AS (
-          SELECT id, ',' || id || ',' FROM cards WHERE id = ?
-          UNION ALL
-          SELECT child.id, descendants.path || child.id || ','
-          FROM cards child JOIN descendants ON child.parent_id = descendants.id
-          WHERE instr(descendants.path, ',' || child.id || ',') = 0
-        ), branch AS (SELECT id FROM ancestors UNION SELECT id FROM descendants)
-      SELECT cards.* FROM branch JOIN cards ON cards.id = branch.id ORDER BY cards.sort, cards.id
-    `).all(id, id) as unknown as CardRow[]
-    const tagIdsByCard = new Map<string, string[]>()
-    if (cardRows.length) {
-      const tagRows = target.prepare(`SELECT card_id, tag_id FROM card_tags WHERE card_id IN (${cardRows.map(() => '?').join(', ')})`)
-        .all(...cardRows.map((card) => card.id)) as Array<{ card_id: string; tag_id: string }>
-      for (const tag of tagRows) tagIdsByCard.set(tag.card_id, [...(tagIdsByCard.get(tag.card_id) || []), tag.tag_id])
-    }
-    return [{ board: {
-      id: boardRow.id, projectId: boardRow.project_id,
-      status: boardRow.status === 'archived' || boardRow.status === 'deleted' ? boardRow.status : 'active',
-      statusChangedAt: boardRow.status_changed_at || null, title: boardRow.title,
-      titleAutoGenerated: Boolean(boardRow.title_auto_generated), color: boardRow.color, sort: boardRow.sort,
-      height: boardRow.height, executionMode: boardRow.execution_mode === 'serial' ? 'serial' : 'parallel',
-      focusMinutes: Number(boardRow.focus_minutes) || 0, pomodoroCount: Number(boardRow.pomodoro_count) || 0,
-      filter: { waiting: Boolean(boardRow.filter_pending), staged: Boolean(boardRow.filter_staged),
-        in_progress: Boolean(boardRow.filter_in_progress), done: Boolean(boardRow.filter_done),
-        abandoned: Boolean(boardRow.filter_abandoned), deleted: Boolean(boardRow.filter_deleted) },
-      cards: cardRows.map((card) => storedCardFromRow(card, tagIdsByCard.get(card.id) || [])) as CardLoadContext['board']['cards']
-    } }]
-  })
 }
 
 function searchLifecycle(value: unknown): value is SearchFilterSettings['lifecycles'][number] {
@@ -1663,10 +1474,16 @@ export function searchWorkspace(queryValue: unknown, filtersValue: unknown, curs
   if (typeEnabled('card')) {
     const statusFilter = statuses.length ? `AND cardStatus IN (${statuses.map(() => '?').join(', ')})` : "AND (cardKind = 'note' OR cardStatus <> 'abandoned')"
     const noteStatusFilter = statuses.length ? "AND cardKind <> 'note'" : ''
-    const cardCandidateTextFilter = useCardFts
-      ? 'AND c.rowid IN (SELECT rowid FROM cards_fts WHERE cards_fts MATCH ?)'
+    const compactSearch = useCardFts && !!target.prepare("SELECT 1 FROM sqlite_schema WHERE name='ys_slots'").get()
+    const inheritedSearch = compactSearch && !!target.prepare("SELECT 1 FROM sqlite_schema WHERE name='ys_instance'").get()
+    const cardCandidateTextFilter = inheritedSearch
+      ? 'AND ((c.rowid IN (SELECT rowid FROM cards_fts WHERE cards_fts MATCH ?) AND NOT EXISTS(SELECT 1 FROM ys_instance WHERE id=c.id)) OR ((c.rowid<0 OR EXISTS(SELECT 1 FROM ys_instance WHERE id=c.id)) AND (instr(lower(c.title),lower(?))>0 OR instr(lower(c.content),lower(?))>0)))'
+      : useCardFts
+      ? compactSearch
+        ? 'AND (c.rowid IN (SELECT rowid FROM cards_fts WHERE cards_fts MATCH ?) OR (c.rowid<0 AND instr(lower(c.title),lower(?))>0))'
+        : 'AND c.rowid IN (SELECT rowid FROM cards_fts WHERE cards_fts MATCH ?)'
       : needle ? "AND (c.title LIKE ? ESCAPE '\\' OR c.content LIKE ? ESCAPE '\\')" : ''
-    const cardTextParams = useCardFts ? [cardFtsQuery] : needle ? [like, like] : []
+    const cardTextParams = inheritedSearch ? [cardFtsQuery, needle, needle] : compactSearch ? [cardFtsQuery, needle] : useCardFts ? [cardFtsQuery] : needle ? [like, like] : []
     addRows('card', target.prepare(`
       WITH RECURSIVE ancestry(card_id, id, parent_id, lifecycle_status, status, note_archived_at, deleted_at, available_at, path) AS (
         SELECT c.id, p.id, p.parent_id, p.lifecycle_status, p.status, p.note_archived_at, p.deleted_at, p.available_at, ',' || p.id || ','
@@ -1685,11 +1502,11 @@ export function searchWorkspace(queryValue: unknown, filtersValue: unknown, curs
         FROM ancestry GROUP BY card_id
       ), candidates AS (
         SELECT c.id, c.title, c.title_auto_generated AS titleAutoGenerated, c.content, b.project_id AS projectId, c.board_id AS boardId,
-          CASE WHEN c.kind = 'note' THEN 'note' ELSE 'task' END AS cardKind,
+          CASE WHEN c.card_type = 'note' THEN 'note' ELSE 'task' END AS cardKind,
           c.source_note_block_id AS sourceNoteBlockId, c.source_note_missing AS sourceNoteMissing,
           (SELECT note.title FROM cards note WHERE note.id = c.source_note_id) AS sourceNoteTitle,
           (SELECT block.text_preview FROM note_blocks block WHERE block.block_id = c.source_note_block_id) AS sourceNotePreview,
-          CASE WHEN c.status <> 'in_progress' THEN c.status
+          CASE WHEN c.card_type = 'note' THEN NULL WHEN c.status <> 'in_progress' THEN c.status
             WHEN c.available_at IS NOT NULL AND c.available_at > strftime('%Y-%m-%dT%H:%M', 'now', 'localtime') THEN 'waiting'
             WHEN COALESCE(af.has_blocker, 0) = 1 THEN 'waiting'
             WHEN EXISTS (SELECT 1 FROM card_dependencies d JOIN cards prerequisite ON prerequisite.id = d.prerequisite_card_id
@@ -2031,13 +1848,23 @@ export function loadFocusStatistics(projectIdsValue: unknown, todayStartValue: u
       COALESCE(SUM(CASE WHEN fr.completed_at >= ? THEN fr.pomodoros ELSE 0 END), 0) AS month_pomodoros,
       COALESCE(SUM(CASE WHEN fr.completed_at >= ? THEN fr.minutes ELSE 0 END), 0) AS month_minutes
       ,COALESCE(SUM(CASE WHEN fr.completed_at >= ? THEN fr.pomodoros ELSE 0 END), 0) AS year_pomodoros
-      ,COALESCE(SUM(CASE WHEN fr.completed_at >= ? THEN fr.minutes ELSE 0 END), 0) AS year_minutes
+      ,COALESCE(SUM(CASE WHEN fr.completed_at >= ? THEN fr.minutes ELSE 0 END), 0) AS year_minutes,
+      COUNT(*) FILTER (WHERE fr.id NOT GLOB 'legacy-card-*' AND fr.id NOT GLOB 'legacy-board-*' AND fr.id NOT GLOB 'legacy-project-*') AS total_sessions,
+      COUNT(*) FILTER (WHERE fr.id NOT GLOB 'legacy-card-*' AND fr.id NOT GLOB 'legacy-board-*' AND fr.id NOT GLOB 'legacy-project-*' AND fr.completed_at >= ?) AS today_sessions,
+      COUNT(*) FILTER (WHERE fr.id NOT GLOB 'legacy-card-*' AND fr.id NOT GLOB 'legacy-board-*' AND fr.id NOT GLOB 'legacy-project-*' AND fr.completed_at >= ?) AS week_sessions,
+      COUNT(*) FILTER (WHERE fr.id NOT GLOB 'legacy-card-*' AND fr.id NOT GLOB 'legacy-board-*' AND fr.id NOT GLOB 'legacy-project-*' AND fr.completed_at >= ?) AS month_sessions,
+      COUNT(*) FILTER (WHERE fr.id NOT GLOB 'legacy-card-*' AND fr.id NOT GLOB 'legacy-board-*' AND fr.id NOT GLOB 'legacy-project-*' AND fr.completed_at >= ?) AS year_sessions
     FROM focus_records fr
     WHERE NOT (fr.target_type = 'card' AND EXISTS (
       SELECT 1 FROM cards c WHERE c.id = fr.target_id AND (c.card_type = 'note' OR c.kind = 'note')
     )) ${projectFilter}
-  `).get(todayStart, todayStart, weekStart, weekStart, monthStart, monthStart, yearStart, yearStart, ...projectIds) as Record<string, number>
+  `).get(todayStart, todayStart, weekStart, weekStart, monthStart, monthStart, yearStart, yearStart, todayStart, weekStart, monthStart, yearStart, ...projectIds) as Record<string, number>
   return {
+    totalSessions: Number(row.total_sessions) || 0,
+    todaySessions: Number(row.today_sessions) || 0,
+    weekSessions: Number(row.week_sessions) || 0,
+    monthSessions: Number(row.month_sessions) || 0,
+    yearSessions: Number(row.year_sessions) || 0,
     totalPomodoros: Number(row.total_pomodoros) || 0,
     totalMinutes: Number(row.total_minutes) || 0,
     todayPomodoros: Number(row.today_pomodoros) || 0,
@@ -2053,12 +1880,13 @@ export function loadFocusStatistics(projectIdsValue: unknown, todayStartValue: u
 
 export function loadGlobalFocusStatistics(): import('../../shared/types').GlobalFocusStatistics {
   const row = currentDatabase().prepare(`
-    SELECT COALESCE(SUM(minutes), 0) AS total_minutes,
+    SELECT (SELECT COALESCE(SUM(minutes),0) FROM focus_records) AS all_minutes, COALESCE(SUM(minutes), 0) AS total_minutes,
       COALESCE(SUM(pomodoros), 0) AS total_pomodoros
     FROM focus_records
     WHERE target_type = 'global'
-  `).get() as { total_minutes: number; total_pomodoros: number }
+  `).get() as { all_minutes: number; total_minutes: number; total_pomodoros: number }
   return {
+    allMinutes: row.all_minutes,
     totalMinutes: Math.max(0, Number(row.total_minutes) || 0),
     totalPomodoros: Math.max(0, Number(row.total_pomodoros) || 0)
   }
@@ -2157,7 +1985,13 @@ export function loadTaskStatistics(projectIdsValue: unknown, nowValue: unknown, 
 /** Shared by every SQLite-backed global task surface. Keep derived waiting
  * semantics here so filtering always happens before pagination and notes or
  * directories can never enter execution order. */
-const globalTaskWaitingExpression = `(c.card_type = 'task' AND (c.available_at IS NOT NULL AND c.available_at > ?
+function scheduleInstant(column: string): string {
+  return `julianday(${column}, CASE WHEN substr(${column},12) GLOB '*[Zz+-]*' THEN '+0 seconds' ELSE 'utc' END)`
+}
+
+function taskWaitingSql(calendar: boolean): string {
+  const future = (column: string): string => calendar ? `${scheduleInstant(column)} > julianday(?)` : `${column} > ?`
+  return `(c.card_type = 'task' AND (c.available_at IS NOT NULL AND ${future('c.available_at')}
   OR EXISTS (
     WITH RECURSIVE parents(id, parent_id, status, available_at, path) AS (
       SELECT parent.id, parent.parent_id, parent.status, parent.available_at, ',' || c.id || ',' || parent.id || ','
@@ -2167,7 +2001,7 @@ const globalTaskWaitingExpression = `(c.card_type = 'task' AND (c.available_at I
       FROM parents JOIN cards parent ON parent.id = parents.parent_id
       WHERE parent.card_type IN ('task', 'recurrence_rule') AND instr(parents.path, ',' || parent.id || ',') = 0
     ) SELECT 1 FROM parents WHERE status IN ('staged', 'done', 'abandoned', 'deleted')
-      OR (available_at IS NOT NULL AND available_at > ?) LIMIT 1
+      OR (available_at IS NOT NULL AND ${future('available_at')}) LIMIT 1
   )
   OR (c.parent_id IS NULL AND b.execution_mode = 'serial' AND EXISTS (
     SELECT 1 FROM cards preceding WHERE preceding.board_id = c.board_id AND preceding.parent_id IS NULL
@@ -2193,6 +2027,9 @@ const globalTaskWaitingExpression = `(c.card_type = 'task' AND (c.available_at I
     WHERE dependency.card_id = c.id AND prerequisite.card_type = 'task'
       AND prerequisite.lifecycle_status = 'normal' AND prerequisite.deleted_at IS NULL
       AND prerequisite.note_archived_at IS NULL AND prerequisite.status NOT IN ('done', 'deleted'))))`
+}
+const globalTaskWaitingExpression = taskWaitingSql(false)
+const calendarWaitingExpression = taskWaitingSql(true)
 
 export function loadOverdueCards(queryValue: unknown, cursorValue: unknown, limitValue: unknown): GlobalCardPage {
   if (!queryValue || typeof queryValue !== 'object' || Array.isArray(queryValue)) throw new TypeError('Invalid overdue query')
@@ -2228,12 +2065,19 @@ export function loadOverdueCards(queryValue: unknown, cursorValue: unknown, limi
         THEN COALESCE(c.generated_by_rule_id, c.parent_id, c.id) ELSE c.id END
         ORDER BY c.updated_at DESC, c.id)`
     : '1'
+  const range = { from: candidate.dueFrom ?? '', through: candidate.dueThrough ?? '' }
+  if (!isOverdueRange(range)) throw new TypeError('Invalid overdue range')
+  const bounds: string[] = []
+  if (range.from) bounds.push(range.from)
+  if (range.through) bounds.push(range.through)
   const eligibleSql = `
     WITH ranked AS (
       SELECT c.id, c.due_at, c.updated_at,
         ${repeatRankExpression} AS repeat_rank
       FROM cards c JOIN boards b ON b.id = c.board_id LEFT JOIN projects p ON p.id = b.project_id
       WHERE c.due_at IS NOT NULL AND c.due_at < ?
+        ${range.from ? 'AND c.due_at >= ?' : ''}
+        ${range.through ? "AND c.due_at < date(?, '+1 day')" : ''}
         AND c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL
         AND c.status <> 'deleted' AND c.card_type = 'task' AND c.is_directory = 0
         ${visibleCardAncestryPredicate}
@@ -2244,7 +2088,7 @@ export function loadOverdueCards(queryValue: unknown, cursorValue: unknown, limi
       WHERE ${candidate.mergeRepeats ? 'repeat_rank = 1' : '1 = 1'}
     )
   `
-  const baseParams = [candidate.now, ...projectIds, ...waitingParams]
+  const baseParams = [candidate.now, ...bounds, ...projectIds, ...waitingParams]
   const total = cursor ? 0 : Number((target.prepare(`${eligibleSql} SELECT COUNT(*) AS count FROM eligible`)
     .get(...baseParams) as { count?: number } | undefined)?.count) || 0
   const rows = target.prepare(`
@@ -2259,8 +2103,8 @@ export function loadOverdueCards(queryValue: unknown, cursorValue: unknown, limi
   const ids = pageRows.map((row) => row.id)
   const placeholders = ids.map(() => '?').join(', ')
   const cardRows = target.prepare(`
-    SELECT c.*,
-      (SELECT COUNT(*) FROM cards child WHERE child.parent_id = c.id
+    SELECT c.*, (SELECT COUNT(*) FROM reminders r WHERE r.card_id = c.id) AS reminder_count,
+      (SELECT COUNT(*) FROM cards child WHERE child.id NOT GLOB 'ys-home-v1:*' AND child.parent_id = c.id
         AND child.deleted_at IS NULL AND child.lifecycle_status = 'normal'
         AND child.status <> 'deleted' AND child.note_archived_at IS NULL) AS direct_child_count
     FROM cards c WHERE c.id IN (${placeholders})
@@ -2278,7 +2122,7 @@ export function loadOverdueCards(queryValue: unknown, cursorValue: unknown, limi
     SELECT b.id, b.project_id, b.status, b.status_changed_at, b.title, b.title_auto_generated,
       b.color, b.sort, b.height, b.execution_mode, b.focus_minutes, b.pomodoro_count,
       b.filter_pending, b.filter_staged, b.filter_in_progress, b.filter_done, b.filter_abandoned, b.filter_deleted,
-      COALESCE(m.active_card_count, 0) AS card_count, COALESCE(m.active_root_count, 0) AS root_card_count
+      ${visibleCardCount()} AS card_count, ${visibleRootCount()} AS root_card_count
     FROM boards b LEFT JOIN board_card_metrics m ON m.board_id = b.id
     WHERE b.id IN (${boardIds.map(() => '?').join(', ')})
   `).all(...boardIds) as unknown as Array<BoardRow & { card_count: number; root_card_count: number }> : []
@@ -2347,8 +2191,8 @@ export function loadImportantCards(queryValue: unknown, cursorValue: unknown, li
   if (!pageRows.length) return { cards: [], boards: [], total, nextCursor: null }
   const ids = pageRows.map((row) => row.id), placeholders = ids.map(() => '?').join(', ')
   const cardRows = target.prepare(`
-    SELECT c.*,
-      (SELECT COUNT(*) FROM cards child WHERE child.parent_id = c.id
+    SELECT c.*, (SELECT COUNT(*) FROM reminders r WHERE r.card_id = c.id) AS reminder_count,
+      (SELECT COUNT(*) FROM cards child WHERE child.id NOT GLOB 'ys-home-v1:*' AND child.parent_id = c.id
         AND child.deleted_at IS NULL AND child.lifecycle_status = 'normal'
         AND child.status <> 'deleted' AND child.note_archived_at IS NULL) AS direct_child_count
     FROM cards c WHERE c.id IN (${placeholders})
@@ -2360,7 +2204,7 @@ export function loadImportantCards(queryValue: unknown, cursorValue: unknown, li
   }
   const cards = ids.flatMap((id) => { const row = cardRowsById.get(id); return row ? [storedCardFromRow(row, tagIdsByCard.get(id) || [])] : [] }) as GlobalCardPage['cards']
   const boardIds = [...new Set(cards.map((card) => card.boardId))]
-  const boardRows = boardIds.length ? target.prepare(`SELECT b.*, COALESCE(m.active_card_count, 0) AS card_count, COALESCE(m.active_root_count, 0) AS root_card_count FROM boards b LEFT JOIN board_card_metrics m ON m.board_id = b.id WHERE b.id IN (${boardIds.map(() => '?').join(', ')})`).all(...boardIds) as unknown as Array<BoardRow & { card_count: number; root_card_count: number }> : []
+  const boardRows = boardIds.length ? target.prepare(`SELECT b.*, ${visibleCardCount()} AS card_count, ${visibleRootCount()} AS root_card_count FROM boards b LEFT JOIN board_card_metrics m ON m.board_id = b.id WHERE b.id IN (${boardIds.map(() => '?').join(', ')})`).all(...boardIds) as unknown as Array<BoardRow & { card_count: number; root_card_count: number }> : []
   const boards: BoardShell[] = boardRows.map((row) => ({ id: row.id, projectId: row.project_id, status: row.status === 'archived' || row.status === 'deleted' ? row.status : 'active', statusChangedAt: row.status_changed_at || null,
     title: row.title, titleAutoGenerated: Boolean(row.title_auto_generated), color: row.color, sort: row.sort, height: row.height, executionMode: row.execution_mode === 'serial' ? 'serial' : 'parallel',
     focusMinutes: Number(row.focus_minutes) || 0, pomodoroCount: Number(row.pomodoro_count) || 0, filter: { waiting: Boolean(row.filter_pending), staged: Boolean(row.filter_staged), in_progress: Boolean(row.filter_in_progress), done: Boolean(row.filter_done), abandoned: Boolean(row.filter_abandoned), deleted: Boolean(row.filter_deleted) },
@@ -2513,7 +2357,7 @@ export function loadNowCards(queryValue: unknown, limitValue: unknown): NowCardP
     JOIN boards b ON b.id = c.board_id
     LEFT JOIN projects p ON p.id = b.project_id
     WHERE c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL
-      AND c.status <> 'deleted' AND c.card_type = 'note' AND b.status = 'active'
+      AND c.status <> 'deleted' AND c.card_type = 'note' AND c.id NOT GLOB 'ys-home-v1:*' AND b.status = 'active'
       ${visibleCardAncestryPredicate}
       AND (b.project_id = '' OR (p.archived_at IS NULL AND p.deleted_at IS NULL)) ${projectPredicate}
     ORDER BY document.updated_at DESC, c.id LIMIT 5
@@ -2534,7 +2378,7 @@ export function loadNowCards(queryValue: unknown, limitValue: unknown): NowCardP
   if (!ids.length) return { cards: [], boards: [], candidates: [], smartIds, hasBatchSkips, recentNoteIds: [], total, nextCursor: null }
   const placeholders = ids.map(() => '?').join(', ')
   const cardRows = target.prepare(`
-    SELECT c.*, (SELECT COUNT(*) FROM cards child WHERE child.parent_id = c.id
+    SELECT c.*, (SELECT COUNT(*) FROM reminders r WHERE r.card_id = c.id) AS reminder_count, (SELECT COUNT(*) FROM cards child WHERE child.id NOT GLOB 'ys-home-v1:*' AND child.parent_id = c.id
       AND child.deleted_at IS NULL AND child.lifecycle_status = 'normal'
       AND child.status <> 'deleted' AND child.note_archived_at IS NULL) AS direct_child_count
     FROM cards c WHERE c.id IN (${placeholders})
@@ -2569,7 +2413,7 @@ export function loadNowCards(queryValue: unknown, limitValue: unknown): NowCardP
     return [{ cardId: card.id, queue: row.queue, signals, unblocksTaskCount, recentlyFocusedAt }]
   })
   const boardIds = [...new Set(cards.map((card) => card.boardId))]
-  const boardRows = boardIds.length ? target.prepare(`SELECT b.*, COALESCE(m.active_card_count, 0) AS card_count, COALESCE(m.active_root_count, 0) AS root_card_count FROM boards b LEFT JOIN board_card_metrics m ON m.board_id = b.id WHERE b.id IN (${boardIds.map(() => '?').join(', ')})`).all(...boardIds) as unknown as Array<BoardRow & { card_count: number; root_card_count: number }> : []
+  const boardRows = boardIds.length ? target.prepare(`SELECT b.*, ${visibleCardCount()} AS card_count, ${visibleRootCount()} AS root_card_count FROM boards b LEFT JOIN board_card_metrics m ON m.board_id = b.id WHERE b.id IN (${boardIds.map(() => '?').join(', ')})`).all(...boardIds) as unknown as Array<BoardRow & { card_count: number; root_card_count: number }> : []
   const boards: BoardShell[] = boardRows.map((row) => ({ id: row.id, projectId: row.project_id, status: row.status === 'archived' || row.status === 'deleted' ? row.status : 'active', statusChangedAt: row.status_changed_at || null,
     title: row.title, titleAutoGenerated: Boolean(row.title_auto_generated), color: row.color, sort: row.sort, height: row.height, executionMode: row.execution_mode === 'serial' ? 'serial' : 'parallel',
     focusMinutes: Number(row.focus_minutes) || 0, pomodoroCount: Number(row.pomodoro_count) || 0, filter: { waiting: Boolean(row.filter_pending), staged: Boolean(row.filter_staged), in_progress: Boolean(row.filter_in_progress), done: Boolean(row.filter_done), abandoned: Boolean(row.filter_abandoned), deleted: Boolean(row.filter_deleted) },
@@ -2639,8 +2483,8 @@ export function loadScheduleCards(queryValue: unknown, cursorValue: unknown, lim
   if (!pageRows.length) return { cards: [], boards: [], total, nextCursor: null }
   const ids = pageRows.map((row) => row.id), placeholders = ids.map(() => '?').join(', ')
   const cardRows = target.prepare(`
-    SELECT c.*,
-      (SELECT COUNT(*) FROM cards child WHERE child.parent_id = c.id
+    SELECT c.*, (SELECT COUNT(*) FROM reminders r WHERE r.card_id = c.id) AS reminder_count,
+      (SELECT COUNT(*) FROM cards child WHERE child.id NOT GLOB 'ys-home-v1:*' AND child.parent_id = c.id
         AND child.deleted_at IS NULL AND child.lifecycle_status = 'normal'
         AND child.status <> 'deleted' AND child.note_archived_at IS NULL) AS direct_child_count
     FROM cards c WHERE c.id IN (${placeholders})
@@ -2649,26 +2493,10 @@ export function loadScheduleCards(queryValue: unknown, cursorValue: unknown, lim
   for (const row of target.prepare(`SELECT card_id, tag_id FROM card_tags WHERE card_id IN (${placeholders})`).all(...ids) as Array<{ card_id: string; tag_id: string }>) tagsByCard.set(row.card_id, [...(tagsByCard.get(row.card_id) || []), row.tag_id])
   const cards = ids.flatMap((id) => { const row = byId.get(id); return row ? [storedCardFromRow(row, tagsByCard.get(id) || [])] : [] }) as GlobalCardPage['cards']
   const boardIds = [...new Set(cards.map((card) => card.boardId))]
-  const boardRows = target.prepare(`SELECT b.*, COALESCE(m.active_card_count, 0) AS card_count, COALESCE(m.active_root_count, 0) AS root_card_count FROM boards b LEFT JOIN board_card_metrics m ON m.board_id = b.id WHERE b.id IN (${boardIds.map(() => '?').join(', ')})`).all(...boardIds) as unknown as Array<BoardRow & { card_count: number; root_card_count: number }>
+  const boardRows = target.prepare(`SELECT b.*, ${visibleCardCount()} AS card_count, ${visibleRootCount()} AS root_card_count FROM boards b LEFT JOIN board_card_metrics m ON m.board_id = b.id WHERE b.id IN (${boardIds.map(() => '?').join(', ')})`).all(...boardIds) as unknown as Array<BoardRow & { card_count: number; root_card_count: number }>
   const boards: BoardShell[] = boardRows.map((row) => ({ id: row.id, projectId: row.project_id, status: 'active', statusChangedAt: row.status_changed_at || null, title: row.title, titleAutoGenerated: Boolean(row.title_auto_generated), color: row.color, sort: row.sort, height: row.height, executionMode: row.execution_mode === 'serial' ? 'serial' : 'parallel', focusMinutes: Number(row.focus_minutes) || 0, pomodoroCount: Number(row.pomodoro_count) || 0, filter: { waiting: Boolean(row.filter_pending), staged: Boolean(row.filter_staged), in_progress: Boolean(row.filter_in_progress), done: Boolean(row.filter_done), abandoned: Boolean(row.filter_abandoned), deleted: false }, cardCount: Number(row.card_count) || 0, rootCardCount: Number(row.root_card_count) || 0 }))
   const last = pageRows[pageRows.length - 1]
   return { cards, boards, total, nextCursor: hasMore ? { time: last.effective_time, id: last.id } : null }
-}
-
-export function hasActiveProjectNotes(projectIdValue: unknown): boolean {
-  if (typeof projectIdValue !== 'string' || !projectIdValue) throw new TypeError('Invalid project id')
-  const row = currentDatabase().prepare(`
-    SELECT 1 FROM cards c
-    JOIN boards b ON b.id = c.board_id
-    JOIN projects p ON p.id = b.project_id
-    WHERE b.project_id = ? AND b.status = 'active'
-      AND p.archived_at IS NULL AND p.deleted_at IS NULL
-      AND c.deleted_at IS NULL AND c.lifecycle_status = 'normal'
-      AND c.note_archived_at IS NULL AND c.status <> 'deleted'
-      AND (c.card_type = 'note' OR c.kind = 'note')
-    LIMIT 1
-  `).get(projectIdValue)
-  return Boolean(row)
 }
 
 export function loadWorkspaceSummary(): ActiveWorkspaceCounts {
@@ -2680,7 +2508,7 @@ export function loadWorkspaceSummary(): ActiveWorkspaceCounts {
         WHERE b.status = 'active' AND p.archived_at IS NULL AND p.deleted_at IS NULL
           AND b.id <> ? AND b.id NOT GLOB ?) AS board_count,
       (SELECT COUNT(*) FROM cards c JOIN boards b ON b.id = c.board_id LEFT JOIN projects p ON p.id = b.project_id
-        WHERE c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL AND c.status <> 'deleted'
+        WHERE c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL AND c.status <> 'deleted' AND c.id NOT GLOB 'ys-home-v1:*'
           AND b.status = 'active' AND (b.project_id = '' OR (p.archived_at IS NULL AND p.deleted_at IS NULL))) AS card_count
   `).get(INBOX_BOARD_ID, `${PROJECT_INBOX_BOARD_PREFIX}*`) as {
     project_count?: number
@@ -2722,7 +2550,7 @@ export function loadProjectStatusCards(queryValue: unknown, cursorValue: unknown
       WHERE b.project_id = ? AND b.status = 'active'
         AND p.archived_at IS NULL AND p.deleted_at IS NULL
         AND c.deleted_at IS NULL AND c.lifecycle_status = 'normal'
-        AND c.note_archived_at IS NULL AND c.status <> 'deleted'
+        AND c.note_archived_at IS NULL AND c.status <> 'deleted' AND c.id NOT GLOB 'ys-home-v1:*'
         AND c.card_type IN (${cardTypes.map(() => '?').join(', ') || "''"})
     ), ancestry(card_id, ancestor_id, path) AS (
       SELECT id, parent_id, ',' || id || ',' FROM project_cards WHERE parent_id IS NOT NULL
@@ -2813,11 +2641,20 @@ export function loadProjectStatusCards(queryValue: unknown, cursorValue: unknown
       ORDER BY updated_at DESC, id
       LIMIT ?
     )
-    SELECT * FROM candidate_page ORDER BY updated_at DESC, id
+    SELECT *, ${candidate.includeTagSetCounts && !cursor ? `CASE WHEN ROW_NUMBER() OVER (ORDER BY updated_at DESC, id) = 1 THEN (
+      SELECT json_group_array(json_object('tagIds', json(tag_ids), 'count', amount))
+      FROM (
+        SELECT (SELECT json_group_array(tag_id) FROM (
+          SELECT tag_id FROM card_tags WHERE card_id = q.id ORDER BY tag_id
+        )) AS tag_ids, COUNT(*) AS amount
+        FROM qualified q GROUP BY tag_ids
+      )
+    ) END` : 'NULL'} AS tag_groups
+    FROM candidate_page ORDER BY updated_at DESC, id
   `).all(candidate.projectId, ...cardTypes, candidate.now, candidate.now, ...(statuses || []), candidate.mergeWaitingRepeats ? 1 : 0,
     ...(cursor ? [cursor.time, cursor.time, cursor.id] : []), limit + 1) as Array<{
       id: string; updated_at: string; waiting_count: number; staged_count: number
-      in_progress_count: number; done_count: number; abandoned_count: number
+      in_progress_count: number; done_count: number; abandoned_count: number; tag_groups: string | null
     }>
   const hasMore = rows.length > limit
   const scannedRows = rows.slice(0, limit)
@@ -2836,8 +2673,8 @@ export function loadProjectStatusCards(queryValue: unknown, cursorValue: unknown
   const ids = pageRows.map((row) => row.id)
   const placeholders = ids.map(() => '?').join(', ')
   const cardRows = target.prepare(`
-    SELECT c.*,
-      (SELECT COUNT(*) FROM cards child WHERE child.parent_id = c.id
+    SELECT c.*, (SELECT COUNT(*) FROM reminders r WHERE r.card_id = c.id) AS reminder_count,
+      (SELECT COUNT(*) FROM cards child WHERE child.id NOT GLOB 'ys-home-v1:*' AND child.parent_id = c.id
         AND child.deleted_at IS NULL AND child.lifecycle_status = 'normal'
         AND child.status <> 'deleted' AND child.note_archived_at IS NULL) AS direct_child_count
     FROM cards c WHERE c.id IN (${placeholders})
@@ -2853,7 +2690,7 @@ export function loadProjectStatusCards(queryValue: unknown, cursorValue: unknown
   }) as GlobalCardPage['cards']
   const boardIds = [...new Set(cards.map((card) => card.boardId))]
   const boardRows = boardIds.length ? target.prepare(`
-    SELECT b.*, COALESCE(m.active_card_count, 0) AS card_count, COALESCE(m.active_root_count, 0) AS root_card_count
+    SELECT b.*, ${visibleCardCount()} AS card_count, ${visibleRootCount()} AS root_card_count
     FROM boards b LEFT JOIN board_card_metrics m ON m.board_id = b.id
     WHERE b.id IN (${boardIds.map(() => '?').join(', ')})
   `).all(...boardIds) as unknown as Array<BoardRow & { card_count: number; root_card_count: number }> : []
@@ -2865,7 +2702,8 @@ export function loadProjectStatusCards(queryValue: unknown, cursorValue: unknown
     filter: { waiting: Boolean(row.filter_pending), staged: Boolean(row.filter_staged), in_progress: Boolean(row.filter_in_progress), done: Boolean(row.filter_done), abandoned: Boolean(row.filter_abandoned), deleted: false },
     cardCount: Number(row.card_count) || 0, rootCardCount: Number(row.root_card_count) || 0
   }))
-  return { cards, boards, total: Object.values(statusCounts).reduce((sum, count) => sum + count, 0), nextCursor, statusCounts }
+  return { cards, boards, total: Object.values(statusCounts).reduce((sum, count) => sum + count, 0), nextCursor, statusCounts,
+    ...(first?.tag_groups ? { tagSetCounts: JSON.parse(first.tag_groups) } : {}) }
 }
 
 export function loadTagCards(queryValue: unknown, cursorValue: unknown, limitValue: unknown, countOnly = false): GlobalCardPage {
@@ -2912,7 +2750,7 @@ export function loadTagCards(queryValue: unknown, cursorValue: unknown, limitVal
       FROM card_tags ct JOIN cards c ON c.id = ct.card_id
       JOIN boards b ON b.id = c.board_id LEFT JOIN projects p ON p.id = b.project_id
       WHERE ct.tag_id IN (${tagIds.map(() => '?').join(', ')})
-        AND c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL AND c.status <> 'deleted'
+        AND c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL AND c.status <> 'deleted' AND c.id NOT GLOB 'ys-home-v1:*'
         AND b.status = 'active' AND (b.project_id = '' OR (p.archived_at IS NULL AND p.deleted_at IS NULL))
         ${projectPredicate} ${statusPredicate}
     ), ancestry(card_id, ancestor_id, path) AS (
@@ -2936,7 +2774,7 @@ export function loadTagCards(queryValue: unknown, cursorValue: unknown, limitVal
       FROM card_tags ct JOIN cards c ON c.id = ct.card_id
       JOIN boards b ON b.id = c.board_id LEFT JOIN projects p ON p.id = b.project_id
       WHERE ct.tag_id IN (${tagIds.map(() => '?').join(', ')})
-        AND c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL AND c.status <> 'deleted'
+        AND c.deleted_at IS NULL AND c.lifecycle_status = 'normal' AND c.note_archived_at IS NULL AND c.status <> 'deleted' AND c.id NOT GLOB 'ys-home-v1:*'
         AND b.status = 'active' AND (b.project_id = '' OR (p.archived_at IS NULL AND p.deleted_at IS NULL))
         ${projectPredicate} ${statusPredicate}
     ), ancestry(card_id, ancestor_id, path) AS (
@@ -2964,7 +2802,7 @@ export function loadTagCards(queryValue: unknown, cursorValue: unknown, limitVal
   if (!pageRows.length) return { cards: [], boards: [], total, nextCursor }
   const ids = pageRows.map((row) => row.id)
   const placeholders = ids.map(() => '?').join(', ')
-  const cardRows = target.prepare(`SELECT * FROM cards WHERE id IN (${placeholders})`).all(...ids) as unknown as CardRow[]
+  const cardRows = target.prepare(`SELECT cards.*, (SELECT COUNT(*) FROM reminders r WHERE r.card_id = cards.id) AS reminder_count FROM cards WHERE id IN (${placeholders})`).all(...ids) as unknown as CardRow[]
   const byId = new Map(cardRows.map((row) => [row.id, row]))
   const tagsByCard = new Map<string, string[]>()
   for (const row of target.prepare(`SELECT card_id, tag_id FROM card_tags WHERE card_id IN (${placeholders})`).all(...ids) as Array<{ card_id: string; tag_id: string }>) {
@@ -2994,7 +2832,7 @@ export function loadTagCards(queryValue: unknown, cursorValue: unknown, limitVal
   }
   const boardIds = [...new Set(cards.map((card) => card.boardId))]
   const boardRows = boardIds.length ? target.prepare(`
-    SELECT b.*, COALESCE(m.active_card_count, 0) AS card_count, COALESCE(m.active_root_count, 0) AS root_card_count
+    SELECT b.*, ${visibleCardCount()} AS card_count, ${visibleRootCount()} AS root_card_count
     FROM boards b LEFT JOIN board_card_metrics m ON m.board_id = b.id
     WHERE b.id IN (${boardIds.map(() => '?').join(', ')})
   `).all(...boardIds) as unknown as Array<BoardRow & { card_count: number; root_card_count: number }> : []
@@ -3016,12 +2854,18 @@ export function loadTagCardCount(queryValue: unknown): number {
 export function loadCalendarCards(queryValue: unknown, cursorValue: unknown, limitValue: unknown): GlobalCardPage {
   if (!queryValue || typeof queryValue !== 'object' || Array.isArray(queryValue)) throw new TypeError('Invalid calendar query')
   const query = queryValue as Partial<CalendarCardQuery>
-  const projectIds = Array.isArray(query.projectIds) ? [...new Set(query.projectIds.filter((id): id is string => typeof id === 'string' && Boolean(id)))].slice(0, 1_000) : []
+  const projectIds = Array.isArray(query.projectIds) ? [...new Set(query.projectIds.filter((id): id is string => typeof id === 'string' && Boolean(id)))]
+    .slice(0, 1_000).map((id) => id === INBOX_BOARD_ID ? '' : id) : []
   const allowed = new Set(['waiting', 'staged', 'in_progress', 'done', 'abandoned'])
   const statuses = Array.isArray(query.statuses) ? query.statuses.filter((value): value is CalendarCardQuery['statuses'][number] => allowed.has(value)) : []
   if (typeof query.now !== 'string' || !Number.isFinite(new Date(query.now).getTime())) throw new TypeError('Invalid calendar timestamp')
   if (typeof query.rangeStart !== 'string' || typeof query.rangeEnd !== 'string'
     || !Number.isFinite(new Date(query.rangeStart).getTime()) || !Number.isFinite(new Date(query.rangeEnd).getTime())) throw new TypeError('Invalid calendar range')
+  const start = new Date(query.rangeStart), end = new Date(query.rangeEnd)
+  if (start > end) throw new TypeError('Invalid calendar range')
+  const low = new Date(start.getTime() - 86400000).toISOString().slice(0, 10)
+  const high = new Date(end.getTime() + 2 * 86400000).toISOString().slice(0, 10)
+  const bounds = [low, high, start.toISOString(), end.toISOString()]
   const rawCursor = cursorValue as Partial<GlobalCardPageCursor> | null
   const cursor = rawCursor && typeof rawCursor.time === 'string' && typeof rawCursor.id === 'string' ? { time: rawCursor.time, id: rawCursor.id } : null
   const limit = Math.min(240, Math.max(1, Math.floor(Number(limitValue) || 120)))
@@ -3031,68 +2875,81 @@ export function loadCalendarCards(queryValue: unknown, cursorValue: unknown, lim
   const projectValues = projectIds.length ? `VALUES ${projectIds.map(() => '(?)').join(', ')}` : 'SELECT NULL WHERE 0'
   const statusValuesSql = `VALUES ${statusValues.map(() => '(?)').join(', ')}`
   const projectPredicate = projectIds.length ? 'AND b.project_id IN (SELECT id FROM selected_projects)' : ''
-  const commonPredicate = `c.deleted_at IS NULL AND c.lifecycle_status = 'normal'
+  const hasSlots = !query.excludeRepeats && !query.unscheduled && !!target.prepare("SELECT 1 FROM sqlite_schema WHERE name='ys_slots'").get()
+  const indexTable = itemIndexTable(target)
+  const commonPredicate = `${query.excludeRepeats && !query.unscheduled ? 'c.repeat_instance = 0 AND c.repeat_enabled = 0 AND ' : ''}c.deleted_at IS NULL AND c.lifecycle_status = 'normal'
       AND c.note_archived_at IS NULL AND c.status <> 'deleted'
-      ${visibleCardAncestryPredicate}
+      ${visibleCardAncestryPredicate.replaceAll('cards parent', indexTable + ' parent')}
       AND b.status = 'active' AND (b.project_id = '' OR (p.archived_at IS NULL AND p.deleted_at IS NULL))
       ${projectPredicate} AND c.status IN (SELECT status FROM selected_statuses)
       ${query.flaggedOnly ? 'AND c.flagged = 1' : ''}`
-  const waitingExpression = globalTaskWaitingExpression
+  const waitingExpression = calendarWaitingExpression
   const includesWaiting = statuses.includes('waiting'), includesInProgress = statuses.includes('in_progress')
   const statusClauses = statuses.filter((status) => status !== 'waiting' && status !== 'in_progress').map((status) => `c.status = '${status}'`)
   let waitingParams: string[] = []
   if (includesWaiting && includesInProgress) statusClauses.push("c.status = 'in_progress'")
-  else if (includesWaiting) { statusClauses.push(`(c.status = 'in_progress' AND ${waitingExpression})`); waitingParams = [query.now, query.now] }
-  else if (includesInProgress) { statusClauses.push(`(c.status = 'in_progress' AND NOT ${waitingExpression})`); waitingParams = [query.now, query.now] }
+  else if (includesWaiting) { statusClauses.push(`(c.status = 'in_progress' AND ${waitingExpression})`); waitingParams = [new Date(query.now).toISOString(), new Date(query.now).toISOString()] }
+  else if (includesInProgress) { statusClauses.push(`(c.status = 'in_progress' AND NOT ${waitingExpression})`); waitingParams = [new Date(query.now).toISOString(), new Date(query.now).toISOString()] }
+  const term = query.unscheduled && typeof query.backlogSearch === 'string' ? query.backlogSearch.trim() : ''
+  const slots = !query.unscheduled && (query.slotMode === 'month' || query.slotMode === 'time')
   const cursorPredicate = cursor ? 'AND (qualified.updated_at < ? OR (qualified.updated_at = ? AND qualified.id > ?))' : ''
   const rows = target.prepare(`
     WITH selected_projects(id) AS (${projectValues}), selected_statuses(status) AS (${statusValuesSql}),
-    matching AS (
+    matching AS (${query.unscheduled ? `
+      SELECT c.id, c.updated_at FROM cards c JOIN boards b ON b.id=c.board_id LEFT JOIN projects p ON p.id=b.project_id
+      WHERE ${commonPredicate} AND c.card_type='task' AND c.status<>'done' AND c.repeat_instance=0 AND c.is_directory=0
+        AND c.available_at IS NULL AND c.due_at IS NULL AND c.trigger_at IS NULL
+        ${term ? 'AND (instr(lower(c.title),lower(?))>0 OR instr(lower(c.content),lower(?))>0)' : ''}` : `
       SELECT c.id, c.updated_at
-      FROM cards c INDEXED BY idx_cards_schedule_start_active
+      FROM ${indexTable} c INDEXED BY idx_cards_schedule_start_active
       JOIN boards b ON b.id = c.board_id LEFT JOIN projects p ON p.id = b.project_id
       WHERE ${commonPredicate} AND c.card_type = 'task' AND c.is_directory = 0
-        AND c.available_at >= ? AND c.available_at <= ?
+        AND c.available_at >= ? AND c.available_at < ? AND ${scheduleInstant('c.available_at')} BETWEEN julianday(?) AND julianday(?)
       UNION
       SELECT c.id, c.updated_at
-      FROM cards c INDEXED BY idx_cards_overdue_active
+      FROM ${hasSlots ? 'cards c' : indexTable + ' c INDEXED BY idx_cards_overdue_active'}
       JOIN boards b ON b.id = c.board_id LEFT JOIN projects p ON p.id = b.project_id
       WHERE ${commonPredicate} AND c.card_type = 'task' AND c.is_directory = 0
-        AND c.due_at >= ? AND c.due_at <= ?
+        AND c.due_at >= ? AND c.due_at < ? AND ${scheduleInstant('c.due_at')} BETWEEN julianday(?) AND julianday(?)
       UNION
       SELECT c.id, c.updated_at
-      FROM cards c INDEXED BY idx_cards_calendar_trigger_active
+      FROM ${hasSlots ? 'cards c' : indexTable + ' c INDEXED BY idx_cards_calendar_trigger_active'}
       JOIN boards b ON b.id = c.board_id LEFT JOIN projects p ON p.id = b.project_id
       WHERE ${commonPredicate} AND c.card_type = 'task' AND c.is_directory = 0 AND c.repeat_instance = 1
-        AND c.trigger_at >= ? AND c.trigger_at <= ?
+        AND c.trigger_at >= ? AND c.trigger_at < ? AND ${scheduleInstant('c.trigger_at')} BETWEEN julianday(?) AND julianday(?)
       UNION
       SELECT c.id, c.updated_at
-      FROM cards c INDEXED BY idx_cards_calendar_recurrence_active
+      FROM ${indexTable} c INDEXED BY idx_cards_calendar_recurrence_active
       JOIN boards b ON b.id = c.board_id LEFT JOIN projects p ON p.id = b.project_id
       WHERE ${commonPredicate} AND c.card_type = 'recurrence_rule'
-        AND c.repeat_enabled = 1 AND c.repeat_paused = 0 AND c.repeat_start IS NOT NULL AND c.repeat_start <= ?
+        AND c.repeat_enabled = 1 AND c.repeat_paused = 0 AND c.repeat_start IS NOT NULL AND c.repeat_start < ? AND ${scheduleInstant('c.repeat_start')} <= julianday(?)
+`}
     ), qualified AS (
       SELECT matching.id, matching.updated_at FROM matching
-      JOIN cards c ON c.id = matching.id
+      JOIN ${hasSlots ? 'cards' : indexTable} c ON c.id = matching.id
       WHERE ${statusClauses.length ? statusClauses.join(' OR ') : '0'}
     )
-    SELECT qualified.id, qualified.updated_at, COUNT(*) OVER() AS total_count FROM qualified WHERE 1 = 1 ${cursorPredicate}
-    ORDER BY qualified.updated_at DESC, qualified.id LIMIT ?
-  `).all(...projectIds, ...statusValues, query.rangeStart, query.rangeEnd, query.rangeStart, query.rangeEnd,
-    query.rangeStart, query.rangeEnd, query.rangeEnd, ...waitingParams,
-    ...(cursor ? [cursor.time, cursor.time, cursor.id] : []), limit + 1) as Array<{ id: string; updated_at: string; total_count: number }>
+    ${slots ? calendarSlotsSQL.replaceAll('__ITEMS__', hasSlots ? 'cards' : indexTable) + ' ' + cursorPredicate.replaceAll('qualified.', '')
+      : `SELECT qualified.id, qualified.updated_at, COUNT(*) OVER() AS total_count FROM qualified WHERE 1 = 1 ${cursorPredicate}`}
+    ORDER BY updated_at DESC, id LIMIT ?
+  `).all(...projectIds, ...statusValues, ...(term ? [term, term] : []), ...(query.unscheduled ? [] : [...bounds, ...bounds, ...bounds, high, end.toISOString()]), ...waitingParams,
+    ...(slots ? [query.slotMode!, Math.max(1, query.slotLimit || 1), query.detailSlot || '', start.toISOString(), end.toISOString()] : []),
+    ...(cursor ? [cursor.time, cursor.time, cursor.id] : []), limit + 1) as Array<{ id: string; updated_at: string; total_count: number; slot: string; slot_count: number; spans: string }>
   const hasMore = rows.length > limit, pageRows = rows.slice(0, limit)
   if (!pageRows.length) return { cards: [], boards: [], total: 0, nextCursor: null }
   const ids = pageRows.map((row) => row.id), placeholders = ids.map(() => '?').join(', ')
-  const cardRows = target.prepare(`SELECT * FROM cards WHERE id IN (${placeholders})`).all(...ids) as unknown as CardRow[]
+  const cardRows = target.prepare(`SELECT cards.*, (SELECT COUNT(*) FROM reminders r WHERE r.card_id = cards.id) AS reminder_count FROM cards WHERE id IN (${placeholders})`).all(...ids) as unknown as CardRow[]
   const byId = new Map(cardRows.map((row) => [row.id, row])), tagsByCard = new Map<string, string[]>()
   for (const row of target.prepare(`SELECT card_id, tag_id FROM card_tags WHERE card_id IN (${placeholders})`).all(...ids) as Array<{ card_id: string; tag_id: string }>) tagsByCard.set(row.card_id, [...(tagsByCard.get(row.card_id) || []), row.tag_id])
   const cards = ids.flatMap((id) => { const row = byId.get(id); return row ? [storedCardFromRow(row, tagsByCard.get(id) || [])] : [] }) as GlobalCardPage['cards']
   const boardIds = [...new Set(cards.map((card) => card.boardId))]
-  const boardRows = boardIds.length ? target.prepare(`SELECT b.*, COALESCE(m.active_card_count, 0) AS card_count, COALESCE(m.active_root_count, 0) AS root_card_count FROM boards b LEFT JOIN board_card_metrics m ON m.board_id = b.id WHERE b.id IN (${boardIds.map(() => '?').join(', ')})`).all(...boardIds) as unknown as Array<BoardRow & { card_count: number; root_card_count: number }> : []
+  const boardRows = boardIds.length ? target.prepare(`SELECT b.*, ${visibleCardCount()} AS card_count, ${visibleRootCount()} AS root_card_count FROM boards b LEFT JOIN board_card_metrics m ON m.board_id = b.id WHERE b.id IN (${boardIds.map(() => '?').join(', ')})`).all(...boardIds) as unknown as Array<BoardRow & { card_count: number; root_card_count: number }> : []
   const boards: BoardShell[] = boardRows.map((row) => ({ id: row.id, projectId: row.project_id, status: 'active', statusChangedAt: row.status_changed_at || null, title: row.title, titleAutoGenerated: Boolean(row.title_auto_generated), color: row.color, sort: row.sort, height: row.height, executionMode: row.execution_mode === 'serial' ? 'serial' : 'parallel', focusMinutes: Number(row.focus_minutes) || 0, pomodoroCount: Number(row.pomodoro_count) || 0, filter: { waiting: Boolean(row.filter_pending), staged: Boolean(row.filter_staged), in_progress: Boolean(row.filter_in_progress), done: Boolean(row.filter_done), abandoned: Boolean(row.filter_abandoned), deleted: false }, cardCount: Number(row.card_count) || 0, rootCardCount: Number(row.root_card_count) || 0 }))
   const last = pageRows[pageRows.length - 1]
-  return { cards, boards, total: Math.max(0, Number(rows[0]?.total_count) || 0), nextCursor: hasMore ? { time: last.updated_at, id: last.id } : null }
+  return { cards, boards, ...(slots ? {
+    calendarTriggerRuns: Object.fromEntries(pageRows.filter(row => row.spans).map(row => [row.id, row.spans])),
+    calendarSlotCounts: Object.fromEntries(pageRows.filter(row => row.slot).map(row => [row.slot, row.slot_count])) } : {}),
+    total: Math.max(0, Number(rows[0]?.total_count) || 0), nextCursor: hasMore ? { time: last.updated_at, id: last.id } : null }
 }
 
 /**
@@ -3100,7 +2957,7 @@ export function loadCalendarCards(queryValue: unknown, cursorValue: unknown, lim
  * active project. All other active data is described by ids and hydrated in
  * renderer-idle batches, so SQLite materialization and IPC cloning are bounded.
  */
-export function loadInitialBoardState(): StoredState {
+export function loadInitialBoardState(catalog: WorkspaceCatalog): StoredState {
   const target = currentDatabase()
   const navigationRow = target.prepare("SELECT value_json FROM app_state WHERE key = 'navigation'").get() as { value_json?: string } | undefined
   let requestedProjectId: string | null = null
@@ -3110,18 +2967,12 @@ export function loadInitialBoardState(): StoredState {
     requestedProjectId = typeof navigation?.lastProjectId === 'string' && navigation.lastProjectId ? navigation.lastProjectId : null
     if (isPersistedAppView(navigation?.lastView)) lastView = navigation.lastView
   } catch { /* The regular reader will apply safe navigation defaults. */ }
-  const activeProjects = target.prepare(`
-    SELECT id FROM projects
-    WHERE archived_at IS NULL AND deleted_at IS NULL
-    ORDER BY sort, id
-  `).all() as Array<{ id: string }>
-  const activeProjectIds = activeProjects.map((row) => row.id)
-  const selectedProjectId = requestedProjectId && activeProjectIds.includes(requestedProjectId)
+  const activeProjectIds = catalog.projects.filter(row => !row.deletedAt && !row.archivedAt).map(row => row.id)
+  const state = loadWorkspaceShellState(catalog)
+  const closed = new Set(state.closedProjectIds)
+  const selectedProjectId = requestedProjectId && activeProjectIds.includes(requestedProjectId) && !closed.has(requestedProjectId)
     ? requestedProjectId
-    : activeProjectIds[0] || null
-  // Load settings/projects/tags without materializing any card collection.
-  // Kanban shells and root pages are assembled below from bounded queries.
-  const state = loadWorkspaceShellState()
+    : activeProjectIds.find(id => !closed.has(id)) || null
   const shells = [
     ...loadProjectBoardShells(''),
     ...(selectedProjectId && lastView !== 'inbox' ? loadProjectBoardShells(selectedProjectId) : [])

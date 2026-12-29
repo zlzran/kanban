@@ -17,8 +17,9 @@ export class S3ObjectStore implements SyncObjectStore {
   private readonly bucket: string
   private readonly prefix: string
 
-  constructor(options: S3ObjectStoreOptions) {
-    if (!options.bucket.trim() || !options.region.trim() || !options.accessKeyId || !options.secretAccessKey) {
+  constructor(options: S3ObjectStoreOptions, source?: import('../../application/sync/cloudAccess').CredentialSource<
+    Pick<S3ObjectStoreOptions, 'accessKeyId' | 'secretAccessKey' | 'sessionToken'>>) {
+    if (!options.bucket.trim() || !options.region.trim() || !options.accessKeyId?.trim() || !options.secretAccessKey?.trim()) {
       throw new TypeError('Incomplete S3 sync configuration')
     }
     if (options.endpoint) validateEndpoint(options.endpoint)
@@ -28,14 +29,14 @@ export class S3ObjectStore implements SyncObjectStore {
       region: options.region.trim(),
       ...(options.endpoint.trim() ? { endpoint: options.endpoint.trim().replace(/\/+$/, '') } : {}),
       forcePathStyle: Boolean(options.pathStyle),
-      credentials: { accessKeyId: options.accessKeyId, secretAccessKey: options.secretAccessKey,
+      credentials: source ? () => source.resolve() : { accessKeyId: options.accessKeyId, secretAccessKey: options.secretAccessKey,
         ...(options.sessionToken ? { sessionToken: options.sessionToken } : {}) }
     })
   }
 
   async list(prefix: string, cursor: string | null = null, limitValue = 200): Promise<SyncObjectPage> {
     const result = await this.client.send(new ListObjectsV2Command({
-      Bucket: this.bucket, Prefix: this.key(prefix), ContinuationToken: cursor || undefined,
+      Bucket: this.bucket, Prefix: prefix.endsWith('/') ? this.key(prefix.slice(0, -1)) + '/' : this.key(prefix), ContinuationToken: cursor || undefined,
       MaxKeys: Math.min(1_000, Math.max(1, Math.floor(limitValue)))
     }))
     const keys = (result.Contents || []).flatMap((item) => item.Key ? [this.unkey(item.Key)] : [])
@@ -52,9 +53,15 @@ export class S3ObjectStore implements SyncObjectStore {
     }
   }
 
-  async put(key: string, data: Uint8Array, options?: { ifNoneMatch?: '*' }): Promise<void> {
+  async readVersion(key: string): Promise<{ bytes: Buffer; etag: string }> {
+    const result = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: this.key(key) }))
+    if (!result.Body || !result.ETag) throw new Error('SYNC_V2_INVALID')
+    return { bytes: Buffer.from(await result.Body.transformToByteArray()), etag: result.ETag }
+  }
+
+  async put(key: string, data: Uint8Array, options?: { ifNoneMatch?: '*'; ifMatch?: string }): Promise<void> {
     await this.client.send(new PutObjectCommand({ Bucket: this.bucket, Key: this.key(key), Body: data,
-      ContentType: 'application/octet-stream', IfNoneMatch: options?.ifNoneMatch }))
+      ContentType: 'application/octet-stream', IfNoneMatch: options?.ifNoneMatch, IfMatch: options?.ifMatch }))
   }
 
   async delete(key: string): Promise<void> {

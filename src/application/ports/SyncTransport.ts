@@ -1,6 +1,6 @@
 import type { SyncEntityChange, SyncIdentity, SyncOperation, SyncPullResult, SyncPushResult } from '../sync/types'
 
-/** Cloud-provider boundary. Implementations may use HTTP, CloudKit, or another service. */
+/** Cloud-provider boundary. Implementations may use an object store or another service. */
 export interface SyncTransport {
   push(identity: SyncIdentity, operations: SyncOperation[]): Promise<SyncPushResult>
   pull(identity: SyncIdentity, cursor: string | null, limit: number): Promise<SyncPullResult>

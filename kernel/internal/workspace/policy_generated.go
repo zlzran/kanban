@@ -1,5 +1,6 @@
 // Generated from contracts/kernel/v1/schema.json. Do not edit.
 package workspace
 
-const workspaceSchemaVersion = 2
-const sharedPreferenceKeys = "inbox_settings,important_settings,focus_settings,schedule_settings,note_task_destination,assignment_destinations,page_filter_settings,tag_view_settings"
+const workspaceSchemaVersion = 6
+const localPageFields = "pageFocusTargets,collapsedCardIds,childDisplaySettings,nowBoardOrder,nowBoardHeights,settingsLocation,selectedTagId,sidebarOrder,sidebarPinned,search,scheduleTab,calendarView,habitView,habitStatisticsRange,projectFocusEnabled,projectFocusIds,focusedProjectFilters,calendarProjectIds,scheduleProjectIds,overdueProjectIds,statisticsProjectIds,habitProjectIds,importantProjectIds,tagProjectIds,calendarFilter,scheduleFilter,overdueFilter,tagFilter,calendarFlaggedOnly,scheduleFlaggedOnly,overdueFlaggedOnly,overdueRange,mergeRepeats"
+const sharedPreferenceKeys = "inbox_settings,important_settings,focus,tag_preferences,focus_settings,schedule_settings,note_task_destination,assignment_destinations,page_filter_settings,tag_view_settings,project_privacy_access"

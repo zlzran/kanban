@@ -17,9 +17,9 @@ interface ReadyMessage {
 
 type KernelChild = ChildProcessByStdio<null, Readable, Readable>
 
-export async function startKernel(executable: string, workspacePath: string, allowWrites = false): Promise<RunningKernel> {
+export async function startKernel(executable: string, workspacePath: string, allowWrites = false, freeEdition?: () => boolean): Promise<RunningKernel> {
   const token = randomBytes(32).toString('base64url')
-  const child = spawn(executable, ['--workspace', workspacePath, ...(allowWrites ? ['--allow-writes'] : [])], {
+  const child = spawn(executable, ['--parent-pid', String(process.pid), '--workspace', workspacePath, ...(allowWrites ? ['--allow-writes'] : [])], {
     env: { ...process.env, YISHANKANBAN_KERNEL_TOKEN: token },
     stdio: ['ignore', 'pipe', 'pipe']
   })
@@ -29,8 +29,11 @@ export async function startKernel(executable: string, workspacePath: string, all
     child.kill('SIGTERM')
     throw new Error('Kernel returned an unsupported startup response')
   }
-  const client = new KernelHttpClient(`http://${ready.address}`, token)
-  const health = await client.health()
+  const client = new KernelHttpClient(`http://${ready.address}`, token, undefined, freeEdition)
+  const health = await client.health().catch(error => {
+    child.kill('SIGTERM')
+    throw error
+  })
   if (!health.ok || health.data.protocolVersion !== 1 || !health.data.workspaceOpen) {
     child.kill('SIGTERM')
     throw new Error('Kernel health negotiation failed')

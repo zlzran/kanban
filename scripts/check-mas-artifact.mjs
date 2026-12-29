@@ -1,3 +1,4 @@
+import { verifyMacIntegrity } from './mac-integrity.mjs'
 import { existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { extname, resolve } from 'node:path'
@@ -22,6 +23,10 @@ if (extname(artifact) === '.pkg') {
   const result = run('pkgutil', ['--check-signature', artifact])
   process.stdout.write(result.stdout || '')
   process.stderr.write(result.stderr || '')
+  if (result.status === 0 && !/3rd Party Mac Developer Installer:|Mac Installer Distribution:/.test(result.stdout)) {
+    console.error('没有检测到 Mac App Store 安装包签名身份')
+    process.exit(1)
+  }
   process.exit(result.status ?? 1)
 }
 
@@ -31,6 +36,30 @@ if (extname(artifact) !== '.app') {
 }
 
 const problems = []
+for (const [locale, expected] of [['en', 'Yishan Kanban'], ['zh-Hans', '移山看板']]) {
+  const strings = `${artifact}/Contents/Resources/${locale}.lproj/InfoPlist.strings`
+  const name = run('plutil', ['-extract', 'CFBundleDisplayName', 'raw', strings])
+  if (name.status !== 0 || name.stdout.trim() !== expected) problems.push(`${locale} 应用显示名称不匹配`)
+}
+const reminders = `${artifact}/Contents/Resources/native/reminder-notifications.node`
+if (run('codesign', ['--verify', '--strict', reminders]).status !== 0) problems.push('提醒模块缺失或签名无效')
+const reminderArchs = run('lipo', ['-archs', reminders])
+if (!['arm64', 'x86_64'].every(arch => reminderArchs.stdout?.includes(arch))) {
+  problems.push('提醒模块必须同时支持 Apple Silicon 和 Intel')
+}
+try { await verifyMacIntegrity(artifact) } catch (error) {
+  problems.push(`应用资源或运行时完整性检查失败：${error.message}`)
+}
+const kernel = `${artifact}/Contents/Resources/native/yishankanban-kernel`
+if (!existsSync(kernel)) {
+  problems.push('应用中缺少 Go Kernel')
+} else {
+  const kernelArchs = run('lipo', ['-archs', kernel])
+  if (kernelArchs.status !== 0 || !['arm64', 'x86_64'].every(arch => kernelArchs.stdout.includes(arch))) {
+    problems.push('Go Kernel 必须同时支持 Apple Silicon 和 Intel')
+  }
+  if (run('codesign', ['--verify', '--strict', kernel]).status !== 0) problems.push('Go Kernel 签名校验失败')
+}
 const verify = run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', artifact])
 if (verify.status !== 0) problems.push(`签名校验失败：${(verify.stderr || verify.stdout).trim()}`)
 
@@ -46,21 +75,6 @@ if (!existsSync(entitlementBridge)) {
   const architectureOutput = architectures.stdout.trim()
   if (architectures.status !== 0 || !architectureOutput.includes('arm64') || !architectureOutput.includes('x86_64')) {
     problems.push(`StoreKit 2 权益校验模块不是通用架构：${architectureOutput || '无法读取'}`)
-  }
-}
-
-const cloudKitBridge = `${artifact}/Contents/Resources/native/cloudkit-sync.node`
-if (!existsSync(cloudKitBridge)) {
-  problems.push('应用中缺少 CloudKit 同步模块')
-} else {
-  const bridgeVerify = run('codesign', ['--verify', '--strict', '--verbose=2', cloudKitBridge])
-  if (bridgeVerify.status !== 0) {
-    problems.push(`CloudKit 同步模块签名失败：${(bridgeVerify.stderr || bridgeVerify.stdout).trim()}`)
-  }
-  const architectures = run('lipo', ['-archs', cloudKitBridge])
-  const architectureOutput = architectures.stdout.trim()
-  if (architectures.status !== 0 || !architectureOutput.includes('arm64') || !architectureOutput.includes('x86_64')) {
-    problems.push(`CloudKit 同步模块不是通用架构：${architectureOutput || '无法读取'}`)
   }
 }
 
@@ -96,19 +110,21 @@ if (!existsSync(`${artifact}/Contents/embedded.provisionprofile`)) {
   problems.push('应用中没有嵌入 provisioning profile')
 }
 
-const signedEntitlements = run('codesign', ['-d', '--entitlements', ':-', artifact])
-const entitlementOutput = `${signedEntitlements.stdout || ''}\n${signedEntitlements.stderr || ''}`
+const signedEntitlements = run('codesign', ['-d', '--entitlements', '-', '--xml', artifact])
+const entitlementOutput = (signedEntitlements.stdout || '').replace(/\s/g, '')
+if (signedEntitlements.status !== 0 || !entitlementOutput.includes('<plist')) {
+  problems.push('无法读取签名中的权限配置')
+}
 for (const entitlement of [
   'com.apple.security.app-sandbox',
   'com.apple.security.cs.allow-jit',
   'com.apple.security.files.user-selected.read-write',
   'com.apple.security.network.client',
-  'com.apple.developer.icloud-container-identifiers',
-  'iCloud.com.seanran.yishankanban.sync',
-  'com.apple.developer.icloud-services',
-  'CloudKit'
+  'com.apple.security.network.server'
 ]) {
-  if (!entitlementOutput.includes(entitlement)) problems.push(`签名结果缺少权限：${entitlement}`)
+  if (!entitlementOutput.includes(`<key>${entitlement}</key><true/>`)) {
+    problems.push(`签名结果未启用权限：${entitlement}`)
+  }
 }
 
 if (problems.length > 0) {

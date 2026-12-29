@@ -1,7 +1,8 @@
+import { noteSnapshot } from './noteSnapshotFixture'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { ElectronApi } from '../../src/shared/types'
-import { workspaceRepository as repo, resetWorkspaceWriteCache, captureWorkspaceGuard } from '../../src/renderer/src/platform/electronWorkspaceRepository'
+import { workspaceRepository as repo, resetWorkspaceWriteCache, captureWorkspaceGuard, registerNoteDraft, prepareNoteDeletion } from '../../src/renderer/src/platform/electronWorkspaceRepository'
 import { cardFixture } from './cardFixture'
 
 function deferred() {
@@ -66,7 +67,7 @@ test('only the same editor can advance a queued draft after a successful save', 
     saveNoteBlockDocument: async (noteId: string, input: { expectedRevision: number }) => {
       attempts.push(input.expectedRevision)
       if (input.expectedRevision !== revision) throw Error('conflict')
-      return {noteId, revision:++revision, card:cardFixture({id:noteId,recordVersion:revision})}
+      return {noteId, revision:++revision, note:noteSnapshot(noteId,revision)}
     }
   } as unknown as ElectronApi }) as unknown as Window & typeof globalThis
   try {
@@ -123,6 +124,71 @@ test('a conflict cannot clear a failed field or authorize the next stale write',
     await repo.patchCard('a',{title:'confirmed'},5)
     await repo.flushPendingWrites()
     assert.deepEqual(versions,[2,2,5])
+  } finally {
+    resetWorkspaceWriteCache()
+    globalThis.window = previous
+  }
+})
+
+test('note deletion follows local autosave but keeps the version check for external edits', async () => {
+  const previous = globalThis.window
+  const pending = deferred()
+  const versions: number[] = []
+  const note = (recordVersion: number) => cardFixture({ id: 'n', cardType: 'note', kind: 'note', recordVersion })
+  globalThis.window = Object.assign(new EventTarget(), { api: {
+    saveNoteBlockDocument: async () => {
+      await pending.promise
+      return { noteId: 'n', revision: 5, note: noteSnapshot('n',171) }
+    },
+    patchCard: async (_id: string, _patch: unknown, version: number) => {
+      versions.push(version)
+      return { status: 'conflict', card: note(172) }
+    }
+  } as unknown as ElectronApi }) as unknown as Window & typeof globalThis
+  try {
+    resetWorkspaceWriteCache()
+    const save = repo.saveNoteBlockDocument('n', {
+      document: { version: 1, documentId: 'n', blocks: [] }, markdownProjection: '', plainTextProjection: '', expectedRevision: 4
+    })
+    const deletion = repo.patchCard('n', { status: 'deleted', lifecycleStatus: 'deleted' }, 170)
+    pending.release()
+    await save
+    assert.equal((await deletion).status, 'conflict')
+    // A body acknowledgement may include metadata from another editor.
+    // Its newer version cannot authorize deleting a title we have not seen.
+    assert.deepEqual(versions, [170])
+  } finally {
+    resetWorkspaceWriteCache()
+    globalThis.window = previous
+  }
+})
+
+test('delete checks the target draft, failed writes after unmount and changes during flush', async () => {
+  const previous = globalThis.window
+  let failed = true
+  globalThis.window = Object.assign(new EventTarget(), { api: {
+    saveNoteBlockDocument: async (noteId: string) => {
+      if (failed) throw Error('disk full')
+      return { noteId, revision: 1, note: noteSnapshot(noteId,1) }
+    }
+  } as unknown as ElectronApi }) as unknown as Window & typeof globalThis
+  const input = { document: { version: 1 as const, documentId: 'n', blocks: [] }, markdownProjection: '', plainTextProjection: '', expectedRevision: 0 }
+  try {
+    resetWorkspaceWriteCache()
+    const unregister = registerNoteDraft('n', { flush: async () => { await repo.saveNoteBlockDocument('n', input) }, ready: () => true })
+    await assert.rejects(prepareNoteDeletion('n'))
+    unregister()
+    await assert.rejects(prepareNoteDeletion('n'))
+    await prepareNoteDeletion('unrelated')
+    failed = false
+    await repo.saveNoteBlockDocument('n', input)
+    await prepareNoteDeletion('n')
+    registerNoteDraft('n', { flush: async () => {}, ready: () => false })
+    await assert.rejects(prepareNoteDeletion('n'))
+    const pending = prepareNoteDeletion('n')
+    resetWorkspaceWriteCache()
+    await assert.rejects(pending)
+    await prepareNoteDeletion('n')
   } finally {
     resetWorkspaceWriteCache()
     globalThis.window = previous

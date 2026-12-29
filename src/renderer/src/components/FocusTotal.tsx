@@ -1,17 +1,26 @@
-import { formatFocusDecimal } from '../../../shared/utils'
+import { useFocusHistory } from '../features/focus/FocusHistory'
+import { formatFocusTime } from '../../../shared/utils'
 import { formatLocalized } from '../contexts/LanguageContext'
 import { CardActionIcon } from './icons/AppIcons'
 
-export function FocusTotal({ scope, minutes, pomodoros }: {
+export function FocusTotal({ scope, minutes, projectId, boardId }: {
   scope: 'project' | 'board'
+  projectId: string
+  boardId?: string
   minutes: number
   pomodoros: number
 }): React.JSX.Element {
-  const count = formatFocusDecimal(pomodoros)
-  const tooltip = formatLocalized('已累计 {pomodoros} 个番茄，共 {minutes} 分钟', '{pomodoros} pomodoros, {minutes} minutes total', {
-    pomodoros: count, minutes: Number.isInteger(minutes) ? String(minutes) : minutes.toFixed(1)
+  const open = useFocusHistory()
+  const count = formatFocusTime(minutes)
+  const tooltip = formatLocalized('累计用时 {minutes} 分钟', 'Time spent: {minutes} min', {
+    minutes: Number.isInteger(minutes) ? String(minutes) : minutes.toFixed(1)
   })
-  return <span className={`${scope}-focus-stat`} role="img" aria-label={tooltip} data-tooltip={tooltip}>
+  return <button type="button" className={`${scope}-focus-stat`} onClick={event => {
+    event.stopPropagation()
+    open({ projectId, boardId })
+  }} aria-label={scope === 'project'
+    ? formatLocalized('查看项目推进记录，{time}', 'View project focus history, {time}', { time: count })
+    : formatLocalized('查看看板推进记录，{time}', 'View kanban focus history, {time}', { time: count })} data-tooltip={tooltip}>
     <CardActionIcon name="focus" /><span>{count}</span>
-  </span>
+  </button>
 }

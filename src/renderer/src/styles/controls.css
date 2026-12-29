@@ -3,13 +3,13 @@
   --field-height: var(--control-height-lg);
   --field-font: var(--font-body);
 }
-:is(.app-floating-menu, .theme-floating-editor, .habit-editor, .focus-end-assignment) {
+:is(.app-floating-menu, .habit-editor, .focus-end-assignment) {
   --field-padding: var(--control-padding-compact);
 }
 :is(.settings-select, .settings-time-input, .settings-number-input, .shortcut-capture,
     .focus-end-task-select > button, .tag-search input, .project-overflow-search, .card-tag-search, .app-dialog-verification input,
     .data-delete-verification input, .project-create-row input),
-:is(.modal-body, .app-floating-menu, .habit-editor, .theme-floating-editor,
+:is(.modal-body, .app-floating-menu, .habit-editor,
     .sync-connection-form, .focus-end-assignment, .assignment-popover, .due-popover)
   :is(select, textarea, input:not([type]), input[type="text"], input[type="password"],
       input[type="date"], input[type="time"], input[type="number"], input[type="search"]):not(:where([readonly], .themed-picker-field > input, .note-block-multi-toolbar select)) {
@@ -62,7 +62,7 @@
 
 /* Text actions only. Navigation, editor tools and calendar hit areas own their geometry. */
 :is(.primary-button, .secondary-button, .settings-compact-button, .database-actions button,
-    .theme-actions button, .board-layout-tuner > footer button, .theme-floating-editor > footer button,
+    .theme-actions button, .board-layout-tuner > footer button,
     .workspace-create-popover footer button, .data-restore-button, .data-delete-button,
     .sync-inline-actions button, .sync-conflict-actions button, .assignment-confirm) {
   min-height: var(--action-height, var(--control-height-md));

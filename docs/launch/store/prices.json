@@ -1,0 +1,122 @@
+{
+  "launchDaysPerPlatform": 30,
+  "platforms": {
+    "mac": {
+      "bundle": "com.seanran.yishankanban",
+      "unlock": "com.seanran.yishankanban.pro"
+    },
+    "iphone": {
+      "bundle": "com.seanran.yishankanban.ios",
+      "unlock": "com.seanran.yishankanban.ios.pro"
+    }
+  },
+  "prices": {
+    "CHN": {
+      "currency": "CNY",
+      "mac": [
+        168,
+        128
+      ],
+      "iphone": [
+        98,
+        68
+      ],
+      "macTips": [
+        6,
+        12,
+        18,
+        30,
+        50,
+        88
+      ],
+      "iphoneTips": [
+        6,
+        12,
+        18,
+        30,
+        50
+      ]
+    },
+    "USA": {
+      "currency": "USD",
+      "mac": [
+        39.99,
+        29.99
+      ],
+      "iphone": [
+        19.99,
+        14.99
+      ],
+      "macTips": [
+        0.99,
+        1.99,
+        2.99,
+        4.99,
+        9.99,
+        19.99
+      ],
+      "iphoneTips": [
+        0.99,
+        1.99,
+        2.99,
+        4.99,
+        9.99
+      ]
+    },
+    "GBR": {
+      "currency": "GBP",
+      "mac": [
+        34.99,
+        24.99
+      ],
+      "iphone": [
+        16.99,
+        12.99
+      ]
+    },
+    "CAN": {
+      "currency": "CAD",
+      "mac": [
+        54.99,
+        39.99
+      ],
+      "iphone": [
+        27.99,
+        19.99
+      ]
+    },
+    "AUS": {
+      "currency": "AUD",
+      "mac": [
+        59.99,
+        44.99
+      ],
+      "iphone": [
+        29.99,
+        22.99
+      ]
+    },
+    "SGP": {
+      "currency": "SGD",
+      "mac": [
+        54.99,
+        39.99
+      ],
+      "iphone": [
+        26.99,
+        19.99
+      ]
+    },
+    "NZL": {
+      "currency": "NZD",
+      "mac": [
+        64.99,
+        49.99
+      ],
+      "iphone": [
+        32.99,
+        24.99
+      ]
+    }
+  }
+}

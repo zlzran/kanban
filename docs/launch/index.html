@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>移山看板 · Yishan Kanban</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#fbfbf7;color:#163b35;font:16px/1.7 system-ui,sans-serif}
+main,nav,footer{margin:auto;width:min(1100px,90%)}nav,footer,.row{display:flex;align-items:center;gap:18px;justify-content:space-between}
+nav,footer{padding:22px 0;border-bottom:1px solid #d6e0d9}nav strong{font-size:19px;display:flex;align-items:center;gap:10px}
+svg{width:36px;height:36px}a,button,summary{color:#086b5e;text-decoration:none;cursor:pointer}
+button,a{font:inherit}button{border:1px solid #b4cfc7;border-radius:30px;padding:4px 17px;background:transparent}
+button:hover,a:hover,summary:hover{text-decoration:underline}
+header{text-align:center;max-width:870px;margin:60px auto 40px}
+small{font-weight:600;letter-spacing:.08em;color:#147365}
+h1,h2{font-family:Georgia,"Songti SC",serif;font-weight:500;line-height:1.18}
+h1{font-size:clamp(38px,5.4vw,68px);letter-spacing:-.025em;margin:20px 0}
+h2{font-size:clamp(29px,4vw,43px);margin:0}
+p{color:#475e59;margin:10px 0 18px}header p{font-size:19px;max-width:640px;margin:18px auto 28px}
+header a{display:inline-block;background:#116c60;color:white;border-radius:30px;padding:11px 27px}
+figure{margin:0;background:#cee5de;border-radius:22px;padding:clamp(12px,3vw,40px);overflow:hidden}
+img{display:block;border-radius:10px;width:100%;box-shadow:0 12px 35px #21473a26}
+section{padding:54px 0;border-bottom:1px solid #d6e0d9}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:30px}h3{margin:0;font-size:21px}
+.plans{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:28px 0}
+article{padding:30px;border-radius:18px;background:#eef3f0}article+article{background:#113f38;color:white}
+article+article p{color:#d9eee6}article p{margin-bottom:0}ul{padding-left:20px}
+summary{font-weight:600;padding:17px 0}details{border-bottom:1px solid #d6e0d9}details:last-child{border:0}
+footer{font-size:14px;border:0}html[lang=en] [lang=zh-CN],html[lang=zh-CN] [lang=en]{display:none}
+@media(max-width:720px){.plans,.grid{grid-template-columns:1fr}header{margin:40px auto 30px}header p{font-size:16px}section{padding:32px 0}nav a{display:none}article{padding:18px}nav strong{font-size:16px}}
+</style>
+<nav>
+  <strong><svg aria-hidden="true" viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="#0d7262"/><path d="M10 10v16m8-16v7m8-7v11" stroke="white" stroke-width="3" stroke-linecap="round"/></svg>
+  <span lang="zh-CN">移山看板</span><span lang="en">Yishan Kanban</span></strong>
+  <div class="row"><a href="#plans"><span lang="zh-CN">版本与价格</span><span lang="en">Pricing</span></a>
+  <a href="#help"><span lang="zh-CN">帮助</span><span lang="en">Help</span></a>
+  <button id="lang" type="button">English</button></div>
+</nav>
+<main>
+<header>
+  <small>MAC　/　IPHONE　/　IPAD</small>
+  <div lang="zh-CN"><h1>一步一石，终可移山。</h1>
+  <p>用看板拆分目标，在任务旁写下笔记。挑一件今天能做的事，开始一段专注时间。</p>
+  <a href="#plans">了解免费版与专业版 ↓</a></div>
+  <div lang="en"><h1>Stone by stone,<br>even mountains yield.</h1>
+  <p>Plan a project on a kanban, keep notes beside your tasks, and start a focus session with one thing you can do today.</p>
+  <a href="#plans">Compare Free and Pro ↓</a></div>
+</header>
+<figure><img lang="zh-CN" src="zh.png" alt="移山看板 Mac 版中的山野手记创刊号示例项目"><img lang="en" src="en.png" alt="Field Notes sample project in Yishan Kanban for Mac"></figure>
+<section class="grid" lang="zh-CN">
+  <div><h3>收集灵感</h3><p>先把脑海里的事放进收件箱。等有空时，再分配到项目和看板里。</p></div>
+  <div><h3>安排今天</h3><p>把写作、选图和校对拆成小任务。用日历看截止时间，在「今日」里选下一步。</p></div>
+  <div><h3>回顾投入</h3><p>记录专注时间和习惯打卡。回头看看，自己的时间都花在了哪里。</p></div>
+</section>
+<section class="grid" lang="en">
+  <div><h3>Capture ideas</h3><p>Drop a thought in your inbox. Sort it into a project and kanban when you have time.</p></div>
+  <div><h3>Plan today</h3><p>Break a publication into writing, photo selection and proofing. Check deadlines in Calendar and pick your next task in Today.</p></div>
+  <div><h3>Review your time</h3><p>Log focus sessions, check in on habits and see where your time went.</p></div>
+</section>
+<section id="plans">
+  <div lang="zh-CN">
+    <small>中国大陆 · 计划售价</small><h2>免费版长期可用</h2>
+    <div class="plans">
+      <article><h3>免费版</h3><ul><li>2 个工作空间</li><li>每个空间 3 个项目、3 个活跃习惯</li><li>每个项目 5 个自建看板，另含固定收件箱</li><li>任务卡片与笔记不限量</li></ul><p>支持离线工作和本地备份，无需注册移山账号。</p></article>
+      <article><h3>专业版 · 一次买断</h3><p>解除免费版数量限制，解锁隐私空间与自备 S3 存储同步。</p>
+      <p class="row"><b>Mac</b><span>首发 ¥128　常规 ¥168</span></p><p class="row"><b>iPhone / iPad</b><span>首发 ¥68　常规 ¥98</span></p></article>
+    </div>
+    <p>两个平台分别购买，首发优惠各持续 30 天。跨平台同步需两端均已解锁，第三方存储费用另计。最终售价以 App Store 为准。</p>
+  </div>
+  <div lang="en">
+    <small>UNITED STATES · PLANNED PRICES</small><h2>Free with no time limit</h2>
+    <div class="plans">
+      <article><h3>Free</h3><ul><li>2 workspaces</li><li>3 projects and 3 active habits per workspace</li><li>5 custom kanbans plus an inbox per project</li><li>Unlimited cards and notes</li></ul><p>Work offline and back up locally without a Yishan account.</p></article>
+      <article><h3>Pro · One-time purchase</h3><p>Remove the free limits, hide private projects behind a password and sync with your own S3 storage.</p>
+      <p class="row"><b>Mac</b><span>$29.99 launch · $39.99 regular</span></p><p class="row"><b>iPhone / iPad</b><span>$14.99 launch · $19.99 regular</span></p></article>
+    </div>
+    <p>Mac and iOS Pro are separate purchases. Each launch offer lasts 30 days. Sync between them requires Pro on both platforms. Storage costs are separate. Check the App Store for local prices.</p>
+  </div>
+</section>
+<section id="help">
+  <div lang="zh-CN">
+    <h2>使用帮助</h2>
+    <details><summary>怎样开始第一个项目？</summary><p>打开「项目」，添加项目并输入名称。可以直接在项目收件箱写下第一张任务卡片，之后再添加看板整理。</p></details>
+    <details><summary>归档能释放额度吗？</summary><p>归档或结束习惯可以释放活跃习惯额度。归档项目和看板仍计入额度。任务和笔记使用同一个看板时只算一次。</p></details>
+    <details><summary>如何恢复购买？</summary><p>使用购买时的 Apple 账户，在原平台选择「恢复购买」。Mac 入口位于「设置 → 系统」，iPhone 和 iPad 入口位于「设置 → 关于」。打赏为自愿的一次性消费，可以重复购买，不解锁专业版。</p></details>
+    <details><summary>我的数据存在哪里？</summary><p>工作空间保存在设备上。启用同步后，数据也会传输到你配置的存储服务。隐私空间在应用内隐藏项目，不会加密整个数据库。请妥善保管设备与备份文件。</p></details>
+  </div>
+  <div lang="en">
+    <h2>Help</h2>
+    <details><summary>How do I start a project?</summary><p>Open Projects, add a project and give it a name. Capture your first task in its inbox. Add kanbans when you want to organize your cards.</p></details>
+    <details><summary>Does archiving free up a slot?</summary><p>Archived and ended habits free up a slot. Archived projects and kanbans still count. A kanban shared by notes and tasks counts once.</p></details>
+    <details><summary>How do I restore Pro?</summary><p>Use the Apple account you purchased with. Select Restore Purchases on the original platform under Settings → System on Mac or Settings → About on iPhone and iPad. Tips are optional, repeatable purchases and do not unlock Pro.</p></details>
+    <details><summary>Where is my data stored?</summary><p>Workspaces are stored on your device. If you enable sync, your data also travels to the storage service you configure. Private space hides projects in the app. It does not encrypt the database file. Keep devices and backups secure.</p></details>
+  </div>
+</section>
+</main>
+<footer><span lang="zh-CN">移山看板 · 发布前预览</span><span lang="en">Yishan Kanban · Pre-release preview</span>
+<a lang="zh-CN" href="privacy-zh.html">隐私政策</a><a lang="en" href="privacy-en.html">Privacy policy</a>
+<a href="#"><span lang="zh-CN">返回顶部 ↑</span><span lang="en">Back to top ↑</span></a></footer>
+<script>
+const control=document.getElementById('lang')
+function language(en){
+  document.documentElement.lang=en?'en':'zh-CN'
+  control.textContent=en?'简体中文':'English'
+  document.title=en?'Yishan Kanban · Tasks, Notes & Habits':'移山看板 · 任务、笔记与习惯'
+}
+control.onclick=()=>language(document.documentElement.lang!=='en')
+language(new URLSearchParams(location.search).get('lang')==='en')
+</script>
+</html>

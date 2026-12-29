@@ -10,6 +10,10 @@ const missing = [...implemented].filter((route) => !declared.has(route))
 const stale = [...declared].filter((route) => !implemented.has(route))
 const version = Number(protocol.match(/const Version = (\d+)/)?.[1])
 const failures = []
+const operations = new Map(schema['x-operations'].map(({ method, path, mobile }) => [method + ' ' + path, mobile]))
+for (const [, route, name] of server.matchAll(/HandleFunc\("([^"]+)", command\(config, "([^"]+)"/g)) {
+  if (operations.get(route) !== name) failures.push('Unexpected dispatch operation for ' + route + ': ' + name)
+}
 if (missing.length) failures.push(`Routes missing from schema: ${missing.join(', ')}`)
 if (stale.length) failures.push(`Schema routes missing from server: ${stale.join(', ')}`)
 if (version !== schema['x-protocol-version']) failures.push(`Protocol version mismatch: Go=${version}, schema=${schema['x-protocol-version']}`)

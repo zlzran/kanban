@@ -1,3 +1,4 @@
+import { requiredFuses } from './mac-integrity.mjs'
 import { existsSync, readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
@@ -14,7 +15,37 @@ const packageJson = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8
 const build = packageJson.build ?? {}
 const config = mode === 'distribution' ? build.mas : build.masDev
 const problems = []
+// Electron resolves the helper by bundle name. Localize CFBundleDisplayName only.
+const bundleName = build.mac?.extendInfo?.CFBundleName
+if (bundleName && bundleName !== build.productName) {
+  problems.push('CFBundleName 必须与 productName 一致，否则 Electron 无法找到辅助进程')
+}
 const warnings = []
+if (build.asar !== true) problems.push('必须启用 ASAR 打包')
+for (const [key, required] of Object.entries(requiredFuses)) {
+  if (build.electronFuses?.[key] !== required) problems.push(`请检查 Electron 安全开关 ${key}`)
+}
+const pricing = packageJson.macAppStorePricing
+const plan = JSON.parse(readFileSync(resolve(root, 'build/storefronts.json'), 'utf8'))
+const domestic = plan.prices[pricing.storefront]
+if (pricing.nonConsumable.productId !== plan.platforms.mac.unlock ||
+    pricing.currency !== domestic.currency || pricing.nonConsumable.price !== domestic.mac[0] ||
+    pricing.nonConsumable.launchPrice !== domestic.mac[1] || plan.platforms.mac.unlock === plan.platforms.iphone.unlock) {
+  problems.push('请核对双端独立授权和中国区价格')
+}
+for (const [region, local] of Object.entries(plan.prices)) {
+  for (const platform of ['mac', 'iphone']) {
+    const [regular, launch] = local[platform]
+    if (!(regular > launch && launch > 0) ||
+        local[platform + 'Tips']?.some(tip => !(tip > 0 && tip < launch))) {
+      problems.push(`${region} ${platform} 定价异常，打赏应低于首发价`)
+    }
+  }
+}
+if (mode === 'distribution') {
+  const pro = pricing.nonConsumable
+  console.log(`Mac 本地定价计划（未查询 App Store Connect）：${pricing.storefront} 免费下载，${pro.productId} 一次买断 ${pricing.currency} ${pro.price}，首发 ${plan.launchDaysPerPlatform} 天 ${pro.launchPrice}`)
+}
 
 try {
   await validateConfiguration(build, new DebugLogger())
@@ -65,10 +96,8 @@ if (config) {
       if (lint.status !== 0) problems.push(`权限文件格式错误：${relativePath}`)
       if (relativePath === config.entitlements) {
         const source = readFileSync(path, 'utf8')
-        for (const required of ['com.apple.security.network.client',
-          'com.apple.developer.icloud-container-identifiers',
-          'iCloud.com.seanran.yishankanban.sync', 'com.apple.developer.icloud-services', 'CloudKit']) {
-          if (!source.includes(required)) problems.push(`主程序权限文件缺少 iCloud 配置：${required}`)
+        for (const required of ['com.apple.security.network.client', 'com.apple.security.network.server']) {
+          if (!source.includes(required)) problems.push(`主程序权限文件缺少网络配置：${required}`)
         }
       }
     }
@@ -81,17 +110,9 @@ if (config) {
       if (!profile.includes(`${appId}</string>`)) {
         problems.push(`描述文件的 App ID 与 ${appId} 不匹配，请重新生成`)
       }
-      for (const required of ['com.apple.developer.icloud-container-identifiers',
-        'iCloud.com.seanran.yishankanban.sync', 'com.apple.developer.icloud-services', 'CloudKit']) {
-        if (!profile.includes(required)) problems.push(`描述文件缺少 iCloud 权限：${required}，请在 Developer 后台启用 CloudKit 后重新生成`)
-      }
     }
   }
 }
-
-requireFile('CloudKit 原生同步模块构建脚本', 'scripts/build-cloudkit-helper.mjs')
-requireFile('CloudKit 原生同步桥接源码', 'native/cloudkit-sync/CloudKitBridge.swift')
-requireFile('CloudKit 共享存储源码', 'native/apple/YishanKanbanCloudSync/YishanKanbanCloudKitStore.swift')
 
 const xcode = run(systemTool('xcodebuild'), ['-version'])
 const xcodeOutput = `${xcode.stdout || ''}\n${xcode.stderr || ''}`.trim()

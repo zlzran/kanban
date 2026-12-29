@@ -1,3 +1,4 @@
+import { sharedPageFields } from './sharedPreferences'
 import type { DatabaseSync } from 'node:sqlite'
 import type { SyncEntityType } from '../../application/sync/types'
 import { flattenNoteBlockDocument, parseNoteBlockDocument } from '../../shared/utils/noteBlocks'
@@ -105,7 +106,10 @@ export function loadSyncEntityRows(target: DatabaseSync, cursor: SyncEntityCurso
 
 export function serializeSyncRow(target: DatabaseSync, phase: SyncEntityPhase, row: Record<string, unknown>): Record<string, unknown> {
   if (phase === 'reminder_settings') return { specs: parseJson(String(row.specs_json || '[]')), updatedAt: row.updated_at }
-  if (phase === 'app_state') return { value: parseJson(String(row.value_json)), updatedAt: row.updated_at }
+  if (phase === 'app_state') {
+    const value = parseJson(String(row.value_json))
+    return row.key === 'page_filter_settings' ? { patch: sharedPageFields(value), updatedAt: row.updated_at } : { value, updatedAt: row.updated_at }
+  }
   if (phase === 'note_document') return {
     format: row.format, schemaVersion: row.schema_version,
     updatedAt: row.updated_at
@@ -126,17 +130,18 @@ export function serializeSyncRow(target: DatabaseSync, phase: SyncEntityPhase, r
   }
   if (phase === 'habit_checkin') return {
     value: row.value, completed: Boolean(row.completed), note: row.note,
-    completedAt: row.completed_at, updatedAt: row.updated_at
+    targetAtCheckin: row.target_at_checkin ?? null, completedAt: row.completed_at, updatedAt: row.updated_at
   }
   const payload = Object.fromEntries(Object.entries(row).flatMap(([key, value]) => {
     if (['record_version', 'sync_revision', 'last_modified_device_id'].includes(key)) return []
-    if (key === 'id') return []
+    if (key === 'id' || key === 'rowid') return []
     const name = camelCase(key)
     if (key === 'repeat_weekdays' || key === 'repeat_month_days') return [[name, parseJson(String(value || '[]'))]]
     if (BOOLEAN_COLUMNS.has(key)) return [[name, Boolean(value)]]
     return [[name, value]]
   }))
   if (phase === 'board') {
+    delete payload.height
     // Baselines and incremental edits must use the same per-filter conflict paths.
     payload.filter = {
       waiting: payload.filterPending, staged: payload.filterStaged, in_progress: payload.filterInProgress,

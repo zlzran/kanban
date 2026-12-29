@@ -7,13 +7,13 @@ import * as cardModel from '../../src/shared/utils/cardModel'
 import * as executionPresentation from '../../src/shared/utils/executionPresentation'
 import { cardFixture } from './cardFixture'
 
-test('exact execution evaluation never traverses unrelated resident cards', () => {
+function loadDomain(doc?: { documentElement: { lang: string } }, intl: Partial<typeof Intl> = Intl) {
   // Load the actual renderer domain function without a React/DOM runtime.
   const code = ts.transpileModule(readFileSync('src/renderer/src/domain/cardLifecycle.ts', 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
   }).outputText
   const exports: Record<string, (...args: any[]) => any> = {}
-  new Function('require', 'exports', code)((name: string) => {
+  new Function('require', 'exports', 'document', 'Intl', code)((name: string) => {
     if (name.endsWith('/cardModel')) return cardModel
     if (name.endsWith('/executionPresentation')) return executionPresentation
     if (name.endsWith('/LanguageContext')) return {
@@ -22,7 +22,35 @@ test('exact execution evaluation never traverses unrelated resident cards', () =
       formatLocalized: (zh: string, _en: string, values: Record<string, string>) => zh.replace(/\{(\w+)\}/g, (_match, key) => values[key])
     }
     throw new Error(`Unexpected import: ${name}`)
-  }, exports)
+  }, exports, doc, intl)
+  return exports
+}
+
+test('schedule formatting reuses a batch but respects language and new turns', async () => {
+  let constructions = 0
+  const doc = { documentElement: { lang: 'zh' } }
+  const DateTimeFormat = new Proxy(Intl.DateTimeFormat, {
+    construct(target, args) {
+      constructions++
+      return Reflect.construct(target, args)
+    }
+  })
+  const { formatScheduleDateTime } = loadDomain(doc, { DateTimeFormat })
+  const stamp = '2099-01-01T08:00'
+  const chinese = formatScheduleDateTime(stamp)
+  for (let i = 0; i < 2080; i++) assert.equal(formatScheduleDateTime(stamp), chinese)
+  assert.equal(constructions, 1)
+  doc.documentElement.lang = 'en'
+  assert.notEqual(formatScheduleDateTime(stamp), chinese)
+  assert.equal(constructions, 2)
+  await Promise.resolve()
+  formatScheduleDateTime(stamp)
+  assert.equal(constructions, 3)
+  assert.equal(formatScheduleDateTime('invalid'), 'invalid')
+})
+
+test('exact execution evaluation never traverses unrelated resident cards', () => {
+  const exports = loadDomain()
   const card = cardFixture()
   const context = {
     board: { id: card.boardId, executionMode: 'parallel', cards: [card] },

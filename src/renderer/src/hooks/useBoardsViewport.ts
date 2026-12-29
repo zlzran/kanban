@@ -1,8 +1,5 @@
-// Observe the horizontal boards viewport and publish whether there's more
-// content hidden to the right (or below, for the wrap fallback) so the UI can
-// show scroll affordance arrows. Also handles the `locatedSearchResult` scroll
-// re-centre animation triggered after a search hit is chosen.
-import { useEffect } from 'react'
+// Navigation and search location inside the project viewport.
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { SearchResultType } from '../../../shared/types'
 
 type AppView = 'boards' | 'inbox' | 'now' | 'flagged' | 'overdue' | 'habits' | 'tags' | 'statistics' | 'settings'
@@ -11,21 +8,19 @@ export interface UseBoardsViewportParams {
   boardsViewportRef: React.MutableRefObject<HTMLDivElement | null>
   view: AppView
   activeProjectId: string | null
+  viewportKey: string | null
   boardColumns: number | 'auto' | undefined
   boardWidth: 'auto' | 'narrow' | 'medium' | 'wide' | 'extra-wide' | undefined
-  visibleBoardLayoutKey: string
   locatedSearchResult: { type: SearchResultType; id: string; returnable?: boolean } | null
   setLocatedSearchResult: React.Dispatch<React.SetStateAction<{ type: SearchResultType; id: string; returnable?: boolean } | null>>
-  setHasMoreBoardsRight: React.Dispatch<React.SetStateAction<boolean>>
-  setHasMoreBoardsBelow: React.Dispatch<React.SetStateAction<boolean>>
   onLocatedCardVisible?: (cardId: string) => void
 }
 
 export function useBoardsViewport(params: UseBoardsViewportParams): void {
   const {
-    boardsViewportRef, view, activeProjectId, boardColumns, boardWidth,
-    visibleBoardLayoutKey, locatedSearchResult,
-    setLocatedSearchResult, setHasMoreBoardsRight, setHasMoreBoardsBelow, onLocatedCardVisible
+    boardsViewportRef, view, activeProjectId, viewportKey, boardColumns, boardWidth,
+    locatedSearchResult,
+    setLocatedSearchResult, onLocatedCardVisible
   } = params
 
   // Search result locate: scroll the matching card/board/project into view.
@@ -56,55 +51,17 @@ export function useBoardsViewport(params: UseBoardsViewportParams): void {
     return () => window.clearTimeout(timer)
   }, [activeProjectId, locatedSearchResult, onLocatedCardVisible, setLocatedSearchResult, view])
 
-  // Reset only for navigation/layout preferences, not mutations that hide a
-  // now-empty kanban. Overflow observation must never move the viewport.
-  useEffect(() => {
-    if (view === 'boards') boardsViewportRef.current?.scrollTo({ left: 0, top: 0 })
-  }, [activeProjectId, boardColumns, boardWidth, boardsViewportRef, view])
-
-  // Publish horizontal/vertical overflow so scroll arrows render.
-  useEffect(() => {
-    if (view !== 'boards') {
-      setHasMoreBoardsRight(false)
-      setHasMoreBoardsBelow(false)
-      return
-    }
+  // Use the rendered project, since the previous kanbans can remain visible while switching.
+  const positions = useRef(new Map<string, { left: number; top: number }>())
+  useLayoutEffect(() => { positions.current.clear() }, [boardColumns, boardWidth])
+  useLayoutEffect(() => {
     const viewport = boardsViewportRef.current
-    const row = viewport?.querySelector<HTMLElement>('.boards-row')
-    if (!viewport || !row) return
-    const updateOverflow = (): void => {
-      const viewportRect = viewport.getBoundingClientRect()
-      const contentItems = Array.from(row.children).filter(
-        (element): element is HTMLElement =>
-          element instanceof HTMLElement &&
-          (element.classList.contains('board-column') || element.classList.contains('add-board'))
-      )
-      // The trailing add action can occupy an entire column without hiding a kanban.
-      const remainingWidth = viewport.scrollWidth - viewport.clientWidth - viewport.scrollLeft
-      setHasMoreBoardsRight(remainingWidth > 2 && contentItems.some((element) =>
-        element.classList.contains('board-column') && element.getBoundingClientRect().right > viewportRect.right + 2
-      ))
-      setHasMoreBoardsBelow(contentItems.some((element) => element.getBoundingClientRect().bottom > viewportRect.bottom + 2))
+    if (view !== 'boards' || !viewport || !viewportKey) return
+    viewport.scrollTo(positions.current.get(viewportKey) ?? { left: 0, top: 0 })
+    const remember = (): void => {
+      positions.current.set(viewportKey, { left: viewport.scrollLeft, top: viewport.scrollTop })
     }
-    const frame = window.requestAnimationFrame(updateOverflow)
-    const observer = new ResizeObserver(updateOverflow)
-    observer.observe(viewport)
-    observer.observe(row)
-    Array.from(row.children).forEach((child) => observer.observe(child))
-    viewport.addEventListener('scroll', updateOverflow, { passive: true })
-    return () => {
-      window.cancelAnimationFrame(frame)
-      observer.disconnect()
-      viewport.removeEventListener('scroll', updateOverflow)
-    }
-  }, [
-    activeProjectId,
-    boardColumns,
-    boardWidth,
-    boardsViewportRef,
-    setHasMoreBoardsBelow,
-    setHasMoreBoardsRight,
-    view,
-    visibleBoardLayoutKey
-  ])
+    viewport.addEventListener('scroll', remember, { passive: true })
+    return () => viewport.removeEventListener('scroll', remember)
+  }, [viewportKey, boardColumns, boardWidth, boardsViewportRef, view])
 }

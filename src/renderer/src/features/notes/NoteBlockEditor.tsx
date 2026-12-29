@@ -1,42 +1,43 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useContextMenuPosition, useFloatingMenu } from '../../hooks/useContextMenuPosition'
+import { BlockMetadataAttributes, CODE_LANGUAGES, CompositeListItem, NoteImage, noteIds, noteMarks } from './noteEditorCore'
+export { CompositeListItem, NoteImage } from './noteEditorCore'
+import { distributeTodoText, taskFieldsFromTodoText } from '../../../../shared/utils/noteTaskBinding'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { EditorContent, useEditor } from '@tiptap/react'
-import { Extension, mergeAttributes, type Editor, type JSONContent } from '@tiptap/core'
+import { mergeAttributes, type Editor, type JSONContent } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
-import { UniqueID } from '@tiptap/extension-unique-id'
 import { Markdown } from '@tiptap/markdown'
 import { Fragment, Slice, type Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { TextSelection } from '@tiptap/pm/state'
 import { canJoin } from '@tiptap/pm/transform'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
-import Image from '@tiptap/extension-image'
-import { ListItem } from '@tiptap/extension-list'
 import TaskList from '@tiptap/extension-task-list'
 import TaskItem, { type TaskItemOptions } from '@tiptap/extension-task-item'
 import { TableKit } from '@tiptap/extension-table'
 import { Details, DetailsContent, DetailsSummary } from '@tiptap/extension-details'
 import Mathematics from '@tiptap/extension-mathematics'
-import Highlight from '@tiptap/extension-highlight'
-import Subscript from '@tiptap/extension-subscript'
-import Superscript from '@tiptap/extension-superscript'
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
 import { common, createLowlight } from 'lowlight'
 import 'katex/dist/katex.min.css'
 import type { EntityBacklink, NoteReferenceTarget, ReferenceTargetLocation, SaveNoteBlockDocumentInput, StoredNoteDocument } from '../../../../shared/types'
-import { localize } from '../../contexts/LanguageContext'
-import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
+import { localize, localizeGeneratedName, localizeLocationPath } from '../../contexts/LanguageContext'
+import { retainIfSaveFails, type DetachedDraft } from './noteDraftRecovery'
+import { loadBoundTasks, updateBoundTask, type BoundTaskStatus, type BoundTaskContent } from '../../operations/noteBoundTasks'
+import { captureWorkspaceGuard, discardResolvedNoteDraft, loadNoteForDiscard, registerNoteDraft, workspaceRepository } from '../../platform/electronWorkspaceRepository'
+import { registerTools, withFields } from './noteTools'
 import { blockDocumentToEditorJson, editorJsonToBlockDocument } from './noteBlockDocument'
 import { EntityReferenceExtension } from './EntityReferenceExtension'
 import { EntityReferenceEmbedExtension } from './EntityReferenceEmbedExtension'
 import { NoteReferencePicker } from './NoteReferencePicker'
 import { noteImageInitialRatio } from './noteImageSizing'
 import { finishBlockReveal, navigateToReference, notifyReferenceRelationsChanged, pendingRevealForNote } from './referenceNavigation'
-import { BoldIcon, ItalicIcon, StrikeIcon, HighlightIcon, QuoteIcon, CheckSquareOutlined, OrderedListOutlined, RedoOutlined, UndoOutlined, UnorderedListOutlined } from '../../components/icons/Glyph'
+import { BoldIcon, ItalicIcon, StrikeIcon, HighlightIcon, QuoteIcon, CheckSquareOutlined, OrderedListOutlined, UnorderedListOutlined } from '../../components/icons/Glyph'
 import { VersionHistoryIcon } from '../../components/icons/AppIcons'
 import { showAppAlert, showAppConfirm } from '../../components/feedback/AppDialogPopover'
-import { isNoteGeneratedTaskOwnedByBlock } from '../../../../shared/utils/noteTaskBinding'
 
-const SAVE_DELAY_MS = 500
+const SAVE_DELAY_MS = 1000
+const MAX_SAVE_WAIT_MS = 3000
 const IMAGE_WIDTH_OPTIONS = [25, 50, 75, 100] as const
 function isNoteVersionConflict(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error || '')
@@ -45,23 +46,6 @@ function isNoteVersionConflict(error: unknown): boolean {
 function sameNoteDocument(left: StoredNoteDocument['document'], right: StoredNoteDocument['document']): boolean {
   return JSON.stringify(left) === JSON.stringify(right)
 }
-const NOTE_METADATA_NODE_TYPES = ['paragraph', 'heading', 'bulletList', 'orderedList', 'listItem', 'taskList', 'taskItem',
-  'blockquote', 'codeBlock', 'image', 'horizontalRule', 'table', 'tableRow', 'tableCell', 'tableHeader', 'details',
-  'detailsSummary', 'detailsContent', 'blockMath', 'entityReferenceEmbed']
-const BlockMetadataAttributes = Extension.create({
-  name: 'blockMetadataAttributes',
-  addGlobalAttributes() {
-    return [{
-      types: NOTE_METADATA_NODE_TYPES,
-      attributes: {
-        blockName: { default: null, rendered: false },
-        blockAliases: { default: [], rendered: false },
-        blockMemo: { default: null, rendered: false }
-      }
-    }]
-  }
-})
-const CODE_LANGUAGES = ['javascript', 'typescript', 'jsx', 'tsx', 'json', 'css', 'scss', 'xml', 'markdown', 'bash', 'shell', 'python', 'java', 'kotlin', 'swift', 'go', 'rust', 'cpp', 'csharp', 'sql', 'yaml'] as const
 export const noteBlockLowlight = createLowlight(common)
 const BLOCK_REFERENCE_PATTERN = /^\[([^\]]+)\]\(yishankanban-ref:\/\/(note|note_block|card)\/([^\s)]+)\)$/
 const INTERNAL_BLOCK_CLIPBOARD_PATTERN = /data-yishankanban-note-blocks="([A-Za-z0-9+/=]+)"/
@@ -80,33 +64,6 @@ type BoundTaskBinding = { taskId: string; blockId: string }
 interface BoundTaskItemOptions extends TaskItemOptions {
   showTaskBindingAction: boolean
 }
-
-export const NoteImage = Image.extend({
-  addAttributes() {
-    return {
-      ...this.parent?.(),
-      ratio: {
-        default: 1,
-        parseHTML: (element) => Math.min(1, Math.max(.05, Number(element.getAttribute('data-ratio')) || 1)),
-        renderHTML: (attributes) => ({
-          'data-ratio': String(attributes.ratio || 1),
-          style: `width: ${Math.round((Number(attributes.ratio) || 1) * 100)}%`
-        })
-      },
-      originalWidth: {
-        default: null,
-        parseHTML: (element) => Number(element.getAttribute('data-original-width')) || null,
-        renderHTML: (attributes) => Number(attributes.originalWidth) > 0
-          ? { 'data-original-width': String(Math.round(Number(attributes.originalWidth))) }
-          : {}
-      }
-    }
-  }
-})
-
-export const CompositeListItem = ListItem.extend({
-  content: '(paragraph|heading) block*'
-})
 
 function precedingImageEnd(view: EditorView): number | null {
   const { $from } = view.state.selection
@@ -182,12 +139,12 @@ export const BoundTaskItem = TaskItem.extend<BoundTaskItemOptions>({
       ...this.parent?.(),
       boundTaskId: {
         default: null,
-        parseHTML: (element) => element.getAttribute('data-bound-task-id'),
+        parseHTML: () => null,
         renderHTML: (attributes) => attributes.boundTaskId ? { 'data-bound-task-id': String(attributes.boundTaskId) } : {}
       },
       boundTaskTitle: {
         default: null,
-        parseHTML: (element) => element.getAttribute('data-bound-task-title'),
+        parseHTML: () => null,
         renderHTML: (attributes) => attributes.boundTaskTitle ? { 'data-bound-task-title': String(attributes.boundTaskTitle) } : {}
       },
       reopenStatus: {
@@ -197,7 +154,7 @@ export const BoundTaskItem = TaskItem.extend<BoundTaskItemOptions>({
       },
       bindingState: {
         default: 'active',
-        parseHTML: (element) => element.getAttribute('data-binding-state') || 'active',
+        parseHTML: () => 'active',
         renderHTML: (attributes) => ({ 'data-binding-state': String(attributes.bindingState || 'active') })
       }
     }
@@ -364,7 +321,8 @@ function toggleListKind(editor: Editor | null, targetKind: ListKind): void {
 function withoutBlockIds(value: JSONContent): JSONContent {
   return {
     ...value,
-    ...(value.attrs ? { attrs: { ...value.attrs, id: null } } : {}),
+    ...(value.attrs ? { attrs: { ...value.attrs, id: null,
+      ...(value.type === 'taskItem' ? { boundTaskId: null, boundTaskTitle: null, bindingState: 'active', reopenStatus: 'staged' } : {}) } } : {}),
     ...(value.content ? { content: value.content.map(withoutBlockIds) } : {})
   }
 }
@@ -391,23 +349,23 @@ function escapeClipboardHtml(value: string): string {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 }
 
-function taskFieldsFromTodoText(value: string): { title: string; content: string } {
-  const text = value.trim()
-  const separator = text.search(/[|｜]/)
-  if (separator >= 0) {
-    const left = text.slice(0, separator).trim()
-    const right = text.slice(separator + 1).trim()
-    return { title: left || Array.from(right).slice(0, 10).join('') || localize('未命名', 'Untitled'), content: right }
-  }
-  return { title: Array.from(text).slice(0, 10).join('') || localize('未命名', 'Untitled'), content: text }
-}
-
 function todoTextFromTask(card: Pick<BoardCard, 'title' | 'content'>, previousText: string): string {
+  const fields = taskFieldsFromTodoText(previousText, localize('未命名', 'Untitled'))
+  if (fields.title === card.title && fields.content === card.content) return previousText
   const content = card.content.trim()
   const characters = Array.from(content)
   const generatedTitles = new Set([characters.slice(0, 10).join(''), characters.slice(0, 6).join('')])
   if (!/[|｜]/.test(previousText) && generatedTitles.has(card.title)) return content
   return content ? `${card.title} | ${content}` : card.title
+}
+
+function selectedTodoId(editor: Editor): string | null {
+  const { $from } = editor.state.selection
+  for (let depth = $from.depth; depth > 0; depth--) {
+    const node = $from.node(depth)
+    if (node.type.name === 'taskItem') return node.attrs.id || null
+  }
+  return null
 }
 
 function taskItemPrimaryText(node: ProseMirrorNode): string {
@@ -438,7 +396,7 @@ function parentBoundTaskIdAt(document: ProseMirrorNode, nodePos: number): string
 function boundTaskBindingsInDocument(document: ProseMirrorNode): Map<string, string> {
   const bindings = new Map<string, string>()
   document.descendants((node) => {
-    if (node.type.name === 'taskItem' && typeof node.attrs.boundTaskId === 'string' && node.attrs.boundTaskId
+    if (node.type.name === 'taskItem' && node.attrs.bindingState !== 'manual' && typeof node.attrs.boundTaskId === 'string' && node.attrs.boundTaskId
       && typeof node.attrs.id === 'string' && node.attrs.id) {
       bindings.set(node.attrs.boundTaskId, node.attrs.id)
     }
@@ -469,21 +427,68 @@ function focusEditorAtDocumentEnd(editor: Editor): void {
   editor.view.focus()
 }
 
-export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundTaskRootParentId = null, onCreateBoundTask, onMoveBoundTask, onCreateReferencedNote, onOpenVersionHistory }: {
+function DocumentOutline({ headings, active, jump }: {
+  headings: DocumentHeading[]
+  active: string | null
+  jump: (heading: DocumentHeading) => void
+}) {
+  const [folded, setFolded] = useState(new Set<string>())
+  let hiddenBelow = Infinity
+  return <nav className="note-block-document-outline nw-outline" aria-label={localize('文档大纲', 'Document outline')}>
+    {!headings.length && <p>{localize('添加标题后会在这里生成大纲', 'Add headings to build an outline')}</p>}
+    {headings.map(({ level, id, text }, index) => {
+      if (level > hiddenBelow) return null
+      const children = headings[index + 1]?.level > level
+      const closed = children && folded.has(id)
+      hiddenBelow = closed ? level : Infinity
+      return <div key={id} data-level={level} className={id === active ? 'active' : ''}
+        style={{ paddingLeft: (level - 1) * 14 }}>
+        {children ? <button type="button" aria-expanded={!closed}
+          aria-label={(closed ? localize('展开', 'Expand') : localize('折叠', 'Collapse')) + ' ' + text}
+          onClick={() => setFolded(old => {
+            const next = new Set(old)
+            if (closed) next.delete(id)
+            else next.add(id)
+            return next
+          })}>
+          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+            <path d={closed ? 'M4 2l4 4-4 4' : 'M2 4l4 4 4-4'} stroke="currentColor" fill="none" />
+          </svg>
+        </button> : <span />}
+        <button type="button" aria-current={id === active ? 'location' : undefined}
+          data-tooltip={text} onClick={() => jump(headings[index])}>{text}</button>
+      </div>
+    })}
+  </nav>
+}
+
+export function NoteBlockEditor({ noteId, source, recovery, journalScope, onReload, onTitleEnter, autoFocusAtEnd = false, onBodyFocused, boundTaskRootParentId = null, onCreateBoundTask, onMoveBoundTask, onCreateReferencedNote, outlineSlot, saveSlot, onOpenVersionHistory }: {
   noteId: string
   source: StoredNoteDocument
+  journalScope?: string
+  recovery?: DetachedDraft
+  onReload: (document: StoredNoteDocument) => void
+  onTitleEnter?: () => void
   autoFocusAtEnd?: boolean
+  onBodyFocused?: () => void
   boundTaskRootParentId?: string | null
-  onCreateBoundTask?: (title: string, content: string, blockId: string, parentTaskId: string | null) => Promise<BoardCard | null>
+  onCreateBoundTask?: (title: string, content: string, blockId: string, parentTaskId: string | null) => BoardCard
   onMoveBoundTask?: (taskId: string, parentTaskId: string | null) => Promise<boolean>
   onCreateReferencedNote?: (title: string) => Promise<NoteReferenceTarget | null>
+  outlineSlot?: HTMLDivElement | null
+  saveSlot?: HTMLSpanElement | null
   onOpenVersionHistory?: () => void
 }): React.JSX.Element {
-  const revisionRef = useRef(source.revision)
-  const lastCommittedDocumentRef = useRef(source.document)
+  const [workspaceActive] = useState(() => captureWorkspaceGuard())
+  const [session] = useState(() => recovery?.session ?? {})
+  const revisionRef = useRef(recovery?.input.expectedRevision ?? source.revision)
+  const fieldsRef = useRef((recovery?.input.document ?? source.document).blocks[0]?.props?.noteFields)
+  const lastCommittedDocumentRef = useRef(recovery?.base ?? source.document)
   const editVersionRef = useRef(0)
   const saveTimerRef = useRef<number | null>(null)
-  const dirtyRef = useRef(false)
+  const saveDeadlineRef = useRef<number | null>(null)
+  const flushOnBlurRef = useRef<() => void>(() => undefined)
+  const dirtyRef = useRef(Boolean(recovery))
   const observedDocumentRef = useRef<ProseMirrorNode | null>(null)
   const compositionActiveRef = useRef(false)
   const compositionChangedRef = useRef(false)
@@ -497,33 +502,28 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
   }
   const initialFocusAppliedRef = useRef(false)
   const pendingBoundTaskCardsRef = useRef(new Map<string, BoardCard>())
-  const pendingCreatedBoundTasksRef = useRef(new Map<string, BoardCard>())
+  const priorTaskParentsRef = useRef(new Map<string, string | null>())
+  const pendingCreatedBoundTasksRef = useRef(new Map(recovery?.input.createdBoundTasks?.map(card => [card.id, card])))
   const boundTaskCardsRef = useRef(new Map<string, BoardCard>())
-  const boundTaskSyncTimersRef = useRef(new Map<string, number>())
+  const deferredBlurRef = useRef<{ blockId: string | null } | null>(null)
+  const selectedTodoRef = useRef<string | null>(null)
   const boundTaskSyncFrameRef = useRef<number | null>(null)
   const syncingBoundTaskBlockIdsRef = useRef(new Set<string>())
-  const creatingBoundTaskIdsRef = useRef(new Set<string>())
   const pendingBoundTaskCommitIdsRef = useRef(new Set<string>())
-  const pendingBoundTaskStatusMutationsRef = useRef(new Map<string, {
-    checked: boolean
-    reopenStatus: 'staged' | 'in_progress' | 'abandoned'
-  }>())
-  const pendingBoundTaskContentMutationsRef = useRef(new Map<string, {
-    blockId: string
-    title: string
-    content: string
-  }>())
+  const pendingBoundTaskStatusMutationsRef = useRef(new Map<string, BoundTaskStatus>())
+  const pendingBoundTaskContentMutationsRef = useRef(new Map<string, BoundTaskContent>())
   const flushingBoundTaskMutationIdsRef = useRef(new Set<string>())
   const synchronizeBoundTasksRef = useRef<(editor: NonNullable<ReturnType<typeof useEditor>>) => void>(() => undefined)
   const finalizeTaskItemsRef = useRef<(editor: NonNullable<ReturnType<typeof useEditor>>, blockId: string | null) => void>(() => undefined)
-  const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error' | 'conflict'>('saved')
+  const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error' | 'conflict'>(recovery ? 'conflict' : 'saved')
   const [documentVersion, setDocumentVersion] = useState(0)
   const [referenceAnchor, setReferenceAnchor] = useState<DOMRect | null>(null)
   const [taskBindingPicker, setTaskBindingPicker] = useState<{ blockId: string; text: string; anchor: DOMRect } | null>(null)
   const [taskBindingMenu, setTaskBindingMenu] = useState<{ blockId: string; taskId: string | null; title: string; text: string; anchor: DOMRect } | null>(null)
-  const boundTaskCheckedRef = useRef(new Map<string, boolean>())
+  const observedTodosRef = useRef(new Map<string, { taskId: string; checked: boolean; text: string }>())
   const applyingBoundTaskStateRef = useRef(false)
   const pendingTaskDeletionConfirmationRef = useRef(false)
+  const removingTodoRef = useRef(false)
   const resolvingEmptyTaskItemsRef = useRef(false)
   const [linkOpen, setLinkOpen] = useState(false)
   const [linkValue, setLinkValue] = useState('')
@@ -533,10 +533,12 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
   const [imageUploading, setImageUploading] = useState(false)
   const [imageError, setImageError] = useState(false)
   const imageInputRef = useRef<HTMLInputElement | null>(null)
+  const revealedAncestorsRef = useRef(new Set<string>())
   const collapsedListBlockIdsRef = useRef(new Set<string>())
   const foldSaveTimerRef = useRef<number | null>(null)
   const [moreFormats, setMoreFormats] = useState(false)
-  const [outlineOpen, setOutlineOpen] = useState(false)
+  const [popupOutline, setOutlineOpen] = useState(false)
+  const outlineOpen = outlineSlot === undefined ? popupOutline : !!outlineSlot
   const outlineOpenRef = useRef(false)
   const [documentHeadings, setDocumentHeadings] = useState<DocumentHeading[]>([])
   const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null)
@@ -546,6 +548,8 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
   const [findIndex, setFindIndex] = useState(0)
   const findInputRef = useRef<HTMLInputElement | null>(null)
   const [selectedBlockIds, setSelectedBlockIds] = useState<string[]>([])
+  const selectionAnchor = useRef<string | null>(null)
+  const selectedIdsRef = useRef(new Set<string>())
   const documentVersionConsumersActiveRef = useRef(false)
   const [multiBlockCopyState, setMultiBlockCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
   const [backlinks, setBacklinks] = useState<EntityBacklink[]>([])
@@ -556,12 +560,17 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
   const referencePreviewTimerRef = useRef<number | null>(null)
   const draggedBlockRef = useRef<{ blockIds: string[]; blocks: LocatedBlock[]; parent: ProseMirrorNode } | null>(null)
   const dragTargetElementRef = useRef<HTMLElement | null>(null)
-  const blockActionHoverTimerRef = useRef<number | null>(null)
-  const blockActionHoverIdRef = useRef<string | null>(null)
   const [blockAction, setBlockAction] = useState<{ blockId: string; pos: number; nodeSize: number; label: string; anchor: DOMRect; open: boolean; context?: boolean } | null>(null)
+  const blockMenuRef = useContextMenuPosition<HTMLDivElement>(blockAction?.open ? blockAction.anchor : null)
+  const referencePreviewPanel = useFloatingMenu<HTMLElement>(referencePreview?.anchor, 'start', 'below')
+  const referenceRepairPanel = useFloatingMenu<HTMLElement>(referenceRepair?.choosing ? null : referenceRepair?.anchor, 'start', 'below')
+  const selectionMenuPanel = useFloatingMenu<HTMLDivElement>(selectionMenu?.anchor, 'start', 'above')
+  const slashMenuPanel = useFloatingMenu<HTMLDivElement>(slashMenu?.anchor, 'start', 'below')
+  const taskBindingMenuPanel = useFloatingMenu<HTMLElement>(taskBindingMenu?.anchor, 'end', 'below')
   const [blockCopyState, setBlockCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
   const [focusedBlock, setFocusedBlock] = useState<FocusedBlock | null>(null)
   const [blockMetadataEditor, setBlockMetadataEditor] = useState<BlockMetadataEditorState | null>(null)
+  const metadataRef = useContextMenuPosition<HTMLFormElement>(blockMetadataEditor?.anchor)
   const [dragValidationMessage, setDragValidationMessage] = useState('')
 
   const relatedTasks = useMemo(() => backlinks.filter((backlink) => backlink.sourceType === 'card'
@@ -681,23 +690,41 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     return () => { active = false; window.removeEventListener('yishankanban:reference-relations-changed', reload) }
   }, [noteId])
 
-  const buildSaveInput = useCallback((editor: NonNullable<ReturnType<typeof useEditor>>, includeRevision = true): SaveNoteBlockDocumentInput => ({
-    document: editorJsonToBlockDocument(noteId, editor.getJSON()),
-    markdownProjection: editor.getMarkdown(),
-    plainTextProjection: editor.getText({ blockSeparator: '\n' }),
-    ...(includeRevision ? { expectedRevision: revisionRef.current } : {}),
-    ...(pendingCreatedBoundTasksRef.current.size
-      ? { createdBoundTasks: [...pendingCreatedBoundTasksRef.current.values()] }
-      : {})
-  }), [noteId])
+  // Only draft submission can stage new task rows. Keep all new IDs in one
+  // non-undoable transaction so nested items see the parent staged above.
+  const prepareTodosForSave = useRef<(editor: Editor) => void>(() => undefined)
+  const buildSaveInput = useCallback((editor: NonNullable<ReturnType<typeof useEditor>>, includeRevision = true): SaveNoteBlockDocumentInput => {
+    prepareTodosForSave.current(editor)
+    if (pendingCreatedBoundTasksRef.current.size) {
+      const live = boundTaskBindingsInDocument(editor.state.doc)
+      for (const [id, task] of pendingCreatedBoundTasksRef.current) {
+        if (live.get(id) !== task.sourceNoteBlockId) pendingCreatedBoundTasksRef.current.delete(id)
+      }
+    }
+    return {
+      document: withFields(editorJsonToBlockDocument(noteId, editor.getJSON()), fieldsRef.current),
+      markdownProjection: editor.getMarkdown(),
+      plainTextProjection: editor.getText({ blockSeparator: '\n' }),
+      ...(includeRevision ? { expectedRevision: revisionRef.current } : {}),
+      ...(pendingCreatedBoundTasksRef.current.size
+        ? { createdBoundTasks: [...pendingCreatedBoundTasksRef.current.values()] }
+        : {})
+    }
+  }, [noteId])
 
-  const saveDocument = useCallback(async (input: SaveNoteBlockDocumentInput): Promise<StoredNoteDocument> => {
+  const journalConflict = useRef(Boolean(recovery?.fromJournal && (
+    source.revision !== recovery.input.expectedRevision || !sameNoteDocument(source.document, recovery.base)
+  )))
+  const commitDocument = useCallback(async (input: SaveNoteBlockDocumentInput): Promise<StoredNoteDocument> => {
+    if (!workspaceActive()) throw new Error('Workspace changed')
     try {
-      const saved = await workspaceRepository.saveNoteBlockDocument(noteId, input, revisionRef)
+      const saved = await workspaceRepository.saveNoteBlockDocument(noteId, input, session)
+      for (const card of saved.updatedBoundTasks || []) boundTaskCardsRef.current.set(card.id, card)
       lastCommittedDocumentRef.current = saved.document
       return saved
     } catch (error) {
       if (!isNoteVersionConflict(error)) throw error
+      if (!workspaceActive()) throw error
       const latest = await workspaceRepository.loadNoteDocument(noteId)
       // Internal mirroring, a clean duplicate editor, or a delayed response
       // can advance only the revision token. Rebase and retry that case once;
@@ -708,47 +735,85 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       const saved = await workspaceRepository.saveNoteBlockDocument(noteId, {
         ...input,
         expectedRevision: latest.revision
-      }, revisionRef)
+      }, session)
+      for (const card of saved.updatedBoundTasks || []) boundTaskCardsRef.current.set(card.id, card)
       lastCommittedDocumentRef.current = saved.document
       return saved
     }
-  }, [noteId])
+  }, [noteId, session, workspaceActive])
 
+  // Blur, deletion, unmount and close can request the same draft while its
+  // debounce write is pending. Reuse the transaction, including task creation.
+  const inFlightDraft = useRef<{ input: SaveNoteBlockDocumentInput; result: Promise<StoredNoteDocument> } | null>(null)
+  const saveDocument = useCallback((input: SaveNoteBlockDocumentInput): Promise<StoredNoteDocument> => {
+    if (journalConflict.current) return Promise.reject(new Error("Note revision conflict"))
+    const pending = inFlightDraft.current
+    if (pending && JSON.stringify(pending.input) === JSON.stringify(input)) return pending.result
+    const result = commitDocument(input)
+    inFlightDraft.current = { input, result }
+    const release = (): void => { if (inFlightDraft.current?.result === result) inFlightDraft.current = null }
+    void result.then(release, release)
+    return result
+  }, [commitDocument])
+
+  const recentCreationRef = useRef({ time: -Infinity, count: 0 })
   const acknowledgeCreatedBoundTasks = useCallback((input: SaveNoteBlockDocumentInput): void => {
-    for (const card of input.createdBoundTasks || []) {
-      if (pendingCreatedBoundTasksRef.current.get(card.id) === card) pendingCreatedBoundTasksRef.current.delete(card.id)
-    }
-  }, [])
+    const created = (input.createdBoundTasks || []).filter(card =>
+      pendingCreatedBoundTasksRef.current.get(card.id) === card && pendingCreatedBoundTasksRef.current.delete(card.id))
+    if (!created.length || !workspaceActive()) return
+    const title = Array.from(created[0].title.replace(/\s+/g, ' ').trim())
+    const label = title.slice(0, 28).join('') + (title.length > 28 ? '…' : '')
+    // One click can save both the blurred todo and the remaining todos on exit.
+    const time = performance.now()
+    const count = created.length + (time - recentCreationRef.current.time < 350 ? recentCreationRef.current.count : 0)
+    recentCreationRef.current = { time, count }
+    const message = count === 1
+      ? localize(`已创建并绑定任务「${label}」`, `Created and linked task “${label}”`)
+      : localize(`已创建并绑定 ${count} 个任务`, `Created and linked ${count} tasks`)
+    window.dispatchEvent(new CustomEvent('yishankanban:note-task-created', { detail: message }))
+  }, [workspaceActive])
 
-  const flushPendingBoundTaskMutations = useCallback((): void => {
+  const flushPendingBoundTaskMutations = useCallback(function flush(onlyTask?: string): void {
+    if (!workspaceActive()) return
     const taskIds = new Set([
       ...pendingBoundTaskStatusMutationsRef.current.keys(),
       ...pendingBoundTaskContentMutationsRef.current.keys()
     ])
     for (const taskId of taskIds) {
+      if (onlyTask && onlyTask !== taskId) continue
       if (flushingBoundTaskMutationIdsRef.current.has(taskId)) continue
       const statusMutation = pendingBoundTaskStatusMutationsRef.current.get(taskId)
       const contentMutation = pendingBoundTaskContentMutationsRef.current.get(taskId)
       const source = boundTaskCardsRef.current.get(taskId)
-      if (!source) continue
+      if (!source) {
+        // A fast edit and switch can finish before the initial task lookup.
+        flushingBoundTaskMutationIdsRef.current.add(taskId)
+        void loadBoundTasks([taskId]).then(([card]) => {
+          if (!card || !workspaceActive()) return
+          if (!boundTaskCardsRef.current.has(taskId)) boundTaskCardsRef.current.set(taskId, card)
+        }).catch(() => setSaveState('error')).finally(() => {
+          flushingBoundTaskMutationIdsRef.current.delete(taskId)
+          if (!dirtyRef.current && boundTaskCardsRef.current.has(taskId)) flush(taskId)
+        })
+        continue
+      }
+      if ((source.sourceNoteId && source.sourceNoteId !== noteId)
+        || (contentMutation && source.sourceNoteBlockId && source.sourceNoteBlockId !== contentMutation.blockId)
+        || source.lifecycleStatus === 'deleted' || source.status === 'deleted') continue
       flushingBoundTaskMutationIdsRef.current.add(taskId)
       if (contentMutation) syncingBoundTaskBlockIdsRef.current.add(contentMutation.blockId)
-      void workspaceRepository.patchCard(taskId, {
-        ...(statusMutation ? {
-          status: statusMutation.checked ? 'done' as const : statusMutation.reopenStatus,
-          executionStatus: statusMutation.checked ? 'done' as const : statusMutation.reopenStatus === 'abandoned' ? 'paused' as const : statusMutation.reopenStatus,
-          statusChangedAt: new Date().toISOString()
-        } : {}),
-        ...(contentMutation ? {
-          title: contentMutation.title,
-          titleAutoGenerated: false,
-          content: contentMutation.content
-        } : {})
-      }, source.recordVersion).then((result) => {
+      let applied = false
+      void updateBoundTask(source, statusMutation, contentMutation).then((result) => {
         boundTaskCardsRef.current.set(taskId, result.card)
         if (result.status === 'conflict') {
           setSaveState('error')
           return
+        }
+        applied = true
+        // Our own task patch can mirror metadata back to this document.
+        // Never advance past an intervening edit by another writer.
+        if (result.card.sourceNoteId === noteId && result.sourceNoteRevision === revisionRef.current + 1) {
+          revisionRef.current = result.sourceNoteRevision
         }
         if (statusMutation && pendingBoundTaskStatusMutationsRef.current.get(taskId) === statusMutation) {
           pendingBoundTaskStatusMutationsRef.current.delete(taskId)
@@ -763,12 +828,14 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       }).finally(() => {
         flushingBoundTaskMutationIdsRef.current.delete(taskId)
         if (contentMutation) syncingBoundTaskBlockIdsRef.current.delete(contentMutation.blockId)
+        if (applied && !dirtyRef.current && (pendingBoundTaskContentMutationsRef.current.has(taskId)
+          || pendingBoundTaskStatusMutationsRef.current.has(taskId))) flush(taskId)
       })
     }
-  }, [])
+  }, [noteId, workspaceActive])
 
-  const captureBoundTaskChecks = useCallback((currentEditor: NonNullable<ReturnType<typeof useEditor>>, synchronize: boolean): void => {
-    const next = new Map<string, boolean>()
+  const captureBoundTaskEdits = useCallback((currentEditor: NonNullable<ReturnType<typeof useEditor>>, synchronize: boolean): void => {
+    const next = new Map<string, { taskId: string; checked: boolean; text: string }>()
     const mutations = new Map<string, { checked: boolean; reopenStatus: 'staged' | 'in_progress' | 'abandoned' }>()
     const handledTaskIds = new Set<string>()
     currentEditor.state.doc.descendants((node) => {
@@ -776,37 +843,58 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       const blockId = typeof node.attrs.id === 'string' ? node.attrs.id : ''
       if (!blockId) return true
       const checked = node.attrs.checked === true
-      next.set(blockId, checked)
       const taskId = node.attrs.boundTaskId as string
+      const text = taskItemPrimaryText(node)
+      next.set(blockId, { taskId, checked, text })
       const boundCard = boundTaskCardsRef.current.get(taskId)
       if ((boundCard?.sourceNoteId && boundCard.sourceNoteId !== noteId)
         || (boundCard?.sourceNoteBlockId && boundCard.sourceNoteBlockId !== blockId)
         || handledTaskIds.has(taskId)) return true
       handledTaskIds.add(taskId)
-      if (synchronize && !applyingBoundTaskStateRef.current && boundTaskCheckedRef.current.has(blockId)
-        && boundTaskCheckedRef.current.get(blockId) !== checked) {
+      const previous = observedTodosRef.current.get(blockId)
+      if (!synchronize || applyingBoundTaskStateRef.current || previous?.taskId !== taskId) return true
+      // Generated tasks commit with the document in Go. Only manual links
+      // need a separate mutation because the note does not own that task.
+      if (node.attrs.bindingState === 'active') return true
+      if (previous.text !== text) {
+        if (text) pendingBoundTaskContentMutationsRef.current.set(taskId, { blockId, ...taskFieldsFromTodoText(text, localize('未命名', 'Untitled')) })
+        else pendingBoundTaskContentMutationsRef.current.delete(taskId)
+      }
+      if (previous.checked !== checked) {
         const reopenStatus = node.attrs.reopenStatus === 'in_progress' || node.attrs.reopenStatus === 'abandoned'
           ? node.attrs.reopenStatus as 'in_progress' | 'abandoned' : 'staged'
         mutations.set(taskId, { checked, reopenStatus })
       }
       return true
     })
-    boundTaskCheckedRef.current = next
+    observedTodosRef.current = next
+    for (const [taskId, mutation] of pendingBoundTaskContentMutationsRef.current) {
+      if (next.get(mutation.blockId)?.taskId !== taskId) pendingBoundTaskContentMutationsRef.current.delete(taskId)
+    }
     // These mutations are intentionally not submitted here. The note document
     // is the source side of the binding and must commit first; the latest
     // successful document save flushes this queue.
     for (const [taskId, mutation] of mutations) pendingBoundTaskStatusMutationsRef.current.set(taskId, mutation)
   }, [noteId])
 
-  const processDocumentUpdate = useCallback((updatedEditor: NonNullable<ReturnType<typeof useEditor>>): void => {
-    captureBoundTaskChecks(updatedEditor, true)
-    updatedEditor.state.doc.descendants((node) => {
-      if (node.type.name !== 'taskItem') return true
-      const blockId = typeof node.attrs.id === 'string' ? node.attrs.id : ''
-      const taskId = typeof node.attrs.boundTaskId === 'string' ? node.attrs.boundTaskId : ''
-      if (blockId && !taskId && taskItemPrimaryText(node)) pendingBoundTaskCommitIdsRef.current.add(blockId)
-      return true
+  const journal = useCallback((current?: Editor) => {
+    if (!journalScope || !workspaceActive()) return
+    // Do not call buildSaveInput here. Only a real save may stage new tasks.
+    const data = current ? JSON.stringify({
+      base: lastCommittedDocumentRef.current,
+      input: {
+        expectedRevision: revisionRef.current,
+        document: withFields(editorJsonToBlockDocument(noteId, current.getJSON()), fieldsRef.current),
+        createdBoundTasks: [...pendingCreatedBoundTasksRef.current.values()]
+      }
+    }) : null
+    void workspaceRepository.writeNoteJournal(noteId, journalScope, data).catch(() => {
+      console.warn('Could not persist local note recovery data')
     })
+  }, [journalScope, noteId, workspaceActive])
+
+  const processDocumentUpdate = useCallback((updatedEditor: NonNullable<ReturnType<typeof useEditor>>): void => {
+    captureBoundTaskEdits(updatedEditor, true)
     if (boundTaskSyncFrameRef.current !== null) window.cancelAnimationFrame(boundTaskSyncFrameRef.current)
     boundTaskSyncFrameRef.current = window.requestAnimationFrame(() => {
       boundTaskSyncFrameRef.current = null
@@ -820,16 +908,24 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     // main-process writer. Reflect them in the open editor without submitting
     // a second stale-revision save.
     if (applyingBoundTaskStateRef.current) return
+    if (!compositionActiveRef.current && !updatedEditor.view.composing) journal(updatedEditor)
     const editVersion = ++editVersionRef.current
     dirtyRef.current = true
     setSaveState('saving')
     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
+    // Only the idle delay slides with each edit. Keep the first edit's
+    // deadline across IME sessions until a draft is actually submitted.
+    const now = performance.now()
+    saveDeadlineRef.current ??= now + MAX_SAVE_WAIT_MS
+    const delay = Math.max(0, Math.min(SAVE_DELAY_MS, saveDeadlineRef.current - now))
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null
-      // The editor can receive its first update before the synchronization
-      // effect has installed the ref. Re-run at the actual typing debounce so
-      // non-empty todos never depend on Enter or blur to create their task.
-      synchronizeBoundTasksRef.current(updatedEditor)
+      if (updatedEditor.isDestroyed || !dirtyRef.current) return
+      if (compositionActiveRef.current || updatedEditor.view.composing) {
+        compositionChangedRef.current = true
+        return
+      }
+      saveDeadlineRef.current = null
       const saveInput = buildSaveInput(updatedEditor)
       void saveDocument(saveInput).then((saved) => {
         acknowledgeCreatedBoundTasks(saveInput)
@@ -842,6 +938,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         if (editVersion === editVersionRef.current
           && !compositionActiveRef.current && !updatedEditor.view.composing) {
           dirtyRef.current = false
+          journal()
           setSaveState('saved')
           flushPendingBoundTaskMutations()
         }
@@ -854,8 +951,8 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
           setSaveState(isNoteVersionConflict(error) ? 'conflict' : 'error')
         }
       })
-    }, SAVE_DELAY_MS)
-  }, [acknowledgeCreatedBoundTasks, buildSaveInput, captureBoundTaskChecks, flushPendingBoundTaskMutations, noteId, refreshDocumentOutline, refreshSelectionMenu, refreshSlashMenu, saveDocument])
+    }, delay)
+  }, [acknowledgeCreatedBoundTasks, buildSaveInput, captureBoundTaskEdits, flushPendingBoundTaskMutations, journal, noteId, refreshDocumentOutline, refreshSelectionMenu, refreshSlashMenu, saveDocument])
 
   const commitTodoRemoval = useCallback(async (
     currentEditor: NonNullable<ReturnType<typeof useEditor>>,
@@ -864,20 +961,9 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     removedBindings: BoundTaskBinding[],
     caretPosition: number
   ): Promise<boolean> => {
-    // Resolve deletion authority before changing either side. Only a task that
-    // was generated by this exact note block is allowed to follow the block to
-    // Deleted. Manual bindings are simply detached by the document save.
-    const deletableCards: BoardCard[] = []
-    for (const binding of removedBindings) {
-      const cached = boundTaskCardsRef.current.get(binding.taskId)
-      const context = cached ? null : await workspaceRepository.loadCardContext(binding.taskId).catch(() => null)
-      const card = cached || context?.board.cards.find((candidate) => candidate.id === binding.taskId)
-      if (card && isNoteGeneratedTaskOwnedByBlock(card, noteId, binding.blockId, binding.taskId)) deletableCards.push(card)
-    }
-
-    // Commit the note first. Deleting a task while its source block still
-    // exists makes the task writer mirror a second edit back into the open
-    // note, which used to start a destructive save/delete feedback loop.
+    const wasEditable = currentEditor.isEditable
+    removingTodoRef.current = true
+    currentEditor.setEditable(false, false)
     applyingBoundTaskStateRef.current = true
     const deletionTransaction = currentEditor.state.tr.replaceWith(
       0,
@@ -912,22 +998,33 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     observedDocumentRef.current = currentEditor.state.doc
 
     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
+    saveDeadlineRef.current = null
     saveTimerRef.current = null
     const editVersion = ++editVersionRef.current
     dirtyRef.current = true
     setSaveState('saving')
     try {
       const saveInput = buildSaveInput(currentEditor)
+      saveInput.removedBoundTasks = removedBindings.map(binding => ({
+        ...binding, expectedVersion: boundTaskCardsRef.current.get(binding.taskId)?.recordVersion || undefined
+      }))
       const saved = await saveDocument(saveInput)
+      for (const task of saved.deletedBoundTasks || []) {
+        boundTaskCardsRef.current.set(task.id, task)
+        pendingBoundTaskStatusMutationsRef.current.delete(task.id)
+        pendingBoundTaskContentMutationsRef.current.delete(task.id)
+      }
       acknowledgeCreatedBoundTasks(saveInput)
       revisionRef.current = saved.revision
       if (editVersion === editVersionRef.current) {
         dirtyRef.current = false
+        journal()
         setSaveState('saved')
       }
       notifyReferenceRelationsChanged()
     } catch (error) {
-      console.error('Save note todo deletion failed', error)
+      const taskConflict = String(error).includes('BOUND_TASK_CHANGED')
+      if (currentEditor.isDestroyed) return false
       applyingBoundTaskStateRef.current = true
       currentEditor.view.dispatch(currentEditor.state.tr.replaceWith(
         0,
@@ -938,35 +1035,22 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       observedDocumentRef.current = currentEditor.state.doc
       dirtyRef.current = false
       setSaveState(isNoteVersionConflict(error) ? 'conflict' : 'error')
+      if (taskConflict) {
+        const tasks = await loadBoundTasks(removedBindings.map(item => item.taskId)).catch(() => [])
+        for (const task of tasks) boundTaskCardsRef.current.set(task.id, task)
+      }
       await showAppAlert({
-        title: localize('删除失败', 'Delete failed'),
-        message: localize('笔记待办未被删除，请重试。', 'The note todo was not deleted. Please try again.')
+        title: taskConflict || isNoteVersionConflict(error) ? localize('版本冲突', 'Version conflict') : localize('删除失败', 'Delete failed'),
+        message: taskConflict
+          ? localize('对应任务已更新，本次删除已取消。请检查任务后重试。', 'The linked task changed. Deletion was cancelled. Review the task and try again.')
+          : localize('笔记待办未被删除，请重试。', 'The note todo was not deleted. Please try again.')
       })
       return false
+    } finally {
+      removingTodoRef.current = false
+      if (wasEditable && !currentEditor.isDestroyed) currentEditor.setEditable(true, false)
     }
 
-    const failedTaskIds: string[] = []
-    for (const card of deletableCards) {
-      if (card.lifecycleStatus === 'deleted' || card.status === 'deleted') continue
-      try {
-        const result = await workspaceRepository.patchCard(card.id, {
-          status: 'deleted',
-          lifecycleStatus: 'deleted',
-          statusBeforeDelete: card.status,
-          statusChangedAt: new Date().toISOString()
-        }, card.recordVersion)
-        boundTaskCardsRef.current.set(card.id, result.card)
-      } catch (error) {
-        console.error('Delete task generated from note todo failed', error)
-        failedTaskIds.push(card.id)
-      }
-    }
-    if (failedTaskIds.length) {
-      await showAppAlert({
-        title: localize('对应任务未删除', 'Linked task was not deleted'),
-        message: localize('待办已经从笔记中删除，但对应任务仍被保留，请稍后手动处理。', 'The todo was removed from the note, but its linked task was kept. You can handle it manually later.')
-      })
-    }
     const caretBlockId = previousTextPosition !== null ? previousTextBlockId : nextTextBlockId
     let focusAttempts = 0
     const restoreCaret = (): void => {
@@ -999,7 +1083,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     }
     window.requestAnimationFrame(restoreCaret)
     return true
-  }, [acknowledgeCreatedBoundTasks, buildSaveInput, noteId, saveDocument])
+  }, [acknowledgeCreatedBoundTasks, buildSaveInput, journal, noteId, saveDocument])
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -1018,9 +1102,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       Details.configure({ persist: true }),
       DetailsSummary,
       DetailsContent,
-      Highlight,
-      Subscript,
-      Superscript,
+      ...noteMarks,
       Mathematics.configure({
         katexOptions: { throwOnError: false },
         inlineOptions: { onClick: (node, pos) => setMathEditor({ kind: 'inline', value: String(node.attrs.latex || ''), pos }) },
@@ -1030,14 +1112,21 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       EntityReferenceEmbedExtension,
       BlockMetadataAttributes,
       Markdown,
-      UniqueID.configure({ types: 'all', attributeName: 'id' })
+      noteIds
     ],
-    content: blockDocumentToEditorJson(source.document),
+    content: blockDocumentToEditorJson(recovery?.input.document ?? source.document),
     contentType: 'json',
     editorProps: {
       decorations: ({ selection, doc }) => {
-        if (selection !== imageCaret.current || selection.$from.nodeBefore?.type.name !== 'image') return null
-        return DecorationSet.create(doc, [Decoration.node(selection.from - 1, selection.from, { class: 'note-image-caret' })])
+        const marks: Decoration[] = []
+        if (selection === imageCaret.current && selection.$from.nodeBefore?.type.name === 'image')
+          marks.push(Decoration.node(selection.from - 1, selection.from, { class: 'note-image-caret' }))
+        if (selectedIdsRef.current.size) doc.descendants((node, pos) => {
+          if (!selectedIdsRef.current.has(node.attrs.id)) return true
+          marks.push(Decoration.node(pos, pos + node.nodeSize, { class: 'note-block-multi-selected' }))
+          return false
+        })
+        return marks.length ? DecorationSet.create(doc, marks) : null
       },
       attributes: {
         class: 'note-block-prosemirror',
@@ -1102,7 +1191,18 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
           if (handled) event.preventDefault()
           return handled
         }
-        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !compositionActiveRef.current && !view.composing) {
+          // A native line-end shortcut can move the caret before selectionchange
+          // reaches ProseMirror. Split at the visible caret in the same paragraph.
+          const caret = view.dom.ownerDocument.getSelection()
+          const selection = view.state.selection
+          if (view.hasFocus() && selection instanceof TextSelection && selection.empty &&
+            caret?.isCollapsed && caret.anchorNode?.nodeType === Node.TEXT_NODE && view.dom.contains(caret.anchorNode)) {
+            const pos = view.posAtDOM(caret.anchorNode, caret.anchorOffset)
+            if (pos !== selection.from && pos >= selection.$from.start() && pos <= selection.$from.end()) {
+              view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)))
+            }
+          }
           const { $from } = view.state.selection
           for (let depth = $from.depth; depth > 0; depth -= 1) {
             const node = $from.node(depth)
@@ -1171,9 +1271,17 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
               notifyReferenceRelationsChanged()
             }
             const currentEditor = editorInstanceRef.current
-            if (!compositionChangedRef.current || !currentEditor) return
-            compositionChangedRef.current = false
-            processDocumentUpdate(currentEditor)
+            if (!currentEditor) return
+            if (compositionChangedRef.current) {
+              compositionChangedRef.current = false
+              processDocumentUpdate(currentEditor)
+            }
+            const blurred = deferredBlurRef.current
+            deferredBlurRef.current = null
+            if (blurred) {
+              finalizeTaskItemsRef.current(currentEditor, blurred.blockId)
+              flushOnBlurRef.current()
+            }
           }
           compositionEndFrameRef.current = window.requestAnimationFrame(finishComposition)
           return false
@@ -1266,7 +1374,12 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     onCreate: ({ editor: createdEditor }) => {
       editorInstanceRef.current = createdEditor
       observedDocumentRef.current = createdEditor.state.doc
-      captureBoundTaskChecks(createdEditor, false)
+      createdEditor.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'taskItem' && node.attrs.boundTaskId) {
+          priorTaskParentsRef.current.set(node.attrs.id, parentBoundTaskIdAt(createdEditor.state.doc, pos) || boundTaskRootParentId)
+        }
+      })
+      captureBoundTaskEdits(createdEditor, false)
       refreshDocumentOutline(createdEditor)
     },
     onUpdate: ({ editor: updatedEditor }) => {
@@ -1302,8 +1415,8 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
               danger: true,
               returnFocus: () => editorInstanceRef.current?.view.dom || null
             })
-            if (!confirmed) return
             try {
+              if (!confirmed) return
               await commitTodoRemoval(updatedEditor, requestedDocument, previousDocument, removedBindings,
                 removalPosition)
             } catch (error) {
@@ -1328,32 +1441,64 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       }
       processDocumentUpdate(updatedEditor)
     },
+    onFocus: ({ editor: focused }) => { selectedTodoRef.current = selectedTodoId(focused) },
     onSelectionUpdate: ({ editor: updatedEditor }) => {
       if (compositionActiveRef.current || updatedEditor.view.composing) return
+      const previous = selectedTodoRef.current
+      const next = selectedTodoId(updatedEditor)
+      selectedTodoRef.current = next
+      if (previous && previous !== next && updatedEditor.isFocused && !applyingBoundTaskStateRef.current) {
+        pendingBoundTaskCommitIdsRef.current.add(previous)
+        queueMicrotask(() => {
+          if (!updatedEditor.isDestroyed) synchronizeBoundTasksRef.current(updatedEditor)
+        })
+      }
       refreshSlashMenu(updatedEditor)
       refreshSelectionMenu(updatedEditor)
       refreshActiveHeading(updatedEditor)
     },
     onBlur: ({ editor: blurredEditor }) => {
       window.setTimeout(() => setSlashMenu(null), 120)
-      const { $from } = blurredEditor.state.selection
-      let focusedTaskBlockId: string | null = null
-      for (let depth = $from.depth; depth > 0; depth -= 1) {
-        const node = $from.node(depth)
-        if (node.type.name !== 'taskItem') continue
-        focusedTaskBlockId = typeof node.attrs.id === 'string' ? node.attrs.id : null
-        break
+      const focusedTaskBlockId = selectedTodoId(blurredEditor) || selectedTodoRef.current
+      selectedTodoRef.current = null
+      if (compositionActiveRef.current || blurredEditor.view.composing) {
+        deferredBlurRef.current = { blockId: focusedTaskBlockId }
+        return
       }
       finalizeTaskItemsRef.current(blurredEditor, focusedTaskBlockId)
+      flushOnBlurRef.current()
     }
   }, [commitTodoRemoval, noteId])
   editorInstanceRef.current = editor
+  useEffect(() => {
+    editor?.view.dom.dispatchEvent(new Event('notes-editor-ready', { bubbles: true }))
+  }, [editor])
 
-  const reloadConflictingDocument = useCallback((): void => {
-    setSaveState('saving')
-    dirtyRef.current = false
-    window.dispatchEvent(new CustomEvent('yishankanban:note-editor-mode-changed', { detail: { noteId } }))
-  }, [noteId])
+  const reloadConflictingDocument = useCallback(async (): Promise<void> => {
+    if (!editor || !workspaceActive()) return
+    const version = editVersionRef.current
+    const confirmed = await showAppConfirm({
+      title: localize('放弃当前草稿？', 'Discard current draft?'),
+      message: localize('加载最新版本会放弃此编辑器中未保存的修改。', 'Loading the latest version discards unsaved changes in this editor.'),
+      confirmLabel: localize('放弃草稿并加载', 'Discard and load'),
+      cancelLabel: localize('取消', 'Cancel'), danger: true
+    })
+    if (!confirmed || !workspaceActive() || editor.isDestroyed || version !== editVersionRef.current) return
+    try {
+      const { metadata, latest } = await loadNoteForDiscard(noteId)
+      if (!workspaceActive() || editor.isDestroyed || version !== editVersionRef.current || editor.view.composing) return
+      discardResolvedNoteDraft(noteId, session, metadata)
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
+      saveDeadlineRef.current = null
+      dirtyRef.current = false
+      journal()
+      onReload(latest)
+    } catch {
+      setSaveState('conflict')
+      void showAppAlert({ title: localize('加载失败', 'Load failed'),
+        message: localize('当前草稿已保留，请稍后重试。', 'Your draft is still here. Please try again.') })
+    }
+  }, [editor, journal, noteId, onReload, session, workspaceActive])
 
   const keepCurrentConflictingDocument = useCallback(async (): Promise<void> => {
     if (!editor) return
@@ -1369,28 +1514,53 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     setSaveState('saving')
     try {
       const latest = await workspaceRepository.loadNoteDocument(noteId)
-      revisionRef.current = latest.revision
-      const saveInput = buildSaveInput(editor)
-      const saved = await saveDocument(saveInput)
+      const editVersion = editVersionRef.current
+      const saveInput = { ...buildSaveInput(editor), expectedRevision: latest.revision }
+      const saved = await commitDocument(saveInput)
+      journalConflict.current = false
       acknowledgeCreatedBoundTasks(saveInput)
       revisionRef.current = saved.revision
+      if (editVersion !== editVersionRef.current) return
       dirtyRef.current = false
+      journal()
       setSaveState('saved')
       notifyReferenceRelationsChanged()
     } catch (error) {
       setSaveState(isNoteVersionConflict(error) ? 'conflict' : 'error')
     }
-  }, [acknowledgeCreatedBoundTasks, buildSaveInput, editor, noteId, saveDocument])
+  }, [acknowledgeCreatedBoundTasks, buildSaveInput, commitDocument, editor, journal, noteId])
+
+  useLayoutEffect(() => {
+    if (!onTitleEnter || !editor || editor.isDestroyed) return
+    initialFocusAppliedRef.current = true
+    const { state, view } = editor
+    const tr = state.tr
+    const first = state.doc.firstChild
+    // A new note already has a single empty paragraph. Keep its stable block ID.
+    const blank = state.doc.childCount === 1 && first?.type === state.schema.nodes.paragraph && !first.content.size
+    if (!blank && editor.isEditable) {
+      tr.insert(0, state.schema.nodes.paragraph.create({ id: crypto.randomUUID() }))
+    }
+    view.dispatch(tr.setSelection(TextSelection.atStart(tr.doc)).scrollIntoView())
+    view.focus()
+    onTitleEnter()
+  }, [editor, onTitleEnter])
 
   useEffect(() => {
-    if (!autoFocusAtEnd || !editor || initialFocusAppliedRef.current) return
-    initialFocusAppliedRef.current = true
+    if (!autoFocusAtEnd) {
+      initialFocusAppliedRef.current = false
+      return
+    }
+    if (!editor || initialFocusAppliedRef.current) return
     // Wait until EditorContent has committed its DOM before moving the caret.
     const frame = window.requestAnimationFrame(() => {
-      if (!editor.isDestroyed) focusEditorAtDocumentEnd(editor)
+      if (editor.isDestroyed || initialFocusAppliedRef.current) return
+      initialFocusAppliedRef.current = true
+      focusEditorAtDocumentEnd(editor)
+      onBodyFocused?.()
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [autoFocusAtEnd, editor])
+  }, [autoFocusAtEnd, editor, onBodyFocused])
 
   useEffect(() => () => {
     if (compositionEndFrameRef.current !== null) window.cancelAnimationFrame(compositionEndFrameRef.current)
@@ -1402,11 +1572,8 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     boundTaskSyncFrameRef.current = null
     editorInstanceRef.current = null
     pendingBoundTaskCardsRef.current.clear()
-    pendingCreatedBoundTasksRef.current.clear()
-    for (const timer of boundTaskSyncTimersRef.current.values()) window.clearTimeout(timer)
-    boundTaskSyncTimersRef.current.clear()
+    // The final write may acknowledge newly created tasks after this editor unmounts.
     syncingBoundTaskBlockIdsRef.current.clear()
-    creatingBoundTaskIdsRef.current.clear()
     pendingBoundTaskCommitIdsRef.current.clear()
     finalizeTaskItemsRef.current = () => undefined
   }, [])
@@ -1414,6 +1581,35 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
   useEffect(() => {
     if (outlineOpen && editor) refreshDocumentOutline(editor)
   }, [editor, outlineOpen, refreshDocumentOutline])
+  useEffect(() => {
+    if (!outlineSlot || !editor || !documentHeadings.length) return
+    const viewport = editor.view.dom.closest('.note-block-editor')
+    if (!viewport) return
+    let frame = 0
+    function trackSection() {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        if (!viewport || !editor || editor.isDestroyed) return
+        const line = viewport.getBoundingClientRect().top + 40
+        let start = 0
+        let end = documentHeadings.length
+        while (start < end) {
+          const mid = (start + end) >>> 1
+          const node = editor.view.nodeDOM(documentHeadings[mid].pos)
+          if (node instanceof Element && node.getBoundingClientRect().top <= line) start = mid + 1
+          else end = mid
+        }
+        setActiveHeadingId(documentHeadings[start - 1]?.id ?? null)
+      })
+    }
+    viewport.addEventListener('scroll', trackSection, { passive: true })
+    return () => {
+      viewport.removeEventListener('scroll', trackSection)
+      cancelAnimationFrame(frame)
+    }
+  }, [editor, outlineSlot, documentHeadings])
+
 
   const updateBoundTaskNode = useCallback((blockId: string, attributes: Record<string, unknown>): void => {
     if (!editor) return
@@ -1443,6 +1639,53 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     // in-memory editor attribute that disappears on note reload.
     processDocumentUpdate(editor)
   }, [editor, processDocumentUpdate])
+
+  useLayoutEffect(() => {
+    prepareTodosForSave.current = currentEditor => {
+      if (!onCreateBoundTask || currentEditor.isDestroyed || compositionActiveRef.current || currentEditor.view.composing) return
+      const tr = currentEditor.state.tr
+      currentEditor.state.doc.descendants((node, pos) => {
+        if (node.type.name !== 'taskItem' || node.attrs.boundTaskId || node.attrs.bindingState !== 'active') return
+        const blockId = node.attrs.id
+        const text = taskItemPrimaryText(node)
+        if (!blockId || !text) return
+        const parent = parentBoundTaskIdAt(tr.doc, pos)
+        const fields = taskFieldsFromTodoText(text, localize('未命名', 'Untitled'))
+        const created = onCreateBoundTask(fields.title, fields.content, blockId, parent)
+        priorTaskParentsRef.current.set(blockId, parent || boundTaskRootParentId)
+        pendingCreatedBoundTasksRef.current.set(created.id, created)
+        boundTaskCardsRef.current.set(created.id, created)
+        tr.setNodeMarkup(pos, undefined, {
+          ...node.attrs, boundTaskId: created.id, boundTaskTitle: created.title,
+          reopenStatus: created.status === 'done' ? 'staged' : created.status
+        })
+        if (node.attrs.checked) {
+          created.status = 'done'
+          created.executionStatus = 'done'
+          created.statusChangedAt = created.createdAt
+        }
+        setTaskBindingMenu(current => current && current.blockId === blockId ? { ...current, taskId: created.id } : current)
+      })
+      if (!tr.docChanged) return
+      applyingBoundTaskStateRef.current = true
+      try {
+        currentEditor.view.dispatch(tr.setMeta('addToHistory', false).setMeta('preventUpdate', true))
+        observedDocumentRef.current = currentEditor.state.doc
+        captureBoundTaskEdits(currentEditor, false)
+      } finally {
+        applyingBoundTaskStateRef.current = false
+      }
+    }
+  }, [boundTaskRootParentId, captureBoundTaskEdits, onCreateBoundTask])
+
+  const resumed = useRef(false)
+  useEffect(() => {
+    if (!editor || !recovery?.fromJournal || resumed.current) return
+    resumed.current = true
+    if (source.revision === recovery.input.expectedRevision && sameNoteDocument(source.document, recovery.base)) {
+      processDocumentUpdate(editor)
+    }
+  }, [editor, recovery, source, processDocumentUpdate])
 
   const synchronizeBoundTaskItems = useCallback((currentEditor: NonNullable<ReturnType<typeof useEditor>>): void => {
     if (applyingBoundTaskStateRef.current || compositionActiveRef.current || currentEditor.view.composing) return
@@ -1480,10 +1723,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       })
       currentEditor.view.dispatch(transaction)
       applyingBoundTaskStateRef.current = false
-      // Persist the repaired one-block/one-task relation and immediately run
-      // normal creation for the newly-unbound todo items.
       processDocumentUpdate(currentEditor)
-      return
     }
     const liveBlockIds = new Set<string>()
     const handledTaskIds = new Set<string>()
@@ -1498,87 +1738,31 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       const shouldCommit = pendingBoundTaskCommitIdsRef.current.delete(blockId)
       if (!shouldCommit) return true
       if (!text) return true
-      if (!taskId) {
-        // Later keystrokes must not cancel the creation timer scheduled by the
-        // first non-empty update. The timer reads the latest document text.
-        if (!onCreateBoundTask || creatingBoundTaskIdsRef.current.has(blockId)) return true
-        creatingBoundTaskIdsRef.current.add(blockId)
-        const timer = window.setTimeout(async () => {
-          boundTaskSyncTimersRef.current.delete(blockId)
-          let latestText = text
-          let latestParentTaskId = parentTaskId
-          currentEditor.state.doc.descendants((latestNode, latestPos) => {
-            if (latestNode.type.name !== 'taskItem' || latestNode.attrs.id !== blockId) return true
-            latestText = taskItemPrimaryText(latestNode)
-            latestParentTaskId = parentBoundTaskIdAt(currentEditor.state.doc, latestPos)
-            return false
-          })
-          const fields = taskFieldsFromTodoText(latestText)
-          const created = latestText ? await onCreateBoundTask(fields.title, fields.content, blockId, latestParentTaskId) : null
-          if (created) {
-            pendingCreatedBoundTasksRef.current.set(created.id, created)
-            boundTaskCardsRef.current.set(created.id, created)
-            updateBoundTaskNode(blockId, {
-              boundTaskId: created.id,
-              boundTaskTitle: created.title,
-              reopenStatus: created.status === 'done' ? 'staged' : created.status,
-              checked: created.status === 'done',
-              bindingState: 'active'
-            })
-          }
-          creatingBoundTaskIdsRef.current.delete(blockId)
-        }, SAVE_DELAY_MS + 150)
-        boundTaskSyncTimersRef.current.set(blockId, timer)
-        return true
-      }
-      const previousTimer = boundTaskSyncTimersRef.current.get(blockId)
-      if (previousTimer !== undefined) window.clearTimeout(previousTimer)
-      boundTaskSyncTimersRef.current.delete(blockId)
+      if (!taskId) return true
       const card = boundTaskCardsRef.current.get(taskId)
       if (!card) return true
       if ((card.sourceNoteId && card.sourceNoteId !== noteId)
         || (card.sourceNoteBlockId && card.sourceNoteBlockId !== blockId)
         || handledTaskIds.has(taskId)) return true
       handledTaskIds.add(taskId)
+      // Only an actual change in todo ancestry can move a generated task.
+      // A mismatch on load or ordinary text edits can be a user's manual move.
       const desiredParentId = parentTaskId || boundTaskRootParentId
-      if (onMoveBoundTask && card.parentId !== desiredParentId) {
+      const previousParent = priorTaskParentsRef.current.get(blockId)
+      priorTaskParentsRef.current.set(blockId, desiredParentId)
+      if (node.attrs.bindingState !== 'manual' && card.sourceNoteId === noteId && card.sourceNoteBlockId === blockId
+        && previousParent === card.parentId && onMoveBoundTask && card.parentId !== desiredParentId) {
         void onMoveBoundTask(taskId, parentTaskId).then((moved) => {
           if (moved) boundTaskCardsRef.current.set(taskId, { ...card, parentId: desiredParentId })
         })
       }
-      const fields = taskFieldsFromTodoText(text)
-      if (fields.title === card.title && fields.content === card.content) return true
-      // The note block is the source side of this binding. Queue the task
-      // projection now, but submit it only after the note document commit that
-      // contains this text succeeds.
-      pendingBoundTaskContentMutationsRef.current.set(taskId, {
-        blockId,
-        title: fields.title,
-        content: fields.content
-      })
       return true
     })
     for (const blockId of pendingBoundTaskCommitIdsRef.current) if (!liveBlockIds.has(blockId)) pendingBoundTaskCommitIdsRef.current.delete(blockId)
-    for (const [blockId, timer] of boundTaskSyncTimersRef.current) {
-      if (liveBlockIds.has(blockId)) continue
-      window.clearTimeout(timer)
-      boundTaskSyncTimersRef.current.delete(blockId)
-      creatingBoundTaskIdsRef.current.delete(blockId)
-    }
-  }, [boundTaskRootParentId, noteId, onCreateBoundTask, onMoveBoundTask, processDocumentUpdate, updateBoundTaskNode])
+  }, [boundTaskRootParentId, noteId, onMoveBoundTask, processDocumentUpdate])
 
   useEffect(() => {
     synchronizeBoundTasksRef.current = synchronizeBoundTaskItems
-    if (editor) {
-      editor.state.doc.descendants((node) => {
-        if (node.type.name !== 'taskItem') return true
-        const blockId = typeof node.attrs.id === 'string' ? node.attrs.id : ''
-        const taskId = typeof node.attrs.boundTaskId === 'string' ? node.attrs.boundTaskId : ''
-        if (blockId && !taskId && taskItemPrimaryText(node)) pendingBoundTaskCommitIdsRef.current.add(blockId)
-        return true
-      })
-      synchronizeBoundTaskItems(editor)
-    }
     return () => { synchronizeBoundTasksRef.current = () => undefined }
   }, [editor, synchronizeBoundTaskItems])
 
@@ -1592,10 +1776,11 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         if (node.type.name !== 'taskItem') return true
         const blockId = typeof node.attrs.id === 'string' ? node.attrs.id : ''
         if (!blockId) return true
+        if (blockId !== focusedTaskBlockId) return true
         if (taskItemPrimaryText(node)) pendingBoundTaskCommitIdsRef.current.add(blockId)
-        else if (blockId === focusedTaskBlockId) emptyItems.push({
+        else emptyItems.push({
           blockId,
-          taskId: typeof node.attrs.boundTaskId === 'string' ? node.attrs.boundTaskId : '',
+          taskId: node.attrs.bindingState !== 'manual' && typeof node.attrs.boundTaskId === 'string' ? node.attrs.boundTaskId : '',
           pos,
           nodeSize: node.nodeSize,
           hasChildren: node.childCount > 1
@@ -1641,8 +1826,8 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
           })
           if (!confirmed) {
             const cached = boundTaskCardsRef.current.get(empty.taskId)
-            const context = cached ? null : await workspaceRepository.loadCardContext(empty.taskId).catch(() => null)
-            const card = cached || context?.board.cards.find((candidate) => candidate.id === empty.taskId)
+            const card = cached || (await loadBoundTasks([empty.taskId]).catch(() => []))[0]
+            if (!workspaceActive()) return
             const restoredText = card ? todoTextFromTask(card, '') : localize('未命名待办', 'Untitled todo')
             let textFrom = -1
             currentEditor.state.doc.descendants((node, pos) => {
@@ -1692,6 +1877,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
 
   const applyBoundTaskCard = useCallback((card: BoardCard, preserveEditorText = false): void => {
     if (!editor) return
+    if (card.cardType !== 'task' || (boundTaskCardsRef.current.get(card.id)?.recordVersion ?? 0) > (card.recordVersion ?? 0)) return
     boundTaskCardsRef.current.set(card.id, card)
     if (compositionActiveRef.current || editor.view.composing) {
       pendingBoundTaskCardsRef.current.set(card.id, card)
@@ -1730,7 +1916,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       // its whole text block maps ProseMirror's selection to the replacement
       // boundary, which is why the caret appeared to jump to the line end.
       const hasPendingLocalText = [...pendingBoundTaskContentMutationsRef.current.values()].some((mutation) => mutation.blockId === blockId)
-        || boundTaskSyncTimersRef.current.has(blockId)
+        || pendingBoundTaskCommitIdsRef.current.has(blockId)
         || syncingBoundTaskBlockIdsRef.current.has(blockId)
       const nextText = hasPendingLocalText ? previousText : todoTextFromTask(card, previousText)
       let textFrom = -1
@@ -1752,7 +1938,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
           ...node.attrs,
           checked,
           boundTaskTitle: card.title,
-          bindingState: 'active',
+          bindingState: node.attrs.bindingState === 'manual' ? 'manual' : 'active',
           ...(card.status !== 'done' ? { reopenStatus: card.status } : {})
         }
       })
@@ -1765,7 +1951,22 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     // earlier task items in the same document transaction.
     for (const update of [...updates].sort((left, right) => right.pos - left.pos)) {
       if (update.textFrom >= 0 && update.textTo >= update.textFrom) {
-        transaction = transaction.insertText(update.text, update.textFrom, update.textTo)
+        const inline = transaction.doc.slice(update.textFrom, update.textTo).content.content
+        const runs = inline.filter(child => child.isText)
+        if (runs.map(child => child.text).join('').trim() !== update.text) {
+          const values = distributeTodoText(runs.map(child => child.text!), update.text)
+          let index = 0
+          const children: ProseMirrorNode[] = []
+          for (const child of inline) {
+            if (!child.isText) children.push(child)
+            else {
+              const value = values[index++]
+              if (value) children.push(editor.schema.text(value, child.marks))
+            }
+          }
+          if (!runs.length && update.text) children.push(editor.schema.text(update.text))
+          transaction = transaction.replaceWith(update.textFrom, update.textTo, Fragment.fromArray(children))
+        }
       }
       transaction = transaction.setNodeMarkup(update.pos, undefined, update.attrs)
     }
@@ -1798,30 +1999,17 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       if (node.type.name === 'taskItem' && typeof node.attrs.boundTaskId === 'string' && node.attrs.boundTaskId) taskIds.add(node.attrs.boundTaskId)
       return true
     })
-    for (const taskId of taskIds) void workspaceRepository.loadCardContext(taskId)
-      .then((context) => { const card = context?.board.cards.find((candidate) => candidate.id === taskId); if (card) applyBoundTaskCard(card) })
-      .catch(() => undefined)
+    let disposed = false
+    void loadBoundTasks(taskIds).then(cards => {
+      if (!disposed) cards.forEach(card => applyBoundTaskCard(card))
+    }).catch(() => undefined)
     const onCardEntitiesRefreshed = (event: Event): void => {
       const cards = (event as CustomEvent<BoardCard[]>).detail || []
       cards.filter((card) => taskIds.has(card.id)).forEach((card) => applyBoundTaskCard(card))
     }
     window.addEventListener('yishankanban:card-entities-refreshed', onCardEntitiesRefreshed)
-    const onSourceNoteSynced = (event: Event): void => {
-      const detail = (event as CustomEvent<{ noteId?: string; revision?: number }>).detail
-      if (detail?.noteId === noteId && Number.isInteger(detail.revision)) revisionRef.current = detail.revision as number
-    }
-    const onNoteDocumentSaved = (event: Event): void => {
-      const detail = (event as CustomEvent<{ noteId?: string; revision?: number }>).detail
-      // A clean duplicate editor (for example, Notes view behind an edit
-      // popup) may safely advance to the shared committed revision. A dirty
-      // editor must keep its old revision so a genuine concurrent edit still
-      // becomes an explicit conflict instead of silently overwriting content.
-      if (!dirtyRef.current && detail?.noteId === noteId && Number.isInteger(detail.revision)) {
-        revisionRef.current = Math.max(revisionRef.current, detail.revision as number)
-      }
-    }
-    window.addEventListener('yishankanban:source-note-synced', onSourceNoteSynced)
-    window.addEventListener('yishankanban:note-document-saved', onNoteDocumentSaved)
+    // A revision announcement alone cannot establish that this editor has
+    // loaded that document. saveDocument compares the actual snapshots.
     const onBindingCreated = (event: Event): void => {
       const detail = (event as CustomEvent<{ noteId: string; blockId: string; taskId: string; title: string; status: BoardCard['status'] }>).detail
       if (!detail || detail.noteId !== noteId) return
@@ -1832,9 +2020,8 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     }
     window.addEventListener('yishankanban:note-task-binding-created', onBindingCreated)
     return () => {
+      disposed = true
       window.removeEventListener('yishankanban:card-entities-refreshed', onCardEntitiesRefreshed)
-      window.removeEventListener('yishankanban:source-note-synced', onSourceNoteSynced)
-      window.removeEventListener('yishankanban:note-document-saved', onNoteDocumentSaved)
       window.removeEventListener('yishankanban:note-task-binding-created', onBindingCreated)
     }
   }, [applyBoundTaskCard, editor, noteId, updateBoundTaskNode])
@@ -1842,19 +2029,32 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
   const bindTask = useCallback((target: NoteReferenceTarget): void => {
     const picker = taskBindingPicker
     if (!picker || target.targetType !== 'card') return
-    void workspaceRepository.loadCardContext(target.targetId).then((context) => {
-      const card = context?.board.cards.find((candidate) => candidate.id === target.targetId)
-      if (!card || card.cardType !== 'task') return
+    void loadBoundTasks([target.targetId]).then(([card]) => {
+      if (!card || card.cardType !== 'task' || !editor || editor.isDestroyed) return
+      if (card.sourceNoteId && !card.sourceNoteMissing &&
+          (card.sourceNoteId !== noteId || card.sourceNoteBlockId !== picker.blockId)) {
+        setTaskBindingPicker(null)
+        void showAppAlert({ title: localize('任务已绑定', 'Task already linked'),
+          message: localize('请先在原待办中解除绑定。', 'Unlink this task from the original todo first.') })
+        return
+      }
+      let available = false
+      editor.state.doc.descendants(node => {
+        if (node.type.name === 'taskItem' && node.attrs.id === picker.blockId) {
+          available = !node.attrs.boundTaskId && Boolean(taskItemPrimaryText(node))
+        }
+      })
+      if (!available) return
       updateBoundTaskNode(picker.blockId, {
         boundTaskId: card.id,
         boundTaskTitle: card.title,
         reopenStatus: card.status === 'done' ? 'staged' : card.status,
         checked: card.status === 'done',
-        bindingState: 'active'
+        bindingState: 'manual'
       })
       setTaskBindingPicker(null)
     }).catch(() => setTaskBindingPicker(null))
-  }, [taskBindingPicker, updateBoundTaskNode])
+  }, [editor, noteId, taskBindingPicker, updateBoundTaskNode])
 
   const locateBlocks = useCallback((ids: string[]): LocatedBlock[] => {
     if (!editor || !ids.length) return []
@@ -1936,26 +2136,34 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     target.classList.add('note-block-focus-target')
   }, [documentVersion, editor, focusedBlock])
 
-  const toggleBlockSelection = useCallback((blockId: string): void => {
+  const toggleBlockSelection = useCallback((blockId: string, mode: 'single' | 'range' | 'toggle' = 'toggle'): void => {
     if (!editor) return
     const target = locateBlocks([blockId])[0]
     if (!target) return
+    const anchor = selectionAnchor.current
+    if (mode !== 'range' || !anchor || !selectedBlockIds.includes(anchor)) selectionAnchor.current = blockId
     setSelectedBlockIds((current) => {
+      if (mode === 'single') return [blockId]
+      if (mode === 'range') {
+        const siblings: string[] = []
+        target.parent.forEach(node => siblings.push(String(node.attrs.id || '')))
+        const start = anchor && current.includes(anchor) ? siblings.indexOf(anchor) : -1
+        const end = siblings.indexOf(blockId)
+        return start < 0 ? [blockId] : siblings.slice(Math.min(start, end), Math.max(start, end) + 1).filter(Boolean)
+      }
       if (current.includes(blockId)) return current.filter((id) => id !== blockId)
       const existing = locateBlocks(current)
       if (existing.length && existing[0].parent !== target.parent) return [blockId]
       return [...current, blockId]
     })
     setMultiBlockCopyState('idle')
-  }, [editor, locateBlocks])
+  }, [editor, locateBlocks, selectedBlockIds])
 
   useEffect(() => {
     if (!editor) return
-    const selected = new Set(selectedBlockIds)
-    editor.view.dom.querySelectorAll<HTMLElement>('[data-id]').forEach((element) => {
-      element.classList.toggle('note-block-multi-selected', selected.has(element.dataset.id || ''))
-    })
-  }, [documentVersion, editor, selectedBlockIds])
+    selectedIdsRef.current = new Set(selectedBlockIds)
+    editor.view.updateState(editor.state)
+  }, [editor, selectedBlockIds])
 
   const copySelectedBlocks = async (): Promise<void> => {
     const blocks = locateBlocks(selectedBlockIds)
@@ -1974,6 +2182,26 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       setMultiBlockCopyState('copied')
     } catch { setMultiBlockCopyState('error') }
   }
+
+  useEffect(() => {
+    if (!editor || !selectedBlockIds.length) return
+    const clear = (): void => setSelectedBlockIds([])
+    const keys = (event: KeyboardEvent): void => {
+      if (blockAction?.open || event.isComposing || (event.target as Element)?.closest?.('input, textarea, select, [role="dialog"]')) return
+      if (event.key === 'Escape') clear()
+      else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c') {
+        event.preventDefault()
+        void copySelectedBlocks()
+      }
+    }
+    const root = editor.view.dom
+    root.addEventListener('pointerdown', clear)
+    window.addEventListener('keydown', keys)
+    return () => {
+      root.removeEventListener('pointerdown', clear)
+      window.removeEventListener('keydown', keys)
+    }
+  }, [editor, selectedBlockIds, blockAction?.open])
 
   const duplicateSelectedBlocks = (): void => {
     if (!editor) return
@@ -2149,7 +2377,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     editor.view.dom.addEventListener('compositionend', scheduleSyncAfterComposition)
     void workspaceRepository.loadNoteBlockFolds(noteId).then((ids) => {
       if (!active) return
-      collapsedListBlockIdsRef.current = new Set(ids)
+      collapsedListBlockIdsRef.current = new Set(ids.filter(id => !revealedAncestorsRef.current.has(id)))
       scheduleSync()
     }).catch(() => scheduleSync())
     return () => {
@@ -2165,21 +2393,41 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     }
   }, [editor, noteId])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!editor) return
-    const saveFinalDraft = async (): Promise<void> => {
-      if (!dirtyRef.current) return
+    return registerTools(noteId, {
+      fields: () => fieldsRef.current,
+      update: fields => {
+        if (!workspaceActive() || !editor.isEditable || editor.isDestroyed || saveState === 'conflict') throw new Error('Unavailable')
+        fieldsRef.current = fields
+        processDocumentUpdate(editor)
+      },
+      parse: text => {
+        if (!editor.markdown) throw new Error('Unavailable')
+        return editor.markdown.parse(text)
+      }
+    })
+  }, [editor, noteId, processDocumentUpdate, saveState, workspaceActive])
+
+  useLayoutEffect(() => {
+    if (!editor) return
+    const saveFinalDraft = async (leaving = false): Promise<void> => {
+      if (journalConflict.current || !workspaceActive() || !dirtyRef.current || removingTodoRef.current) return
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
+      saveDeadlineRef.current = null
       saveTimerRef.current = null
       setSaveState('saving')
       const editVersion = editVersionRef.current
       const saveInput = buildSaveInput(editor)
       try {
-        const saved = await saveDocument(saveInput)
+        const result = saveDocument(saveInput)
+        if (leaving) retainIfSaveFails(noteId, { session, input: saveInput, base: lastCommittedDocumentRef.current }, result.then(() => undefined))
+        const saved = await result
         acknowledgeCreatedBoundTasks(saveInput)
         revisionRef.current = saved.revision
         if (editVersion === editVersionRef.current) {
           dirtyRef.current = false
+          journal()
           setSaveState('saved')
           flushPendingBoundTaskMutations()
         }
@@ -2192,28 +2440,51 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     }
     const submitFinalDraft = (): void => { void saveFinalDraft().catch(() => undefined) }
     const flushBeforeUnload = (): void => {
-      if (!dirtyRef.current) return
+      if (journalConflict.current || !workspaceActive() || !dirtyRef.current || removingTodoRef.current) return
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
+      saveDeadlineRef.current = null
       saveTimerRef.current = null
       const saveInput = buildSaveInput(editor)
       if (workspaceRepository.flushNoteBlockDocument(noteId, saveInput)) {
         acknowledgeCreatedBoundTasks(saveInput)
         dirtyRef.current = false
+        journal()
       }
     }
+    const busy = (): boolean => removingTodoRef.current || pendingTaskDeletionConfirmationRef.current
+      || compositionActiveRef.current || editor.isDestroyed || editor.view.composing
+    flushOnBlurRef.current = () => {
+      if (!busy()) void saveFinalDraft().catch(() => undefined)
+    }
+    const unregister = registerNoteDraft(noteId, {
+      flush: async () => {
+        if (busy()) throw new Error('Editor is busy')
+        if (dirtyRef.current) synchronizeBoundTasksRef.current(editor)
+        await saveFinalDraft()
+      },
+      ready: () => !busy() && !dirtyRef.current
+    })
     window.addEventListener('yishankanban:flush-before-close', submitFinalDraft)
     window.addEventListener('beforeunload', flushBeforeUnload)
     return () => {
+      flushOnBlurRef.current = () => undefined
+      unregister()
       window.removeEventListener('yishankanban:flush-before-close', submitFinalDraft)
       window.removeEventListener('beforeunload', flushBeforeUnload)
-      submitFinalDraft()
+      void saveFinalDraft(true).catch(() => undefined)
     }
-  }, [acknowledgeCreatedBoundTasks, buildSaveInput, editor, flushPendingBoundTaskMutations, noteId, saveDocument])
+  }, [acknowledgeCreatedBoundTasks, buildSaveInput, editor, flushPendingBoundTaskMutations, journal, noteId, saveDocument, session, workspaceActive])
 
   useEffect(() => {
     if (!editor) return
     const editorElement = editor.view.dom
-    let highlightTimer: number | null = null
+    let settleTimer: number | undefined
+    let highlights: Animation[] = []
+    const clearHighlight = () => {
+      window.clearTimeout(settleTimer)
+      highlights.forEach(animation => animation.cancel())
+      highlights = []
+    }
     let revealFrame: number | null = null
     let revealAttempts = 0
     const reveal = (blockId: string): void => {
@@ -2223,16 +2494,42 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         if (revealAttempts++ < 30) revealFrame = window.requestAnimationFrame(() => reveal(blockId))
         return
       }
-      finishBlockReveal(noteId, blockId)
-      element.scrollIntoView({ block: 'center', behavior: 'smooth' })
-      element.classList.add('note-block-reference-target')
-      highlightTimer = window.setTimeout(() => element.classList.remove('note-block-reference-target'), 1800)
+      clearHighlight()
+      for (let parent = element.parentElement; parent && parent !== editorElement; parent = parent.parentElement) {
+        if (!parent.matches('li[data-id]') || !parent.dataset.id) continue
+        revealedAncestorsRef.current.add(parent.dataset.id)
+        collapsedListBlockIdsRef.current.delete(parent.dataset.id)
+        parent.classList.remove('note-block-list-collapsed')
+        parent.querySelector(':scope > .note-block-list-fold-toggle')?.setAttribute('aria-expanded', 'true')
+      }
+      // A task item includes its descendants. Center and paint only its own text and checkbox.
+      const row = element.matches('li[data-type="taskItem"]')
+        ? element.querySelector<HTMLElement>(':scope > div > :is(p,h1,h2,h3,h4,h5,h6):first-child') : null
+      const target = row ?? element
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      // Initial binding synchronization can replace the task DOM after mount.
+      // Keep the request pending until the visible row survives that replacement.
+      settleTimer = window.setTimeout(() => {
+        if (!editorElement.contains(target) && revealAttempts++ < 30) reveal(blockId)
+        else finishBlockReveal(noteId, blockId)
+      }, 250)
+      const label = row && element.querySelector(':scope > label')
+      const color = row ? 'color-mix(in srgb, var(--control-primary) 21%, transparent)' : 'var(--control-soft-hover)'
+      const highlight = { backgroundColor: color, boxShadow: '0 0 0 3px ' + color }
+      for (const part of label ? [target, label] : [target]) {
+        highlights.push(part.animate([highlight, { ...highlight, offset: row ? 0.75 : 0.35 }, {}],
+          { duration: row ? 3200 : 1800, id: 'note-block-reveal' }))
+      }
     }
     const pending = pendingRevealForNote(noteId)
     if (pending) reveal(pending.blockId)
     const onReveal = (event: Event): void => {
       const detail = (event as CustomEvent<{ noteId: string; blockId: string }>).detail
-      if (detail?.noteId === noteId) { revealAttempts = 0; reveal(detail.blockId) }
+      if (detail?.noteId !== noteId) return
+      if (revealFrame !== null) window.cancelAnimationFrame(revealFrame)
+      clearHighlight()
+      revealAttempts = 0
+      reveal(detail.blockId)
     }
     const onClick = (event: MouseEvent): void => {
       const reference = (event.target as Element).closest<HTMLElement>('.note-entity-reference')
@@ -2275,7 +2572,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       editorElement.removeEventListener('pointerover', onPointerOver)
       editorElement.removeEventListener('pointerout', onPointerOut)
       if (referencePreviewTimerRef.current !== null) window.clearTimeout(referencePreviewTimerRef.current)
-      if (highlightTimer !== null) window.clearTimeout(highlightTimer)
+      clearHighlight()
       if (revealFrame !== null) window.cancelAnimationFrame(revealFrame)
     }
   }, [editor, noteId])
@@ -2283,41 +2580,30 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
   useEffect(() => {
     if (!editor) return
     const editorElement = editor.view.dom
-    const cancelBlockHover = (): void => {
-      if (blockActionHoverTimerRef.current !== null) window.clearTimeout(blockActionHoverTimerRef.current)
-      blockActionHoverTimerRef.current = null
-      blockActionHoverIdRef.current = null
-    }
+    let shown: { element: HTMLElement; anchor: DOMRect } | null = null
     const trackBlock = (event: PointerEvent): void => {
-      if (blockAction?.open) return
-      const element = (event.target as Element).closest<HTMLElement>('[data-id]')
+      if (blockAction?.open || draggedBlockRef.current) return
+      const hit = event.target as Element
+      if (hit.closest('.note-block-action-trigger')) return
+      // Keep the handle reachable across the gap between the row and gutter.
+      if (!event.buttons && shown && event.clientY >= shown.anchor.top && event.clientY <= shown.anchor.top + 26
+        && event.clientX >= shown.anchor.left - 64 && event.clientX < shown.anchor.left) return
+      const element = !event.buttons && editorElement.contains(hit)
+        ? hit.closest<HTMLElement>('li[data-id]') || hit.closest<HTMLElement>('[data-id]')
+        : null
+      if (shown && shown.element === element) return
+      if (shown) { shown = null; setBlockAction(null) }
       const blockId = element?.dataset.id
-      if (!element || !blockId || !editorElement.contains(element)) { cancelBlockHover(); setBlockAction(null); return }
+      if (!element || !blockId || !editorElement.contains(element)) return
       const anchor = element.getBoundingClientRect()
-      // The handle belongs to the outer block gutter. Moving through text or
-      // over a list marker must not keep summoning it; approach the left edge
-      // deliberately to reveal block operations.
-      if (event.clientX < anchor.left - 74 || event.clientX > anchor.left + 12) {
-        cancelBlockHover()
-        setBlockAction(null)
-        return
-      }
-      if (blockActionHoverIdRef.current === blockId) return
-      cancelBlockHover()
-      blockActionHoverIdRef.current = blockId
-      try {
-        const pos = editor.view.posAtDOM(element, 0)
-        const node = editor.state.doc.nodeAt(pos)
-        if (!node) return
-        blockActionHoverTimerRef.current = window.setTimeout(() => {
-          blockActionHoverTimerRef.current = null
-          setBlockAction({ blockId, pos, nodeSize: node.nodeSize, label: (element.textContent || localize('内容块', 'Block')).trim().slice(0, 80), anchor, open: false })
-        }, 220)
-      } catch { cancelBlockHover(); setBlockAction(null) }
+      const block = locateBlocks([blockId])[0]
+      if (!block) return
+      shown = { element, anchor }
+      setBlockAction({ blockId, pos: block.pos, nodeSize: block.node.nodeSize, label: (element.textContent || localize('内容块', 'Block')).trim().slice(0, 80), anchor, open: false })
     }
-    const clearBlock = (event: PointerEvent): void => {
-      if (blockAction?.open || (event.relatedTarget as Element | null)?.closest?.('.note-block-action-trigger, .note-block-action-menu')) return
-      cancelBlockHover()
+    const clearBlock = (): void => {
+      if (blockAction?.open || draggedBlockRef.current) return
+      shown = null
       setBlockAction(null)
     }
     const openBlockContextMenu = (event: MouseEvent): void => {
@@ -2436,20 +2722,21 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       draggedBlockRef.current = null
       clearDragTarget()
     }
-    editorElement.addEventListener('pointermove', trackBlock)
-    editorElement.addEventListener('pointerleave', clearBlock)
+    window.addEventListener('pointermove', trackBlock)
+    window.addEventListener('scroll', clearBlock, true)
+    editorElement.addEventListener('keydown', clearBlock)
     editorElement.addEventListener('contextmenu', openBlockContextMenu)
     editorElement.addEventListener('dragover', dragOver)
     editorElement.addEventListener('drop', drop)
     window.addEventListener('dragend', dragEnd)
     return () => {
-      editorElement.removeEventListener('pointermove', trackBlock)
-      editorElement.removeEventListener('pointerleave', clearBlock)
+      window.removeEventListener('pointermove', trackBlock)
+      window.removeEventListener('scroll', clearBlock, true)
+      editorElement.removeEventListener('keydown', clearBlock)
       editorElement.removeEventListener('contextmenu', openBlockContextMenu)
       editorElement.removeEventListener('dragover', dragOver)
       editorElement.removeEventListener('drop', drop)
       window.removeEventListener('dragend', dragEnd)
-      cancelBlockHover()
       clearDragTarget()
     }
   }, [blockAction?.open, editor])
@@ -2710,18 +2997,16 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     focusEditorAtDocumentEnd(editor)
   }
 
-  return <div className="note-block-editor-shell">
-    <div className="note-block-toolbar" role="toolbar" aria-label={localize('块编辑工具', 'Block editing tools')}>
-      <button type="button" aria-label={localize('撤销', 'Undo')} title={localize('撤销', 'Undo')} disabled={!editor?.can().undo()} onClick={() => editor?.chain().focus().undo().run()}><UndoOutlined /></button>
-      <button type="button" aria-label={localize('重做', 'Redo')} title={localize('重做', 'Redo')} disabled={!editor?.can().redo()} onClick={() => editor?.chain().focus().redo().run()}><RedoOutlined /></button>
-      <button type="button" aria-label={localize('文档大纲', 'Document outline')} className={outlineOpen ? 'active' : ''}
-        onClick={() => setOutlineOpen((current) => !current)}>{localize('大纲', 'Outline')}</button>
-      <button type="button" aria-label={localize('查找与替换', 'Find and replace')} className={findOpen ? 'active' : ''}
-        onClick={() => { setFindOpen((current) => !current); window.setTimeout(() => findInputRef.current?.focus(), 0) }}>{localize('查找', 'Find')}</button>
-      <span className={`note-block-save-state ${saveState}`} role="status">{saveState === 'saved'
+  const saveStatus = <span className={`note-block-save-state ${saveState}`} role="status">{saveState === 'saved'
         ? localize('已保存', 'Saved')
         : saveState === 'saving' ? localize('保存中…', 'Saving…')
           : saveState === 'conflict' ? localize('版本冲突', 'Version conflict') : localize('保存失败', 'Save failed')}</span>
+
+  return <div className="note-block-editor-shell">
+    <div className="note-block-toolbar" role="toolbar" aria-label={localize('块编辑工具', 'Block editing tools')}>
+      {outlineSlot === undefined && <button type="button" aria-label={localize('文档大纲', 'Document outline')}
+        className={outlineOpen ? 'active' : ''} onClick={() => setOutlineOpen(current => !current)}><UnorderedListOutlined /></button>}
+      {saveSlot ? createPortal(saveStatus, saveSlot) : saveStatus}
       {onOpenVersionHistory && <button type="button" className="note-version-history-button"
         aria-label={localize('版本历史', 'Version history')} data-tooltip={localize('版本历史', 'Version history')}
         onClick={onOpenVersionHistory}><VersionHistoryIcon /></button>}
@@ -2804,8 +3089,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
         aria-current={item.id === focusedBlock.id ? 'location' : undefined}
         onClick={() => item.id === focusedBlock.id ? undefined : focusBlock(item.id)}>{item.label}</button></span>)}
     </nav>}
-    {blockMetadataEditor && createPortal(<form className="note-block-metadata-editor app-floating-menu app-floating-menu-portal"
-      style={{ left: Math.max(8, Math.min(blockMetadataEditor.anchor.left, window.innerWidth - 340)), top: Math.max(8, Math.min(blockMetadataEditor.anchor.bottom + 5, window.innerHeight - 300)) }}
+    {blockMetadataEditor && createPortal(<form ref={metadataRef} className="note-block-metadata-editor app-floating-menu app-floating-menu-portal viewport-context-menu"
       onSubmit={(event) => { event.preventDefault(); saveBlockMetadata() }}>
       <header><strong>{localize('块属性', 'Block properties')}</strong><button type="button" aria-label={localize('关闭', 'Close')}
         onClick={() => setBlockMetadataEditor(null)}>×</button></header>
@@ -2821,7 +3105,14 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     </form>, document.body)}
     <EditorContent editor={editor} className="note-block-editor" onMouseDownCapture={openTaskBindingAction}
       onPointerDownCapture={placeCaretAtDocumentEnd} />
-    {outlineOpen && <aside className="note-block-document-outline" aria-label={localize('文档大纲', 'Document outline')}>
+    {outlineSlot && createPortal(<DocumentOutline headings={documentHeadings} active={activeHeadingId}
+      jump={heading => {
+        if (!editor) return
+        editor.chain().focus().setTextSelection(heading.pos + 1).run()
+        const node = editor.view.nodeDOM(heading.pos)
+        if (node instanceof Element) node.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      }} />, outlineSlot)}
+    {outlineSlot === undefined && outlineOpen && <aside className="note-block-document-outline" aria-label={localize('文档大纲', 'Document outline')}>
       <header><strong>{localize('文档大纲', 'Document outline')}</strong><button type="button" aria-label={localize('关闭大纲', 'Close outline')}
         onClick={() => setOutlineOpen(false)}>×</button></header>
       <div>{documentHeadings.length ? documentHeadings.map((heading) => <button type="button" key={heading.id}
@@ -2835,6 +3126,12 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     </aside>}
     {blockAction && createPortal(<>
       {!blockAction.context && <button type="button" draggable className="note-block-action-trigger" style={{ left: Math.max(8, blockAction.anchor.left - 62), top: blockAction.anchor.top + 1 }}
+        aria-pressed={selectedBlockIds.includes(blockAction.blockId)}
+        data-tooltip={localize('单击选块，Shift 连选，⌘ 多选，右键打开菜单', 'Click to select, Shift for range, ⌘ to toggle, right-click for menu')}
+        onContextMenu={event => {
+          event.preventDefault()
+          setBlockAction({ ...blockAction, anchor: new DOMRect(event.clientX, event.clientY), open: true, context: true })
+        }}
         onDragStart={(event) => {
           const blockIds = selectedBlockIds.includes(blockAction.blockId) ? selectedBlockIds : [blockAction.blockId]
           const blocks = locateBlocks(blockIds)
@@ -2847,11 +3144,10 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
           event.dataTransfer.setData('text/x-yishankanban-note-block', blockIds.join(','))
         }}
         aria-label={localize('块操作', 'Block actions')} onClick={(event) => {
-          if (event.metaKey || event.ctrlKey || event.shiftKey) { toggleBlockSelection(blockAction.blockId); return }
-          setBlockAction((current) => current ? { ...current, open: !current.open } : null)
-        }}>⋮</button>}
-      {blockAction.open && <div className="note-block-action-menu app-floating-menu app-floating-menu-portal"
-        style={{ left: Math.max(8, Math.min(blockAction.anchor.left - 8, window.innerWidth - 190)), top: Math.max(8, Math.min(blockAction.anchor.bottom + 4, window.innerHeight - 150)) }}>
+          if (blockAction.open) { setBlockAction(null); return }
+          toggleBlockSelection(blockAction.blockId, event.shiftKey ? 'range' : event.metaKey || event.ctrlKey ? 'toggle' : 'single')
+        }}>⠿</button>}
+      {blockAction.open && <div ref={blockMenuRef} className="note-block-action-menu app-floating-menu app-floating-menu-portal viewport-context-menu">
         {editor?.state.doc.nodeAt(blockAction.pos)?.type.name === 'image' && <div className="note-block-image-width-actions">
           <small>{localize('显示宽度', 'Display width')}</small>
           <div>{IMAGE_WIDTH_OPTIONS.map((percent) => <button type="button" key={percent}
@@ -2876,7 +3172,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       <strong>{localize(`已选择 ${selectedBlockIds.length} 个块`, `${selectedBlockIds.length} blocks selected`)}</strong>
       <button type="button" onClick={() => void copySelectedBlocks()}>{multiBlockCopyState === 'copied' ? localize('已复制', 'Copied')
         : multiBlockCopyState === 'error' ? localize('复制失败', 'Copy failed') : localize('复制块', 'Copy blocks')}</button>
-      <button type="button" onClick={duplicateSelectedBlocks}>{localize('复制块', 'Duplicate')}</button>
+      <button type="button" onClick={duplicateSelectedBlocks}>{localize('创建副本', 'Duplicate')}</button>
       <button type="button" onClick={() => moveSelectedBlocks('up')}>{localize('上移', 'Move up')}</button>
       <button type="button" onClick={() => moveSelectedBlocks('down')}>{localize('下移', 'Move down')}</button>
       <select aria-label={localize('转换所选块类型', 'Convert selected block type')} defaultValue=""
@@ -2904,8 +3200,8 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       {relatedTasksOpen && <div>{relatedTasks.map((backlink) => <button type="button"
         key={`${backlink.sourceType}:${backlink.sourceId}:${backlink.targetId}:${backlink.kind}`}
         onClick={() => navigateToReference({ targetType: 'card', targetId: backlink.sourceId })}>
-        <strong>{backlink.sourceTitle || localize('未命名', 'Untitled')}</strong>
-        {backlink.sourcePath && <small>{backlink.sourcePath}</small>}
+        <strong>{localizeGeneratedName(backlink.sourceTitle, false) || localize('未命名', 'Untitled')}</strong>
+        {backlink.sourcePath && <small>{localizeLocationPath(backlink.sourcePath)}</small>}
         {backlink.sourcePreview && <p>{backlink.sourcePreview}</p>}
       </button>)}</div>}
     </aside>}
@@ -2915,8 +3211,8 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       </button>
       {backlinksOpen && <div>{ordinaryBacklinks.map((backlink) => <button type="button" key={`${backlink.sourceType}:${backlink.sourceId}:${backlink.targetId}:${backlink.kind}`}
         onClick={() => navigateToReference({ targetType: backlink.sourceType, targetId: backlink.sourceId })}>
-        <strong>{backlink.sourceTitle || localize('未命名', 'Untitled')}</strong>
-        {backlink.sourcePath && <small>{backlink.sourcePath}</small>}
+        <strong>{localizeGeneratedName(backlink.sourceTitle, false) || localize('未命名', 'Untitled')}</strong>
+        {backlink.sourcePath && <small>{localizeLocationPath(backlink.sourcePath)}</small>}
         {backlink.sourcePreview && <p>{backlink.sourcePreview}</p>}
       </button>)}</div>}
     </aside>}
@@ -2925,49 +3221,51 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     {editor && taskBindingPicker && <NoteReferencePicker anchor={taskBindingPicker.anchor}
       targetTypes={TASK_REFERENCE_TARGET_TYPES} createLabel={localize('创建并绑定任务', 'Create and bind task')}
       onCreate={onCreateBoundTask ? async () => {
-        const fields = taskFieldsFromTodoText(taskBindingPicker.text)
-        let blockPos = -1
-        editor.state.doc.descendants((node, pos) => {
-          if (node.type.name === 'taskItem' && node.attrs.id === taskBindingPicker.blockId) {
-            blockPos = pos
-            return false
+        editor.state.doc.descendants(node => {
+          if (node.type.name !== 'taskItem' || node.attrs.id !== taskBindingPicker.blockId) return
+          if (!node.attrs.boundTaskId && taskItemPrimaryText(node)) {
+            updateBoundTaskNode(taskBindingPicker.blockId, { bindingState: 'active' })
+            flushOnBlurRef.current()
           }
-          return true
+          return false
         })
-        const created = await onCreateBoundTask(fields.title, fields.content, taskBindingPicker.blockId,
-          blockPos >= 0 ? parentBoundTaskIdAt(editor.state.doc, blockPos) : null)
-        if (created) {
-          pendingCreatedBoundTasksRef.current.set(created.id, created)
-          boundTaskCardsRef.current.set(created.id, created)
-          updateBoundTaskNode(taskBindingPicker.blockId, {
-            boundTaskId: created.id,
-            boundTaskTitle: created.title,
-            reopenStatus: created.status === 'done' ? 'staged' : created.status,
-            checked: created.status === 'done',
-            bindingState: 'active'
-          })
-        }
         setTaskBindingPicker(null)
         return null
       } : undefined}
       onClose={() => setTaskBindingPicker(null)} onSelect={bindTask} />}
     {taskBindingMenu && createPortal(<section className="note-task-binding-menu app-floating-menu app-floating-menu-portal"
-      style={{ left: Math.max(8, Math.min(taskBindingMenu.anchor.right - 210, window.innerWidth - 218)), top: Math.min(taskBindingMenu.anchor.bottom + 5, window.innerHeight - 150) }}>
+      ref={taskBindingMenuPanel}>
       {taskBindingMenu.taskId ? <>
         <button type="button" onClick={() => { navigateToReference({ targetType: 'card', targetId: taskBindingMenu.taskId! }); setTaskBindingMenu(null) }}>
           {localize('打开任务', 'Open task')}
         </button>
+        {editor && onMoveBoundTask && <button type="button" onClick={() => {
+          const taskId = taskBindingMenu.taskId!
+          const blockId = taskBindingMenu.blockId
+          setTaskBindingMenu(null)
+          editor.state.doc.descendants((node, pos) => {
+            if (node.type.name !== 'taskItem' || node.attrs.id !== blockId || node.attrs.boundTaskId !== taskId) return true
+            const parent = parentBoundTaskIdAt(editor.state.doc, pos)
+            void onMoveBoundTask(taskId, parent).then(moved => {
+              if (moved) priorTaskParentsRef.current.set(blockId, parent || boundTaskRootParentId)
+            })
+            return false
+          })
+        }}>{localize('移回待办所在位置', 'Move to todo location')}</button>}
         <button type="button" className="danger" onClick={() => {
-          updateBoundTaskNode(taskBindingMenu.blockId, { boundTaskId: null, boundTaskTitle: null, reopenStatus: 'staged' })
+          updateBoundTaskNode(taskBindingMenu.blockId, { boundTaskId: null, boundTaskTitle: null, bindingState: 'detached', reopenStatus: 'staged' })
           setTaskBindingMenu(null)
         }}>{localize('解除绑定', 'Unbind')}</button>
-      </> : <button type="button" disabled>{taskBindingMenu.text
-        ? localize('正在自动创建任务…', 'Creating task automatically…')
-        : localize('输入内容后自动创建任务', 'Enter text to create a task automatically')}</button>}
+      </> : taskBindingMenu.text && onCreateBoundTask ? <button type="button" onClick={() => {
+        setTaskBindingPicker(taskBindingMenu)
+        setTaskBindingMenu(null)
+      }}>{localize('绑定已有任务或新建', 'Link an existing task or create one')}</button> : <button type="button" disabled>{taskBindingMenu.text
+        ? localize('保存笔记时创建任务', 'Creates a task when the note is saved')
+        : localize('请先输入待办内容', 'Enter todo text first')}</button>}
     </section>, document.body)}
     {editor && selectionMenu && createPortal(<div className="note-block-selection-menu app-floating-menu app-floating-menu-portal" role="toolbar"
       aria-label={localize('所选文字格式', 'Selected text formatting')}
-      style={{ left: Math.max(8, Math.min(selectionMenu.anchor.left, window.innerWidth - 360)), top: Math.max(8, selectionMenu.anchor.top - (moreFormats ? 118 : 42)) }}
+      ref={selectionMenuPanel}
       onPointerDown={(event) => { if (!(event.target instanceof HTMLSelectElement)) event.preventDefault() }}>
       <button type="button" className={editor.isActive('bold') ? 'active' : ''} aria-label={localize('粗体', 'Bold')}
         onClick={() => editor.chain().focus().toggleBold().run()}><BoldIcon /></button>
@@ -3016,7 +3314,7 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
     </div>, document.body)}
     {slashMenu && createPortal(<div className="note-block-slash-menu app-floating-menu app-floating-menu-portal" role="listbox"
       aria-label={localize('插入内容块', 'Insert block')}
-      style={{ left: Math.max(8, Math.min(slashMenu.anchor.left, window.innerWidth - 292)), top: Math.max(8, Math.min(slashMenu.anchor.top + 5, window.innerHeight - 360)) }}>
+      ref={slashMenuPanel}>
       <header>{localize('插入内容块', 'Insert block')}<small>{localize('输入关键词筛选', 'Type to filter')}</small></header>
       {filteredSlashCommands.length ? filteredSlashCommands.map((command, index) => <button type="button" role="option"
         disabled={command.id === 'image' && imageUploading}
@@ -3026,16 +3324,16 @@ export function NoteBlockEditor({ noteId, source, autoFocusAtEnd = false, boundT
       </button>) : <p>{localize('没有匹配的内容块', 'No matching blocks')}</p>}
     </div>, document.body)}
     {referencePreview && createPortal(<aside className="note-reference-preview app-floating-menu app-floating-menu-portal"
-      style={{ left: Math.max(8, Math.min(referencePreview.anchor.left, window.innerWidth - 370)), top: Math.max(8, Math.min(referencePreview.anchor.bottom + 6, window.innerHeight - 190)) }}>
+      ref={referencePreviewPanel}>
       <small>{referencePreview.location?.targetType === 'note_block' ? localize('笔记内容块', 'Note block')
         : referencePreview.location?.targetType === 'note' ? localize('笔记', 'Note') : localize('任务卡片', 'Task card')}</small>
-      <strong>{referencePreview.location?.title || localize('引用目标不可用', 'Reference unavailable')}</strong>
-      {referencePreview.location?.path && <small className="note-reference-preview-path">{referencePreview.location.path}</small>}
+      <strong>{localizeGeneratedName(referencePreview.location?.title || '', false) || localize('引用目标不可用', 'Reference unavailable')}</strong>
+      {referencePreview.location?.path && <small className="note-reference-preview-path">{localizeLocationPath(referencePreview.location.path)}</small>}
       {referencePreview.location?.content && <p>{referencePreview.location.content}</p>}
     </aside>, document.body)}
     {editor && referenceRepair && !referenceRepair.choosing && createPortal(<section className="note-reference-repair app-floating-menu app-floating-menu-portal"
       role="dialog" aria-label={localize('修复缺失引用', 'Repair missing reference')}
-      style={{ left: Math.max(8, Math.min(referenceRepair.anchor.left, window.innerWidth - 260)), top: Math.max(8, Math.min(referenceRepair.anchor.bottom + 5, window.innerHeight - 150)) }}>
+      ref={referenceRepairPanel}>
       <strong>{localize('引用目标已不存在', 'Reference target is unavailable')}</strong>
       <button type="button" onClick={() => setReferenceRepair((current) => current ? { ...current, choosing: true } : null)}>{localize('重新绑定…', 'Rebind…')}</button>
       <button type="button" className="danger" onClick={() => {

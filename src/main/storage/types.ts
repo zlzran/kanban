@@ -34,6 +34,7 @@ export interface StoredCard {
   repeatInterval: number
   repeatUnit: string
   repeatStart: string | null
+  repeatPolicy?: string | null
   repeatWeekdays: number[]
   repeatMonthDays: number[]
   repeatAutoAbandonEnabled: boolean
@@ -56,6 +57,7 @@ export interface StoredCard {
   syncRevision?: number
   directChildCount?: number
   referenceCount?: number
+  reminderCount?: number
 }
 
 export interface StoredProject {
@@ -110,6 +112,11 @@ export interface StoredBoard {
 }
 
 export interface StoredFocus {
+  /** Shared parked timers and untimed cards. Missing means empty. */
+  sessionId?: string
+  untimed?: boolean
+  pausedSessions?: StoredFocus[]
+  elapsedMs?: number
   cardId: string
   targetType?: 'card' | 'board' | 'project' | 'global'
   startedAt: number
@@ -129,13 +136,7 @@ export interface StoredFocusRecord {
   pomodoros: number
 }
 
-export interface StoredThemePalette {
-  color: string
-  projectBrightness: number
-  boardBrightness: number
-  cardBrightness: number
-  cornerRadius: number
-}
+export type StoredThemePalette = import('../../shared/types/theme').ThemePalette
 
 export interface StoredThemeSettings {
   activeThemeId: string
@@ -181,9 +182,13 @@ export interface StoredState {
   boards: StoredBoard[]
   focus: StoredFocus | null
   focusRecords: StoredFocusRecord[]
+  /** Local navigation only. Missing means all project tabs are open. */
+  closedProjectIds?: string[]
+  pinnedProjectIds?: string[]
   lastProjectId: string | null
   lastView: PersistedAppView
   boardDisplaySettings: Record<string, 'all' | 'active' | 'waiting' | 'in_progress' | 'staged' | 'done'>
+  tagPreferences?: Record<string, string>
   tagViewSettings: Record<string, {
     activeViewId: string | null
     projectInboxVisible: boolean
@@ -198,7 +203,7 @@ export interface StoredState {
     statusViewWaitingMergeRepeats: boolean
   }>
   themeSettings: StoredThemeSettings
-  displaySettings: { language: 'zh-CN' | 'en'; boardColumns: number | 'auto'; boardWidth: 'auto' | 'narrow' | 'medium' | 'wide' | 'extra-wide'; customBoardLayoutEnabled: boolean; customBoardLayout: { boardWidth: number; boardGap: number; cardInset: number; cardGap: number; boardHeaderHeight: number }; boardHeight: 'small' | 'medium' | 'large' | 'extra-large'; fontSize: 'small' | 'medium' | 'large' | 'extra-large'; dockTimerEnabled: boolean; statusBarTimerEnabled: boolean; inAppFocusBannerEnabled: boolean }
+  displaySettings: { language: 'zh-CN' | 'en'; boardColumns: number | 'auto'; boardWidth: 'auto' | 'narrow' | 'medium' | 'wide' | 'extra-wide'; customBoardLayoutEnabled: boolean; customBoardLayout: { boardWidth: number; boardGap: number; cardInset: number; cardGap: number; boardHeaderHeight: number }; boardHeight: 'small' | 'medium' | 'large' | 'extra-large'; fontSize: 'small' | 'medium' | 'large' | 'extra-large'; dockTimerEnabled: boolean; statusBarTimerEnabled: boolean; notificationPreferences?: import('../../shared/types').NotificationPreferences; inAppFocusBannerEnabled: boolean }
   inboxSettings: { waiting: boolean; staged: boolean; in_progress: boolean; done: boolean; abandoned: boolean; deleted: boolean }
   importantSettings: { waiting: boolean; staged: boolean; in_progress: boolean; done: boolean; abandoned: boolean; deleted: boolean }
   pageFilterSettings: {
@@ -219,8 +224,8 @@ export interface StoredState {
     habitView: 'week' | 'month'
     habitStatisticsRange: import('../../shared/types').HabitStatisticsRange
     settingsLocation: {
-      tab: 'data' | 'sync' | 'display' | 'shortcuts' | 'card' | 'system'
-      dataTab?: 'archived' | 'deleted'
+      tab: 'data' | 'sync' | 'display' | 'shortcuts' | 'card' | 'system' | 'reminders'
+      dataTab?: 'workspace' | 'cloud' | 'archived' | 'deleted'
     }
     scheduleTab: 'calendar' | 'schedule' | 'overdue'
     calendarView: 'today' | 'week' | 'month'
@@ -234,6 +239,7 @@ export interface StoredState {
     overdueFilter: { waiting: boolean; staged: boolean; in_progress: boolean; done: boolean; abandoned: boolean; deleted: boolean }
     calendarFlaggedOnly: boolean
     scheduleFlaggedOnly: boolean
+    overdueRange: { from: string; through: string }
     overdueFlaggedOnly: boolean
     importantProjectIds: string[]
     selectedTagId: string | null
@@ -257,7 +263,7 @@ export interface StoredState {
     }
   }
   focusSettings: { durationMinutes: number }
-  scheduleSettings: { defaultStartTime: string; defaultDueTime: string; repeatDefaultStartTime: string; repeatHourlyStartMinute: number; repeatHourlyDurationMinutes: number; repeatLongDurationHours: number; repeatEarlyCompletionLimit: number }
+  scheduleSettings: import('../../shared/types').ScheduleSettings
   shortcuts: StoredShortcutSettings
   noteTaskDestination?: { projectId: string; boardId: string }
   assignmentDestinations?: { systemInbox?: { projectId: string; boardId: string }; projects: Record<string, string> }
@@ -351,6 +357,7 @@ export interface CardRow {
   repeat_interval: number
   repeat_unit: string
   repeat_start: string | null
+  repeat_policy: string | null
   repeat_weekdays: string
   repeat_month_days: string
   repeat_auto_abandon_enabled: number
@@ -371,4 +378,5 @@ export interface CardRow {
   record_version: number
   sync_revision: number
   reference_count?: number
+  reminder_count?: number
 }

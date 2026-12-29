@@ -1,3 +1,4 @@
+import { sharedPageFields } from './sharedPreferences'
 import { sharesPreference, publishableSQL } from './sharedPreferences'
 import type { DatabaseSync } from 'node:sqlite'
 
@@ -34,6 +35,10 @@ const TABLES: Record<SyncEntityType, { table: string; key: string }> = {
 let wakeSync: (() => void) | null = null
 
 /** Registered by the optional background sync runtime, never by business writers. */
+export function wakePendingSync(): void {
+  if (wakeSync) queueMicrotask(() => wakeSync?.())
+}
+
 export function setSyncOutboxWakeHandler(handler: (() => void) | null): void {
   wakeSync = handler
 }
@@ -47,6 +52,17 @@ export function setSyncOutboxWakeHandler(handler: (() => void) | null): void {
 export function enqueueSyncChange(target: DatabaseSync, entityType: SyncEntityType, entityId: string,
   operation: SyncOperationType, payload: Record<string, unknown>): void {
   if (entityType === 'app_state' && !sharesPreference(entityId)) return
+  if (entityType === 'app_state' && entityId === 'page_filter_settings') {
+    const patch = { ...sharedPageFields(payload.value), ...sharedPageFields(payload.patch) }
+    if (!Object.keys(patch).length) return
+    payload = { ...payload, patch }
+    delete payload.value
+  }
+  if (entityType === 'board' && 'height' in payload) {
+    payload = { ...payload }
+    delete payload.height
+    if (operation === 'patch' && Object.keys(payload).every(key => key === 'updatedAt')) return
+  }
   const descriptor = TABLES[entityType]
   const checkinParts = entityType === 'habit_checkin' ? splitHabitCheckinId(entityId) : null
   const row = (checkinParts
@@ -80,20 +96,26 @@ export function enqueueSyncChange(target: DatabaseSync, entityType: SyncEntityTy
     coalesceKey, Math.max(0, Number(row?.sync_revision) || 0), Math.max(1, Number(row?.record_version) || 1), device?.value || null)
   // The caller's transaction commits before this microtask runs. Coalesce many
   // writes in one event-loop turn into one background sync nudge.
-  if (wakeSync) queueMicrotask(() => wakeSync?.())
+  wakePendingSync()
 }
 
 export function loadPendingSyncOperations(target: DatabaseSync, limit = 100): PendingSyncOperation[] {
   const boundedLimit = Math.min(500, Math.max(1, Math.floor(limit)))
   const now = new Date().toISOString()
+  // Bound the indexed scan to the last candidate second before comparing
+  // variable-length fractional timestamps emitted by the Kernel.
+  const eligible = `synced_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at <= ?) AND ${publishableSQL}`
   const rows = target.prepare(`SELECT operation_id, entity_type, entity_id, operation, payload_json,
       base_revision, entity_version, device_id, retry_count FROM sync_outbox
-    WHERE synced_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-      AND ${publishableSQL}
-    ORDER BY created_at,
+    WHERE ${eligible} AND created_at <= (
+      SELECT substr(max(created_at), 1, 19) || 'Z' FROM (
+        SELECT created_at FROM sync_outbox WHERE ${eligible} ORDER BY created_at LIMIT ?
+      )
+    )
+    ORDER BY rtrim(created_at, 'Z'),
       CASE entity_type WHEN 'project' THEN 0 WHEN 'board' THEN 1 WHEN 'card' THEN 2
         WHEN 'reminder_settings' THEN 3 WHEN 'card_relation' THEN 4 WHEN 'note_document' THEN 5 WHEN 'note_block' THEN 6 ELSE 7 END,
-      operation_id LIMIT ?`).all(now, boundedLimit) as Array<Record<string, unknown>>
+      operation_id LIMIT ?`).all(now, now, boundedLimit, boundedLimit) as Array<Record<string, unknown>>
   return rows.flatMap((row) => {
     try {
       return [{
@@ -133,7 +155,7 @@ export function acknowledgeSyncOperation(target: DatabaseSync, operationId: stri
 }
 
 export function syncPayloadFieldPaths(entityType: SyncEntityType, payload: Record<string, unknown>): string[] {
-  const fields = Object.keys(payload).filter((key) => key !== 'updatedAt')
+  const fields = Object.keys(payload).filter((key) => key !== 'updatedAt' && !(entityType === 'note_block' && key === 'resolvedNoteFields'))
   const nestedPaths = (value: unknown, prefix: string): string[] => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return [prefix]
     const entries = Object.entries(value as Record<string, unknown>)

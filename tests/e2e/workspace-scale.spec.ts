@@ -1,13 +1,12 @@
 import { DatabaseSync } from 'node:sqlite'
 import { realpathSync } from 'node:fs'
 import { sep } from 'node:path'
-import { expect, test } from './fixtures'
+import { expect, test, createTestProject } from './fixtures'
 
 test('fixed visible pages and title edits at 10k, 50k and 100k cards', async ({ mainPage, userDataPath, electronApp }) => {
   test.skip(process.env.YISHAN_SCALE !== '1', 'Run separately with YISHAN_SCALE=1')
   test.setTimeout(300_000)
-  await mainPage.getByRole('button', { name:'添加项目' }).click()
-  await mainPage.getByRole('textbox', { name:'重命名项目' }).press('Enter')
+  await createTestProject(mainPage)
   const { path, id } = await mainPage.evaluate(async () => {
     const state = await window.api.loadBoards()
     return { path:(await window.api.getDatabaseInfo()).path, id:state.boards.find(b => b.projectId === state.lastProjectId)!.id }
@@ -48,6 +47,18 @@ test('fixed visible pages and title edits at 10k, 50k and 100k cards', async ({ 
     const card = mainPage.locator('[data-page-focus-id="bench-0"]')
     await expect(card).toBeVisible()
     const reload = performance.now()-start
+    const statsMs = await mainPage.evaluate(async ({id,size}) => {
+      const samples = []
+      for (let n = 0; n < 7; n++) {
+        const start = performance.now()
+        const stats = (await window.api.loadBoardStatistics([id]))[id]
+        samples.push(performance.now() - start)
+        if (stats.cardCount !== size || stats.noteCardCount || stats.cardFocusMinutes || stats.cardPomodoroCount) {
+          throw new Error('Incorrect kanban statistics at ' + size)
+        }
+      }
+      return samples.sort((a,b) => a-b)[3]
+    }, {id,size})
     const count = await mainPage.locator('.card-item').count()
     expect(count).toBeLessThan(200)
     const input = mainPage.getByRole('textbox',{name:'编辑卡片标题'})
@@ -74,12 +85,21 @@ test('fixed visible pages and title edits at 10k, 50k and 100k cards', async ({ 
       expect(result.title).toBe(title)
       if (i>=0) samples.push([visible,result.ipc,result.commits-before])
     }
+    const last = 'Edit-'+size+'-29'
+    const storedTitle = () => mainPage.evaluate(async () => (await window.api.loadCardEntities(['bench-0']))[0].title)
+    await mainPage.keyboard.press('Meta+Z')
+    await expect(display).not.toHaveText(last)
+    expect(await storedTitle()).toBe(await display.innerText())
+    await mainPage.keyboard.press('Meta+Shift+Z')
+    await expect(display).toHaveText(last)
+    expect(await storedTitle()).toBe(last)
+    expect(await mainPage.locator('.card-item').count()).toBeLessThan(200)
     const stats = [0,1,2].map(j => {
       const sorted = samples.map(row=>row[j]).sort((a,b)=>a-b)
       return [sorted[14],sorted[28]].map(n=>+n.toFixed(2))
     })
     const handlers = await electronApp.evaluate(() => Object.entries((globalThis as unknown as {timings: Record<string, number[]>}).timings)
       .filter(([,ms]) => ms.length).map(([name,ms]) => [name,ms.length,+ms.sort((a,b)=>a-b)[Math.floor(ms.length/2)].toFixed(2)]))
-    console.log(JSON.stringify({size,handlers,reload:Math.round(reload),count,submitToText:stats[0],readIPC:stats[1],commits:stats[2]}))
+    console.log(JSON.stringify({size,statsMs,handlers,reload:Math.round(reload),count,submitToText:stats[0],readIPC:stats[1],commits:stats[2]}))
   }
 })

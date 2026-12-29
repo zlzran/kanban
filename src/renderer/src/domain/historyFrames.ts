@@ -5,13 +5,13 @@ type Edit = { before: BoardState; after: BoardState }
 
 // A dispatch keeps its identity across React priority replays. Only committed
 // renders consume dispatches. Abandoned frames and finished updates can be GC'd.
-const steps = new WeakMap<HistoryFrame, { parent: HistoryFrame; dispatch: object }>()
+const steps = new WeakMap<HistoryFrame, { parent: HistoryFrame; dispatch: object; ignored: boolean }>()
 const recorded = new WeakSet<object>()
 
-export function nextFrame(parent: HistoryFrame, state: BoardState | null, dispatch: object = {}): HistoryFrame {
+export function nextFrame(parent: HistoryFrame, state: BoardState | null, dispatch: object = {}, ignored = false): HistoryFrame {
   if (state === parent.state) return parent
   const frame = { state }
-  steps.set(frame, { parent, dispatch })
+  steps.set(frame, { parent, dispatch, ignored })
   return frame
 }
 
@@ -34,7 +34,7 @@ export function committedEdits(previous: HistoryFrame | null, frame: HistoryFram
       end = null
       break
     }
-    if (alreadyApplied || before.deferredHydrationVersion !== after.deferredHydrationVersion) {
+    if (step.ignored || alreadyApplied || before.deferredHydrationVersion !== after.deferredHydrationVersion) {
       if (end && after !== end) edits.push({ before: after, after: end })
       end = before
     }

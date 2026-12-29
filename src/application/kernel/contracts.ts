@@ -102,6 +102,7 @@ export interface KernelCardPage {
 }
 
 export interface KernelTaskStatisticsRequest {
+  trend?: import('../../shared/types').TaskTrendRequest
   projectIds: string[]
   now: string
   todayStart: string
@@ -113,6 +114,9 @@ export interface KernelTaskStatisticsRequest {
 export type KernelTaskStatisticsSummary = TaskStatisticsSummary
 
 export interface KernelFocusStatisticsRequest {
+  distribution?: import('../../shared/types').FocusDistributionRange
+  lockedProjectIds?: string[]
+  includeJournals?: boolean
   projectIds: string[]
   todayStart: string
   weekStart: string
@@ -135,6 +139,7 @@ export interface KernelFocusStateResult {
 }
 
 export interface KernelFocusCompletion {
+  paused?: boolean
   recordId: string
   cardId: string
   targetType: 'card' | 'board' | 'project' | 'global'
@@ -151,6 +156,8 @@ export interface KernelCommand<TPayload> {
 
 export type KernelEntityType = GeneratedKernelEntityType
 export type KernelChangeEvent = GeneratedKernelChangeEvent
+
+export interface KernelWorkspaceCatalog { projects: Project[]; tags: KernelTag[] }
 
 export interface KernelTag {
   id: string
@@ -180,13 +187,30 @@ export interface KernelKanbanMutationResult {
   event: KernelChangeEvent | null
 }
 
+export type KernelWorkspaceBatch = import('../../shared/types').WorkspaceMutationBatch & {
+  freeEdition?: boolean
+  single?: boolean
+  outline?: import('../../shared/types').CreateNotesCommand | import('../../shared/types').MoveNoteCommand
+  manage?: import('../../shared/types/search').ManagedNoteTarget & { action: 'restore' | 'purge' }
+  note?: { id: string; expectedVersion: number } & import('../../shared/types').NoteMetadataCommand
+}
+export type KernelWorkspaceResult = import('../../shared/types').WorkspaceMutationBatchResult & {
+  fields: string[]
+  notes: import('../../shared/types').NoteSnapshot[]
+  sort: number
+  changed: Array<{ id: string; version: number }>
+  status: 'applied' | 'conflict' | 'invalid'
+}
+
 export interface KernelCardBatchMutationResult {
+  hasMore?: boolean
   cards: BoardCard[]
   events: KernelChangeEvent[]
 }
 export interface KernelDueRecurrenceRule { id: string; recordVersion: number }
 
 export interface KernelCardMutationResult {
+  sourceNoteRevision?: number
   status: 'applied'
   card: BoardCard
   event: KernelChangeEvent | null

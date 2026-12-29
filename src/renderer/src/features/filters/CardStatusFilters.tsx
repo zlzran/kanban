@@ -1,27 +1,23 @@
+import { useFloatingMenu } from '../../hooks/useContextMenuPosition'
 import { localize } from '../../contexts/LanguageContext'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { EyeIcon, FlagIcon } from '../../components/icons/AppIcons'
 import { TagProjectFilter } from '../boards/BoardComponents'
-import BoardStatusFilterAction from '../boards/BoardStatusFilterAction'
 import MergeRepeatsButton from './MergeRepeatsButton'
 
-export function OverdueFilterControl({ value, onChange, projects, selectedProjectIds, onProjectChange, flaggedOnly, onFlaggedOnlyChange, leading, compact = false, mergeRepeats, onMergeRepeatsChange }: {
-  value: BoardFilter
-  onChange: (value: BoardFilter) => void
+export function OverdueFilterControl({ projects, selectedProjectIds, onProjectChange, flaggedOnly, onFlaggedOnlyChange, compact = false, mergeRepeats, onMergeRepeatsChange }: {
   projects: Project[]
   selectedProjectIds: Set<string>
   onProjectChange: (selectedIds: Set<string>) => void
   flaggedOnly?: boolean
   onFlaggedOnlyChange?: (value: boolean) => void
-  leading?: React.ReactNode
   compact?: boolean
   mergeRepeats?: boolean
   onMergeRepeatsChange?: (value: boolean) => void
 }): React.JSX.Element {
   return <section className={compact ? 'overdue-display-bar compact' : 'overdue-display-bar'}>
     <div className="page-display-leading">
-      {leading}
     </div>
     <div className="overdue-display-action">
       <TagProjectFilter projects={projects} selectedIds={selectedProjectIds} onChange={onProjectChange} />
@@ -31,7 +27,6 @@ export function OverdueFilterControl({ value, onChange, projects, selectedProjec
         aria-label={localize("只显示重要的过期任务", "Important overdue tasks only")} onClick={() => onFlaggedOnlyChange(!flaggedOnly)}>
         <FlagIcon filled={flaggedOnly} />
       </button>}
-      <BoardStatusFilterAction value={value} managementOpen={false} onOpen={() => undefined} onChange={onChange} />
     </div>
   </section>
 }
@@ -44,8 +39,7 @@ export function InboxHeader({ count, settings, onChange }: {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const buttonRef = useRef<HTMLButtonElement | null>(null)
-  const popoverRef = useRef<HTMLDivElement | null>(null)
-  const [position, setPosition] = useState({ left: 8, top: 8 })
+  const popoverRef = useFloatingMenu<HTMLDivElement>(open ? buttonRef : null, 'end', 'below')
 
   useEffect(() => {
     if (!open) return
@@ -53,27 +47,19 @@ export function InboxHeader({ count, settings, onChange }: {
       const target = event.target as Node
       if (!containerRef.current?.contains(target) && !popoverRef.current?.contains(target)) setOpen(false)
     }
-    const closeOnViewportChange = (): void => setOpen(false)
+    const closeOnViewportChange = (event: Event): void => {
+      if (!popoverRef.current?.contains(event.target as Node)) setOpen(false)
+    }
     document.addEventListener('pointerdown', close, true)
     document.addEventListener('scroll', closeOnViewportChange, true)
-    window.addEventListener('resize', closeOnViewportChange)
     return () => {
       document.removeEventListener('pointerdown', close, true)
       document.removeEventListener('scroll', closeOnViewportChange, true)
-      window.removeEventListener('resize', closeOnViewportChange)
     }
   }, [open])
 
   const toggleOpen = (): void => {
     if (open) { setOpen(false); return }
-    const rect = buttonRef.current?.getBoundingClientRect()
-    if (!rect) return
-    const width = 166
-    const height = 208
-    setPosition({
-      left: Math.min(window.innerWidth - width - 8, Math.max(8, rect.right - width)),
-      top: rect.bottom + 6 + height <= window.innerHeight - 8 ? rect.bottom + 6 : Math.max(8, rect.top - height - 6)
-    })
     setOpen(true)
   }
 
@@ -93,7 +79,7 @@ export function InboxHeader({ count, settings, onChange }: {
       <div className="inbox-manager overdue-display-action" ref={containerRef}>
         <button ref={buttonRef} className={open ? 'overdue-display-button active' : 'overdue-display-button'} onClick={toggleOpen}
           data-tooltip={localize("卡片状态", "Card status")} aria-label={localize("收件箱卡片状态", "Inbox card status")}><EyeIcon /></button>
-        {open && createPortal(<div ref={popoverRef} className="inbox-manager-popover app-floating-menu app-floating-menu-portal" style={{ ...position, right: 'auto' }} onPointerDown={(event) => event.stopPropagation()}>
+        {open && createPortal(<div ref={popoverRef} className="inbox-manager-popover app-floating-menu app-floating-menu-portal" style={{ right: 'auto' }} onPointerDown={(event) => event.stopPropagation()}>
           <strong>{localize("卡片状态", "Card status")}</strong>
           {options.map((option) => <label key={option.key}>
             <input type="checkbox" checked={settings[option.key]}

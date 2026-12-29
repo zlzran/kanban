@@ -30,6 +30,7 @@ export function createQuickInboxWindow(appIconPath: string): void {
     backgroundColor: '#fbfbfa',
     icon: existsSync(appIconPath) ? appIconPath : undefined,
     webPreferences: {
+      devTools: !app.isPackaged,
       // electron-vite bundles this module into out/main/index.js.
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,

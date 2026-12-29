@@ -1,3 +1,4 @@
+import { subscribeEntities } from '../../platform/entitySubscriptions'
 import { localize } from '../../contexts/LanguageContext'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CardList, TagProjectFilter } from '../boards/BoardComponents'
@@ -21,8 +22,6 @@ export interface ImportantViewProps {
   dragCardId: string | null
   dragCardTargetId: string | null
   dragCardTargetBoardId: string | null
-  inlineEditingCardId: string | null
-  inlineEditingCardField: 'title' | 'content'
   childDisplaySelections: Record<string, ChildDisplay>
   importantProjectFilter: import('../../domain/projectFilter').ProjectFilterScope
   importantFilter: BoardFilter
@@ -30,7 +29,6 @@ export interface ImportantViewProps {
   onImportantProjectIdsChange: (value: Set<string>) => void
   mergeRepeats: boolean
   onMergeRepeatsChange: (value: boolean) => void
-  onAutoEditCardComplete: () => void
   onSetChildDisplay: (cardId: string, value: ChildDisplay) => void
   onAddCard: (boardId: string, parentId?: string | null) => void
   onEditCard: (card: BoardCard, anchor: DOMRect) => void
@@ -50,10 +48,10 @@ export function ImportantView(props: ImportantViewProps): React.JSX.Element {
   const {
     hideHeader = false, now,
     activeProjects, activeTags, state, collapsed, dragCardId, dragCardTargetId,
-    dragCardTargetBoardId, inlineEditingCardId, inlineEditingCardField,
+    dragCardTargetBoardId,
     childDisplaySelections, importantProjectFilter: { queryIds: importantProjectIds }, importantFilter,
     onImportantFilterChange, onImportantProjectIdsChange, mergeRepeats, onMergeRepeatsChange,
-    onAutoEditCardComplete, onSetChildDisplay,
+    onSetChildDisplay,
     onAddCard, onEditCard, onUpdateCard, onCycleStatus, onToggleCollapse,
     onDropCard, onStartFocus
   } = props
@@ -109,15 +107,14 @@ export function ImportantView(props: ImportantViewProps): React.JSX.Element {
     loadPage(null, true)
   }, [loadPage, query])
   useEffect(() => {
-    const refreshQuery = (event: Event): void => {
-      const changes = (event as CustomEvent<import('../../../../shared/types').RemoteEntityChange[]>).detail || []
+    const refreshQuery = (changes: import('../../../../shared/types').RemoteEntityChange[]): void => {
       const queryFields = new Set(['*', 'flagged', 'status', 'executionStatus', 'lifecycleStatus', 'boardId', 'parentId'])
       if (changes.some((change) => change.entityType === 'board' || change.entityType === 'project'
         || change.entityType === 'card' && (change.operation === 'delete'
           || !change.fields?.length || change.fields.some((field) => queryFields.has(field))))) loadPage(null, true)
     }
-    window.addEventListener('yishankanban:entities-changed', refreshQuery)
-    return () => window.removeEventListener('yishankanban:entities-changed', refreshQuery)
+    const stopRefreshQuery = subscribeEntities(['card', 'board', 'project'], refreshQuery)
+    return () => stopRefreshQuery()
   }, [loadPage])
   const displayedFlaggedCards = useMemo(() => queryCards
     .filter((card) => card.flagged && card.status !== 'deleted'), [queryCards])
@@ -151,7 +148,6 @@ export function ImportantView(props: ImportantViewProps): React.JSX.Element {
         <CardList board={importantBoard} tags={activeTags} aggregate flat showTypeBadges mergeRepeats={mergeRepeats} contextCards={displayedFlaggedCards} contextBoards={queryContextBoards} contextProjects={state.projects} startBlockers={pageExecutionFacts} executionChecks={executionChecks}
           collapsed={collapsed} focus={state.focus} dragCardId={dragCardId}
           dragCardTargetId={dragCardTargetId} dragCardTargetBoardId={dragCardTargetBoardId}
-          autoEditCardId={inlineEditingCardId} autoEditCardField={inlineEditingCardField} onAutoEditComplete={onAutoEditCardComplete}
           childDisplaySelections={childDisplaySelections} onSetChildDisplay={onSetChildDisplay}
           onAddCard={onAddCard} onEditCard={onEditCard}
           onUpdateCard={onUpdateCard} onCycleStatus={onCycleStatus} onToggleCollapse={onToggleCollapse}

@@ -1,12 +1,15 @@
+import { sourceDevice } from '../../shared/workspaceOrigin'
+import { assertV1Open } from './objectStore'
+import { isDeepStrictEqual } from 'node:util'
 import type { SyncTransport } from '../../application/ports/SyncTransport'
 import type { RemoteSyncChange, SyncIdentity, SyncOperation, SyncPullResult, SyncPushResult } from '../../application/sync/types'
 import type { SyncObjectStore } from './objectStore'
 
 interface DeviceManifest { version: 1; workspaceId: string; deviceId: string; latestSequence: number; updatedAt: string }
 interface DeviceCatalog { version: 1; deviceId: string; workspaces: RemoteWorkspaceDescriptor[] }
-interface WorkspaceMetadata { version: 1; workspaceId: string; name: string; updatedAt: string }
+interface WorkspaceMetadata extends RemoteWorkspaceDescriptor { version: 1 }
 interface DeletedWorkspace { version: 1; workspaceId: string; name: string; deletedAt: string; deletedBy: string }
-export interface RemoteWorkspaceDescriptor { workspaceId: string; name: string; updatedAt: string }
+export interface RemoteWorkspaceDescriptor { originDevice?: string; defaultWorkspace?: boolean; workspaceId: string; name: string; updatedAt: string }
 interface ChangePack { version: 1; workspaceId: string; deviceId: string; sequence: number; createdAt: string; operations: PackedOperation[] }
 interface DeviceCursor { sequence: number; offset: number }
 interface DeviceAcknowledgement {
@@ -31,26 +34,31 @@ export class ObjectStoreSyncTransport implements SyncTransport {
   private readonly store: SyncObjectStore
   private readonly deviceId: string
 
-  constructor(store: SyncObjectStore, deviceId: string) {
+  constructor(store: SyncObjectStore, deviceId: string, private readonly published?: () => Promise<void>) {
     this.store = store
     this.deviceId = deviceId
     assertSafeId(deviceId, 'device id')
   }
 
-  async prepare(workspaceId: string, workspaceName = ''): Promise<void> {
+  async prepare(workspaceId: string, workspaceName = '', originDevice?: string, defaultWorkspace?: boolean): Promise<void> {
     assertSafeId(workspaceId, 'workspace id')
     await this.assertWorkspaceActive(workspaceId)
-    const normalizedName = normalizeWorkspaceName(workspaceName || workspaceId)
-    const duplicate = (await this.discoverWorkspaces()).find((workspace) => workspace.workspaceId !== workspaceId
-      && normalizeWorkspaceName(workspace.name) === normalizedName)
-    if (duplicate) throw new Error('REMOTE_WORKSPACE_NAME_CONFLICT')
+    await this.store.list(`${workspacePrefix(workspaceId)}/manifests`, null, 1)
+    await this.publishCatalog(workspaceId, workspaceName, originDevice, defaultWorkspace)
+  }
+
+  async publishCatalog(workspaceId: string, workspaceName: string, originDevice?: string, defaultWorkspace?: boolean): Promise<void> {
+    assertSafeId(workspaceId, 'workspace id')
+    // Names are display labels. Only workspaceId identifies a remote workspace.
     const metadataKey = `${workspacePrefix(workspaceId)}/metadata.json`
     const previousMetadata = await readJson<WorkspaceMetadata>(this.store, metadataKey, isWorkspaceMetadata)
-    await this.store.list(`${workspacePrefix(workspaceId)}/manifests`, null, 1)
     const key = `yishankanban-sync/catalog/${this.deviceId}.json`
     const current = await readJson<DeviceCatalog>(this.store, key, isCatalog)
-    const entry = { workspaceId, name: workspaceName.trim().slice(0, 100) || workspaceId, updatedAt: new Date().toISOString() }
-    if (!previousMetadata || previousMetadata.name !== entry.name) {
+    const creator = sourceDevice(previousMetadata?.originDevice) ?? sourceDevice(originDevice)
+    defaultWorkspace ??= previousMetadata?.defaultWorkspace
+    const entry = { workspaceId, ...(creator ? { originDevice: creator } : {}),
+      ...(defaultWorkspace === undefined ? {} : { defaultWorkspace }), name: workspaceName.trim().slice(0, 100) || workspaceId, updatedAt: new Date().toISOString() }
+    if (!previousMetadata || previousMetadata.name !== entry.name || previousMetadata.originDevice !== creator || previousMetadata.defaultWorkspace !== defaultWorkspace) {
       await writeJson(this.store, metadataKey, { version: 1, ...entry } satisfies WorkspaceMetadata)
     }
     const workspaces = [...(current?.workspaces || []).filter((item) => item.workspaceId !== workspaceId), entry]
@@ -66,7 +74,13 @@ export class ObjectStoreSyncTransport implements SyncTransport {
       for (const workspace of catalog?.workspaces || []) {
         if (deleted.has(workspace.workspaceId)) continue
         const existing = latest.get(workspace.workspaceId)
-        if (!existing || workspace.updatedAt > existing.updatedAt) latest.set(workspace.workspaceId, workspace)
+        const newest = existing && existing.updatedAt >= workspace.updatedAt ? existing : workspace
+        const creator = sourceDevice(newest.originDevice) ?? existing?.originDevice ?? sourceDevice(workspace.originDevice)
+        const entry = { ...newest }
+        if (creator) entry.originDevice = creator
+        else delete entry.originDevice
+        if (typeof entry.defaultWorkspace !== 'boolean') delete entry.defaultWorkspace
+        latest.set(workspace.workspaceId, entry)
       }
     }
     // Older clients could upload workspace data without successfully
@@ -80,7 +94,7 @@ export class ObjectStoreSyncTransport implements SyncTransport {
       const metadata = await readJson<WorkspaceMetadata>(this.store,
         `${workspacePrefix(workspaceId)}/metadata.json`, isWorkspaceMetadata)
       latest.set(workspaceId, metadata
-        ? { workspaceId, name: metadata.name, updatedAt: metadata.updatedAt }
+        ? { workspaceId, name: metadata.name, updatedAt: metadata.updatedAt, originDevice: sourceDevice(metadata.originDevice), defaultWorkspace: metadata.defaultWorkspace === true }
         : { workspaceId, name: workspaceId, updatedAt: new Date(0).toISOString() })
     }
     return [...latest.values()].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
@@ -102,14 +116,30 @@ export class ObjectStoreSyncTransport implements SyncTransport {
     const current = await readJson<DeviceManifest>(this.store, manifestKey, isManifest)
     const sequence = (current?.latestSequence || 0) + 1
     const createdAt = new Date().toISOString()
-    const pack: ChangePack = {
+    let pack: ChangePack = {
       version: 1, workspaceId: identity.workspaceId, deviceId: this.deviceId, sequence, createdAt,
       operations: operations.map((operation, index) => ({ ...operation, deviceId: this.deviceId,
         syncRevision: Math.max(operation.baseRevision + 1, revisionFor(createdAt, index)) }))
     }
-    await writeJson(this.store, `${prefix}/changes/${this.deviceId}/${packName(sequence)}`, pack, true)
+    const key = `${prefix}/changes/${this.deviceId}/${packName(sequence)}`
+    try {
+      await writeJson(this.store, key, pack, true)
+    } catch (error) {
+      // A previous attempt may have committed the pack but missed its manifest.
+      const saved = await readJson<ChangePack>(this.store, key, isPack)
+      if (!saved || saved.workspaceId !== identity.workspaceId || saved.deviceId !== this.deviceId ||
+          saved.sequence !== sequence || !saved.operations.length ||
+          !saved.operations.every((op, index) => {
+            const candidate = pack.operations[index]
+            return candidate && op.syncRevision > candidate.baseRevision && isDeepStrictEqual(op,
+              JSON.parse(JSON.stringify({ ...candidate, retryCount: op.retryCount, syncRevision: op.syncRevision })))
+          })) throw error
+      pack = saved
+    }
+    await assertV1Open(this.store, identity.workspaceId)
     await writeJson(this.store, manifestKey, { version: 1, workspaceId: identity.workspaceId,
-      deviceId: this.deviceId, latestSequence: sequence, updatedAt: createdAt } satisfies DeviceManifest)
+      deviceId: this.deviceId, latestSequence: sequence, updatedAt: pack.createdAt } satisfies DeviceManifest)
+    await this.published?.()
     return { accepted: pack.operations.map((operation) => ({ operationId: operation.operationId,
       serverRevision: operation.syncRevision })), rejected: [] }
   }
@@ -186,6 +216,7 @@ export class ObjectStoreSyncTransport implements SyncTransport {
    * workspace by uploading old packs. */
   async deleteRemoteWorkspace(workspaceId: string, name: string): Promise<void> {
     assertSafeId(workspaceId, 'workspace id')
+    await assertV1Open(this.store, workspaceId)
     const deletedAt = new Date().toISOString()
     await writeJson(this.store, deletedWorkspaceKey(workspaceId), {
       version: 1, workspaceId, name: name.trim().slice(0, 100) || workspaceId,
@@ -203,7 +234,7 @@ export class ObjectStoreSyncTransport implements SyncTransport {
   }
 
   private async assertWorkspaceActive(workspaceId: string): Promise<void> {
-    const marker = await readJson<DeletedWorkspace>(this.store, deletedWorkspaceKey(workspaceId), isDeletedWorkspace)
+    const [marker] = await Promise.all([readJson<DeletedWorkspace>(this.store, deletedWorkspaceKey(workspaceId), isDeletedWorkspace), assertV1Open(this.store, workspaceId)])
     if (marker) throw new Error('REMOTE_WORKSPACE_DELETED')
   }
 
@@ -247,7 +278,6 @@ async function discoverWorkspaceIds(store: SyncObjectStore): Promise<Set<string>
 
 function workspacePrefix(id: string): string { return `yishankanban-sync/workspaces/${id}` }
 function deletedWorkspaceKey(id: string): string { return `yishankanban-sync/deleted-workspaces/${id}.json` }
-function normalizeWorkspaceName(value: string): string { return value.trim().replace(/\s+/g, ' ').normalize('NFKC').toLocaleLowerCase() }
 function assertSafeId(value: string, label: string): void { if (!SAFE_ID.test(value)) throw new TypeError(`Invalid ${label}`) }
 function packName(sequence: number): string {
   if (!Number.isSafeInteger(sequence) || sequence < 1) throw new TypeError('Invalid sync sequence')

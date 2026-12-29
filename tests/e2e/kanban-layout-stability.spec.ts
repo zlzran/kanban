@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures'
+import { expect, test, createTestProject } from './fixtures'
 import { build } from 'esbuild'
 import { resolve } from 'node:path'
 
@@ -78,8 +78,7 @@ test('StrictMode remount accepts the completed execution check', async ({ mainPa
 })
 
 test('execution rechecks and retry keep the task card height stable', async ({ mainPage, electronApp }) => {
-  await mainPage.getByRole('button', { name: '添加项目' }).click()
-  await mainPage.getByRole('textbox', { name: '重命名项目' }).press('Enter')
+  await createTestProject(mainPage)
   await mainPage.getByRole('button', { name: '＋ 添加看板' }).click()
   await mainPage.getByRole('textbox', { name: '重命名看板' }).press('Enter')
   // A parallel root without a future start is deliberately exempt from

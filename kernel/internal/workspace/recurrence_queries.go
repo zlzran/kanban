@@ -6,34 +6,52 @@ type DueRecurrenceRule struct {
 }
 
 func (repository *Repository) ListDueRecurrenceRules(atValue, afterID string, limit int) ([]DueRecurrenceRule, error) {
-	if _, ok := parseScheduleTimestamp(&atValue); !ok || limit < 1 || limit > 500 {
+	at, ok := parseScheduleTimestamp(&atValue)
+	if !ok || limit < 1 || limit > 500 {
 		return nil, ErrInvalidTaskCard
 	}
-	rows, err := repository.db.Query(`WITH RECURSIVE rule_ancestors(rule_id,id,parent_id,path) AS (
-		SELECT id,id,parent_id,','||id||',' FROM cards WHERE repeat_enabled=1
+	// A workspace without a local index must verify each rule once.
+	var indexed bool
+	if err := repository.db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='local_rule_progress')").Scan(&indexed); err != nil {
+		return nil, err
+	}
+	filter := ""
+	args := []any{afterID}
+	if indexed {
+		filter = ` AND NOT EXISTS (SELECT 1 FROM local_rule_progress cp WHERE cp.rule=rule.id AND cp.version=rule.record_version AND cp.zone=? AND cp.wake>? AND (cp.through IS NULL OR cp.through<=?))`
+		args = append(args, recurrenceZone(at), instant(at), instant(at))
+	}
+	args = append(args, limit)
+	// Generated instances can never be a rule or its ancestor.
+	table := "cards"
+	var split bool
+	if err := repository.db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='workspace_items' AND type='table')").Scan(&split); err != nil {
+		return nil, err
+	}
+	if split {
+		table = "workspace_items"
+	}
+	rows, err := repository.db.Query(`WITH RECURSIVE candidates AS MATERIALIZED (
+ SELECT id,record_version,board_id,parent_id,repeat_start,repeat_auto_abandon_enabled,repeat_unit
+ FROM `+table+` WHERE repeat_enabled=1 AND repeat_paused=0 AND status='in_progress'
+ AND deleted_at IS NULL AND lifecycle_status='normal' AND note_archived_at IS NULL
+ ), rule_ancestors(rule_id,id,parent_id,path,blocked) AS (
+		SELECT id,id,parent_id,','||id||',',0 FROM candidates
 		UNION ALL
-		SELECT chain.rule_id,parent.id,parent.parent_id,chain.path||parent.id||','
-		FROM rule_ancestors chain JOIN cards parent ON parent.id=chain.parent_id
-		WHERE instr(chain.path,','||parent.id||',')=0
+		SELECT chain.rule_id,parent.id,parent.parent_id,chain.path||parent.id||',',
+        parent.status='done' OR parent.deleted_at IS NOT NULL OR parent.lifecycle_status<>'normal' OR parent.note_archived_at IS NOT NULL
+		FROM rule_ancestors chain JOIN `+table+` parent ON parent.id=chain.parent_id
+		WHERE NOT chain.blocked AND instr(chain.path,','||parent.id||',')=0
 	), blocked_rules AS (
-		SELECT DISTINCT chain.rule_id FROM rule_ancestors chain JOIN cards ancestor ON ancestor.id=chain.id
-		WHERE chain.id<>chain.rule_id AND (ancestor.status='done' OR ancestor.deleted_at IS NOT NULL
-			OR ancestor.lifecycle_status<>'normal' OR ancestor.note_archived_at IS NOT NULL)
+		SELECT DISTINCT rule_id FROM rule_ancestors WHERE blocked
 	)
-		SELECT rule.id,rule.record_version FROM cards rule
+		SELECT rule.id,rule.record_version FROM candidates rule
 		JOIN boards board ON board.id=rule.board_id LEFT JOIN projects project ON project.id=board.project_id
-		WHERE rule.repeat_enabled=1 AND rule.repeat_paused=0 AND rule.status='in_progress'
-		AND rule.deleted_at IS NULL AND rule.lifecycle_status='normal' AND rule.note_archived_at IS NULL
-		AND board.status='active' AND board.deleted_at IS NULL
+		WHERE board.status='active' AND board.deleted_at IS NULL
 		AND (board.project_id='' OR (project.id IS NOT NULL AND project.deleted_at IS NULL AND project.archived_at IS NULL))
 		AND NOT EXISTS (SELECT 1 FROM blocked_rules blocked WHERE blocked.rule_id=rule.id)
 		AND rule.id>?
-		AND (rule.repeat_start IS NULL OR rule.repeat_auto_abandon_enabled=1
-			OR (SELECT COUNT(*) FROM cards child WHERE child.generated_by_rule_id=rule.id AND child.deleted_at IS NULL
-				AND child.lifecycle_status='normal' AND child.status NOT IN ('done','staged','abandoned','deleted'))<2
-			OR NOT EXISTS (SELECT 1 FROM cards future WHERE future.generated_by_rule_id=rule.id AND future.deleted_at IS NULL
-				AND future.lifecycle_status='normal' AND future.status NOT IN ('done','staged','abandoned','deleted')
-				AND COALESCE(future.trigger_at,future.due_at)>?)) ORDER BY rule.id LIMIT ?`, afterID, atValue, limit)
+ `+filter+` ORDER BY rule.id LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}

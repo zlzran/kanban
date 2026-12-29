@@ -11,7 +11,7 @@ test('project tabs stay on one line and expose an overflow project picker', () =
   assert.match(layoutStyles, /\.project-tabs \{[^}]*flex-wrap: nowrap;/)
   assert.match(layoutStyles, /\.project-overflow-button/)
   assert.match(layoutStyles, /\.project-overflow-popover/)
-  assert.match(projectComponents, /className="project-overflow-dots"/)
+  assert.match(projectComponents, /ref=\{overflowButtonRef\}[\s\S]*?aria-expanded=\{overflowOpen\} aria-haspopup="menu"[\s\S]*?<MoreIcon \/>\s*<\/button>/)
   assert.match(projectComponents, /className="project-overflow-search"/)
 })
 

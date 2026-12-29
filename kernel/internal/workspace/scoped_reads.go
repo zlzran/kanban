@@ -1,8 +1,11 @@
 package workspace
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 var ErrInvalidScopedRead = errors.New("invalid scoped read")
@@ -35,13 +38,23 @@ type WorkspaceSummary struct {
 }
 
 type DeletionImpact struct {
-	KanbanCount     int64    `json:"boardCount"`
-	KanbanNames     []string `json:"boardNames"`
-	TotalCardCount  int64    `json:"totalCardCount"`
-	UniqueCardCount int64    `json:"uniqueCardCount"`
+	MergeConflictCount int64    `json:"mergeConflictCount,omitempty"`
+	MergeApproval      string   `json:"mergeApproval,omitempty"`
+	KanbanCount        int64    `json:"boardCount"`
+	KanbanNames        []string `json:"boardNames"`
+	TotalCardCount     int64    `json:"totalCardCount"`
+	UniqueCardCount    int64    `json:"uniqueCardCount"`
 }
 
 func (repository *Repository) ListChildCards(parentID string, cursor *CardCursor, limit int, query *CardPageQuery) (CardPage, error) {
+	if repository.readers != nil {
+		r, end, err := repository.ReadSnapshot(context.Background())
+		if err != nil {
+			return CardPage{}, err
+		}
+		defer end()
+		return r.ListChildCards(parentID, cursor, limit, query)
+	}
 	if parentID == "" || cursor != nil && cursor.ID == "" {
 		return CardPage{}, ErrInvalidCardPage
 	}
@@ -62,14 +75,75 @@ func (repository *Repository) ListChildCards(parentID string, cursor *CardCursor
 	// behind months of unfinished history. Serial recurrence keeps oldest-first
 	// ordering because the earliest unfinished instance is its executable one.
 	descending := repeatEnabled && childMode != "serial"
-	qualification, parameters, err := cardQualification(query, "c", "b")
+	qualification, parameters, err := repository.cardQualification(query, "c", "b")
 	if err != nil {
 		return CardPage{}, err
 	}
 	predicate := fmt.Sprintf(activeCardPredicate, "c", "c", "c", "c")
-	base := ` FROM cards c JOIN boards b ON b.id=c.board_id WHERE c.parent_id=? AND ` + predicate + qualification
+	source, metadata, err := repository.planningSources()
+	if err != nil {
+		return CardPage{}, err
+	}
+	base := ` FROM ` + source + ` c JOIN boards b ON b.id=c.board_id WHERE c.parent_id=? AND ` + predicate + qualification
 	args := []any{parentID}
 	args = append(args, parameters...)
+	countSQL := "SELECT COUNT(*)" + base
+	countArgs := args
+	var extra int64
+	var filter slotSelection
+	if source != metadata {
+		filter, err = repository.selectChildSlots(parentID, query, childMode == "serial")
+		if err != nil {
+			return CardPage{}, err
+		}
+	}
+	if source != metadata && !filter.fallback {
+		// Compact rows are active by construction. Count actual remaining slots,
+		// not the run length: any edited or removed instance leaves a hole.
+		ordinary := " FROM " + metadata + " c JOIN boards b ON b.id=c.board_id WHERE c.parent_id=? AND " + predicate + qualification
+		slots := ` FROM ys_runs r JOIN boards visible ON visible.id=r.board CROSS JOIN ys_slots s
+ ON s.id BETWEEN r.lo AND r.hi AND +s.batch=r.seq WHERE r.rule=?`
+		countSQL = "SELECT COUNT(*)" + ordinary
+		countArgs = append([]any{parentID}, parameters...)
+		args = append([]any{parentID}, parameters...)
+		base = ordinary
+		if filter.all {
+			leaves, e := repository.scopedLeafCounts("", "b.rule=?", parentID)
+			if e != nil {
+				return CardPage{}, e
+			}
+			extra = leaves[parentID].count - int64(len(filter.exceptions))
+			args = append(args, parentID)
+			if len(filter.exceptions) > 0 {
+				// The excluded frontier occupies the first serial positions.
+				slots += " AND s.id NOT IN (SELECT value FROM json_each(?))"
+				data, _ := json.Marshal(filter.exceptions)
+				args = append(args, string(data))
+			}
+			if cursor != nil {
+				if descending {
+					slots += " AND r.first_sort<=?"
+				} else {
+					slots += " AND r.last_sort>=?"
+				}
+				args = append(args, cursor.Sort)
+			}
+			if bound, ok := leaves[parentID].bound(cursor, descending, int64(limit+1+len(filter.exceptions))); ok {
+				if descending {
+					slots += " AND r.last_sort>=?"
+				} else {
+					slots += " AND r.first_sort<=?"
+				}
+				args = append(args, bound)
+			}
+			base = " FROM (SELECT c.id,c.sort" + ordinary + " UNION ALL SELECT s.id,r.first_sort+s.pos" + slots + ") c WHERE 1=1"
+		} else if len(filter.exceptions) > 0 {
+			extra = int64(len(filter.exceptions))
+			data, _ := json.Marshal(filter.exceptions)
+			base = " FROM (SELECT c.id,c.sort" + ordinary + " UNION ALL SELECT id,sort FROM cards WHERE id IN (SELECT value FROM json_each(?))) c WHERE 1=1"
+			args = append(args, string(data))
+		}
+	}
 	pageQuery := `SELECT c.id,c.sort` + base
 	if cursor != nil {
 		if descending {
@@ -100,14 +174,14 @@ func (repository *Repository) ListChildCards(parentID string, cursor *CardCursor
 		}
 		items = append(items, value)
 	}
-	if err = rows.Close(); err != nil {
+	if err = rows.Err(); err != nil {
 		return CardPage{}, err
 	}
 	var total int64
-	if err = repository.db.QueryRow(`SELECT COUNT(*)`+base, append([]any{parentID}, parameters...)...).Scan(&total); err != nil {
+	if err = repository.db.QueryRow(countSQL, countArgs...).Scan(&total); err != nil {
 		return CardPage{}, err
 	}
-	page := CardPage{KanbanID: kanbanID, Cards: []Card{}, RootCount: total}
+	page := CardPage{KanbanID: kanbanID, Cards: []Card{}, RootCount: total + extra}
 	more := len(items) > limit
 	if more {
 		items = items[:limit]
@@ -131,6 +205,14 @@ func (repository *Repository) ListChildCards(parentID string, cursor *CardCursor
 }
 
 func (repository *Repository) LoadHierarchySummary(cardID string) (HierarchySummary, error) {
+	if repository.readers != nil {
+		r, end, err := repository.ReadSnapshot(context.Background())
+		if err != nil {
+			return HierarchySummary{}, err
+		}
+		defer end()
+		return r.LoadHierarchySummary(cardID)
+	}
 	if cardID == "" {
 		return HierarchySummary{}, ErrInvalidScopedRead
 	}
@@ -138,48 +220,143 @@ func (repository *Repository) LoadHierarchySummary(cardID string) (HierarchySumm
 	if err := repository.db.QueryRow(`SELECT 1 FROM cards WHERE id=?`, cardID).Scan(&exists); err != nil {
 		return HierarchySummary{}, ErrInvalidScopedRead
 	}
-	var result HierarchySummary
-	err := repository.db.QueryRow(`WITH RECURSIVE descendants(id,parent_id,status,path) AS (
-		SELECT id,parent_id,status,','||id||',' FROM cards WHERE parent_id=? AND deleted_at IS NULL AND lifecycle_status='normal' AND status<>'deleted' AND note_archived_at IS NULL
-		UNION ALL SELECT c.id,c.parent_id,c.status,d.path||c.id||',' FROM cards c JOIN descendants d ON c.parent_id=d.id
-		WHERE c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.status<>'deleted' AND c.note_archived_at IS NULL AND instr(d.path,','||c.id||',')=0)
-		SELECT COUNT(*),COALESCE(SUM(status<>'done'),0),COALESCE(SUM(parent_id=?),0),COALESCE(SUM(parent_id=? AND status<>'done'),0) FROM descendants`, cardID, cardID, cardID).
-		Scan(&result.DescendantCount, &result.UnfinishedDescendantCount, &result.DirectChildCount, &result.UnfinishedDirectChildCount)
-	return result, err
+	totals, err := repository.hierarchyTotals([]string{cardID}, "")
+	v := totals[cardID]
+	return HierarchySummary{DescendantCount: v.DescendantCount, DirectChildCount: v.DirectChildCount,
+		UnfinishedDescendantCount: v.DescendantCount - v.CompletedDescendantCount, UnfinishedDirectChildCount: v.DirectChildCount - v.directDone}, err
 }
 
-func (repository *Repository) LoadHierarchyStatistics(cardIDs []string, now string) (map[string]HierarchyStatistics, error) {
-	ids := uniqueNonEmpty(cardIDs, 500)
-	if len(ids) == 0 {
-		return map[string]HierarchyStatistics{}, nil
+type hierarchyTotal struct {
+	HierarchyStatistics
+	directDone int64
+}
+
+func (repository *Repository) hierarchyTotals(ids []string, now string) (map[string]hierarchyTotal, error) {
+	source, table, err := repository.planningSources()
+	if err != nil {
+		return nil, err
 	}
-	if !validTimestamp(now) {
-		return nil, ErrInvalidScopedRead
-	}
-	result := map[string]HierarchyStatistics{}
-	for _, id := range ids {
-		result[id] = HierarchyStatistics{}
-	}
-	rows, err := repository.db.Query(`WITH RECURSIVE descendants(root_id,id,parent_id,status,due_at,path) AS (
-		SELECT p.id,c.id,c.parent_id,c.status,c.due_at,','||p.id||','||c.id||',' FROM cards p JOIN cards c ON c.parent_id=p.id
-		WHERE p.id IN (`+sqlPlaceholders(len(ids))+`) AND c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.status<>'deleted' AND c.note_archived_at IS NULL
-		UNION ALL SELECT d.root_id,c.id,c.parent_id,c.status,c.due_at,d.path||c.id||',' FROM descendants d JOIN cards c ON c.parent_id=d.id
+	args := append(stringsToAny(ids), now)
+	rows, err := repository.db.Query(`WITH RECURSIVE tree(root_id,id,parent_id,status,due_at,card_type,path) AS (
+		SELECT id,id,parent_id,status,due_at,card_type,','||id||',' FROM `+table+` WHERE id IN (`+sqlPlaceholders(len(ids))+`)
+		UNION ALL SELECT d.root_id,c.id,c.parent_id,c.status,c.due_at,c.card_type,d.path||c.id||',' FROM tree d CROSS JOIN `+table+` c ON c.parent_id=d.id
 		WHERE c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.status<>'deleted' AND c.note_archived_at IS NULL AND instr(d.path,','||c.id||',')=0)
-		SELECT root_id,COALESCE(SUM(parent_id=root_id),0),COUNT(*),COALESCE(SUM(status='done'),0),
-		COALESCE(SUM(status NOT IN ('done','abandoned','deleted') AND due_at IS NOT NULL AND due_at<?),0) FROM descendants GROUP BY root_id`, append(stringsToAny(ids), now)...)
+	SELECT root_id,COUNT(*) FILTER(WHERE id<>root_id),COUNT(*) FILTER(WHERE id<>root_id AND parent_id=root_id),
+	COUNT(*) FILTER(WHERE id<>root_id AND status='done'),COUNT(*) FILTER(WHERE id<>root_id AND parent_id=root_id AND status='done'),
+	COUNT(*) FILTER(WHERE id<>root_id AND status NOT IN ('done','abandoned','deleted') AND due_at<?),
+	json_group_array(id) FILTER(WHERE card_type='recurrence_rule') FROM tree GROUP BY root_id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	result := map[string]hierarchyTotal{}
+	owners := map[string][]string{}
+	var rules []string
 	for rows.Next() {
-		var id string
-		var value HierarchyStatistics
-		if err = rows.Scan(&id, &value.DirectChildCount, &value.DescendantCount, &value.CompletedDescendantCount, &value.OverdueDescendantCount); err != nil {
+		var id, raw string
+		var v hierarchyTotal
+		if err = rows.Scan(&id, &v.DescendantCount, &v.DirectChildCount, &v.CompletedDescendantCount, &v.directDone, &v.OverdueDescendantCount, &raw); err != nil {
 			return nil, err
 		}
-		result[id] = value
+		result[id] = v
+		if source != table {
+			var refs []string
+			if err = json.Unmarshal([]byte(raw), &refs); err != nil {
+				return nil, err
+			}
+			for _, rule := range refs {
+				if owners[rule] == nil {
+					rules = append(rules, rule)
+				}
+				owners[rule] = append(owners[rule], id)
+			}
+		}
 	}
-	return result, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	leaves, err := repository.leafCounts(rules, now)
+	if err != nil {
+		return nil, err
+	}
+	for rule, t := range leaves {
+		for _, id := range owners[rule] {
+			v := result[id]
+			v.DescendantCount += t.count
+			v.OverdueDescendantCount += t.late
+			if rule == id {
+				v.DirectChildCount += t.count
+			}
+			result[id] = v
+		}
+	}
+	return result, nil
+}
+
+func (repository *Repository) LoadHierarchyStatistics(cardIDs []string, now string) (map[string]HierarchyStatistics, error) {
+	if repository.readers != nil {
+		r, end, err := repository.ReadSnapshot(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		defer end()
+		return r.LoadHierarchyStatistics(cardIDs, now)
+	}
+	ids := uniqueNonEmpty(cardIDs, 500)
+	result := map[string]HierarchyStatistics{}
+	if len(ids) == 0 {
+		return result, nil
+	}
+	if !validTimestamp(now) {
+		return nil, ErrInvalidScopedRead
+	}
+	totals, err := repository.hierarchyTotals(ids, now)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		result[id] = totals[id].HierarchyStatistics
+	}
+	return result, nil
+}
+
+// board_card_metrics already counts ordinary tasks. Only these rows can
+// change one of the remaining sums. Keep the index and query predicates identical.
+const statisticsContributor = `deleted_at IS NULL AND lifecycle_status='normal'
+ AND status<>'deleted' AND note_archived_at IS NULL
+ AND (id GLOB 'ys-home-v1:*' OR card_type='note' OR kind='note' OR focus_minutes<>0 OR pomodoro_count>0)`
+
+const kanbanStatisticsIndexes = `CREATE INDEX IF NOT EXISTS local_stats_by_board
+ ON workspace_items(board_id) WHERE ` + statisticsContributor + `;
+ CREATE INDEX IF NOT EXISTS local_stats_by_rule ON workspace_items(generated_by_rule_id)
+ WHERE repeat_instance=1 AND parent_id=generated_by_rule_id AND ` + statisticsContributor
+
+func kanbanStatisticsQuery(items string, count int) string {
+	const fields = `, focus_minutes, pomodoro_count, id GLOB 'ys-home-v1:*' AS is_home,
+ (card_type='note' OR kind='note') AS is_note `
+	metrics := "SELECT board_id" + fields + "FROM " + items +
+		" WHERE board_id IN (SELECT id FROM selected) AND " + statisticsContributor
+	if items == "ys_owned_items" {
+		// A rule move does not rewrite its instances. Split the effective
+		// board lookup so both branches can seek into sparse indexes.
+		metrics = "SELECT board_id" + fields + `FROM workspace_items w
+ WHERE board_id IN (SELECT id FROM selected) AND ` + statisticsContributor + `
+ AND NOT EXISTS (SELECT 1 FROM ys_locations l WHERE w.repeat_instance=1
+    AND w.parent_id=w.generated_by_rule_id AND l.rule=w.generated_by_rule_id AND l.board<>w.board_id)
+ UNION ALL SELECT l.board` + fields + `FROM ys_locations l CROSS JOIN workspace_items w
+ WHERE l.board IN (SELECT id FROM selected) AND w.generated_by_rule_id=l.rule
+ AND repeat_instance=1 AND parent_id=generated_by_rule_id AND w.board_id<>l.board AND ` + statisticsContributor
+	}
+	return `WITH selected AS MATERIALIZED (
+ SELECT id FROM boards WHERE id IN (` + sqlPlaceholders(count) + `)
+ ), metrics AS (` + metrics + `), totals AS (
+ SELECT board_id, SUM(is_home) homes, SUM(is_note AND NOT is_home) notes, SUM(focus_minutes) minutes,
+ SUM(CASE WHEN pomodoro_count>0 THEN pomodoro_count ELSE focus_minutes/50.0 END) pomodoros
+ FROM metrics GROUP BY board_id
+ )
+ SELECT b.id,COALESCE(m.active_card_count,0)-COALESCE(t.homes,0),COALESCE(t.notes,0),COALESCE(t.minutes,0),COALESCE(t.pomodoros,0)
+ FROM selected b LEFT JOIN board_card_metrics m ON m.board_id=b.id
+ LEFT JOIN totals t ON t.board_id=b.id`
 }
 
 func (repository *Repository) LoadKanbanStatistics(kanbanIDs []string) (map[string]KanbanStatistics, error) {
@@ -187,9 +364,15 @@ func (repository *Repository) LoadKanbanStatistics(kanbanIDs []string) (map[stri
 	if len(ids) == 0 {
 		return map[string]KanbanStatistics{}, nil
 	}
-	rows, err := repository.db.Query(`SELECT b.id,COALESCE(m.active_card_count,0),COALESCE(SUM(CASE WHEN c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.status<>'deleted' AND c.note_archived_at IS NULL AND (c.card_type='note' OR c.kind='note') THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.status<>'deleted' AND c.note_archived_at IS NULL THEN c.focus_minutes ELSE 0 END),0),
-		COALESCE(SUM(CASE WHEN c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.status<>'deleted' AND c.note_archived_at IS NULL THEN CASE WHEN c.pomodoro_count>0 THEN c.pomodoro_count ELSE c.focus_minutes/50.0 END ELSE 0 END),0)
-		FROM boards b LEFT JOIN board_card_metrics m ON m.board_id=b.id LEFT JOIN cards c ON c.board_id=b.id WHERE b.id IN (`+sqlPlaceholders(len(ids))+`) GROUP BY b.id`, stringsToAny(ids)...)
+	// Joining the mixed cards view on the nullable side materializes payloads
+	// for the entire workspace. Restrict the aggregate before the outer join.
+	// Compact leaves contribute neither notes, homes nor focus credits.
+	// Their card count is already included in board_card_metrics.
+	items, err := itemMetadataTable(repository.db)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := repository.db.Query(kanbanStatisticsQuery(items, len(ids)), stringsToAny(ids)...)
 	if err != nil {
 		return nil, err
 	}
@@ -211,30 +394,47 @@ func (repository *Repository) HasActiveProjectNotes(projectID string) (bool, err
 		return false, ErrInvalidScopedRead
 	}
 	var value bool
-	err := repository.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM cards c JOIN boards b ON b.id=c.board_id JOIN projects p ON p.id=b.project_id
+	items, err := itemMetadataTable(repository.db)
+	if err != nil {
+		return false, err
+	}
+	err = repository.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM `+items+` c JOIN boards b ON b.id=c.board_id JOIN projects p ON p.id=b.project_id
 		WHERE b.project_id=? AND b.status='active' AND p.archived_at IS NULL AND p.deleted_at IS NULL AND c.deleted_at IS NULL
 		AND c.lifecycle_status='normal' AND c.note_archived_at IS NULL AND c.status<>'deleted' AND (c.card_type='note' OR c.kind='note'))`, projectID).Scan(&value)
 	return value, err
 }
 
 func (repository *Repository) LoadWorkspaceSummary() (WorkspaceSummary, error) {
-	var value WorkspaceSummary
-	err := repository.db.QueryRow(`SELECT (SELECT COUNT(*) FROM projects WHERE archived_at IS NULL AND deleted_at IS NULL),
-		(SELECT COUNT(*) FROM boards b JOIN projects p ON p.id=b.project_id WHERE b.status='active' AND p.archived_at IS NULL AND p.deleted_at IS NULL AND b.id<>'__yishankanban_inbox__' AND b.id NOT GLOB '__yishankanban_project_inbox__:*'),
-		(SELECT COUNT(*) FROM cards c JOIN boards b ON b.id=c.board_id LEFT JOIN projects p ON p.id=b.project_id WHERE c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.note_archived_at IS NULL AND c.status<>'deleted' AND b.status='active' AND (b.project_id='' OR (p.archived_at IS NULL AND p.deleted_at IS NULL)))`).Scan(&value.ProjectCount, &value.KanbanCount, &value.CardCount)
-	return value, err
-}
-
-func (repository *Repository) CountProjectQuotaCards(projectID string) (int64, error) {
-	if projectID == "" {
-		return 0, ErrInvalidScopedRead
+	if repository.readers != nil {
+		r, end, err := repository.ReadSnapshot(context.Background())
+		if err != nil {
+			return WorkspaceSummary{}, err
+		}
+		defer end()
+		return r.LoadWorkspaceSummary()
 	}
-	var count int64
-	err := repository.db.QueryRow(`SELECT COUNT(*) FROM cards c JOIN boards b ON b.id=c.board_id
-		JOIN projects p ON p.id=b.project_id WHERE b.project_id=? AND b.status<>'deleted'
-		AND p.deleted_at IS NULL AND c.deleted_at IS NULL AND c.lifecycle_status<>'deleted'
-		AND c.status<>'deleted' AND c.repeat_instance=0`, projectID).Scan(&count)
-	return count, err
+	var value WorkspaceSummary
+	source, items, err := repository.planningSources()
+	if err != nil {
+		return value, err
+	}
+	var extra int64
+	if source != items {
+		leaves, e := repository.scopedLeafCounts("", `visible.status='active' AND (visible.project_id='' OR NOT EXISTS(
+		SELECT 1 FROM projects p WHERE p.id=visible.project_id AND (p.archived_at IS NOT NULL OR p.deleted_at IS NOT NULL)))`)
+		if e != nil {
+			return value, e
+		}
+		for _, v := range leaves {
+			extra += v.count
+		}
+	}
+	err = repository.db.QueryRow(`SELECT (SELECT COUNT(*) FROM projects WHERE archived_at IS NULL AND deleted_at IS NULL),
+		(SELECT COUNT(*) FROM boards b JOIN projects p ON p.id=b.project_id WHERE b.status='active' AND p.archived_at IS NULL AND p.deleted_at IS NULL AND b.id<>'__yishankanban_inbox__' AND b.id NOT GLOB '__yishankanban_project_inbox__:*'),
+		(SELECT COUNT(*) FROM `+items+` c WHERE c.id NOT GLOB 'ys-home-v1:*' AND c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.note_archived_at IS NULL AND c.status<>'deleted'
+        AND c.board_id IN (SELECT b.id FROM boards b LEFT JOIN projects p ON p.id=b.project_id WHERE b.status='active' AND (b.project_id='' OR (p.archived_at IS NULL AND p.deleted_at IS NULL))))`).Scan(&value.ProjectCount, &value.KanbanCount, &value.CardCount)
+	value.CardCount += extra
+	return value, err
 }
 
 func (repository *Repository) LoadDeletionImpact(entityType, id string) (DeletionImpact, error) {
@@ -250,15 +450,26 @@ func (repository *Repository) LoadDeletionImpact(entityType, id string) (Deletio
 	}
 	var err error
 	switch entityType {
-	case "project":
-		err = repository.db.QueryRow(`SELECT COUNT(DISTINCT b.id),COUNT(c.id),COUNT(DISTINCT `+unique+`) FROM boards b LEFT JOIN cards c ON c.board_id=b.id WHERE b.project_id=?`, id).Scan(&result.KanbanCount, &result.TotalCardCount, &result.UniqueCardCount)
-		if err == nil {
-			rows, err = repository.db.Query(`SELECT title FROM boards WHERE project_id=? ORDER BY sort,id LIMIT 12`, id)
+	case "project", "board":
+		source, items, e := repository.planningSources()
+		if e != nil {
+			return result, e
 		}
-	case "board":
-		err = repository.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM boards WHERE id=?),COUNT(c.id),COUNT(DISTINCT `+unique+`) FROM cards c WHERE c.board_id=?`, id, id).Scan(&result.KanbanCount, &result.TotalCardCount, &result.UniqueCardCount)
+		filter := "project_id=?"
+		if entityType == "board" {
+			filter = "id=?"
+		}
+		// One family key per non-empty run, even if its rule moved.
+		compact := ""
+		if source != items {
+			compact = ` UNION ALL SELECT 'repeat:'||r.rule,(SELECT COUNT(*) FROM ys_slots s WHERE s.id BETWEEN r.lo AND r.hi AND +s.batch=r.seq)
+			FROM ys_runs r WHERE r.board IN selected`
+		}
+		err = repository.db.QueryRow(`WITH selected AS MATERIALIZED (SELECT id FROM boards WHERE `+filter+`),
+		affected(k,n) AS (SELECT `+unique+`,1 FROM `+items+` c WHERE c.board_id IN selected`+compact+`)
+		SELECT (SELECT COUNT(*) FROM selected),COALESCE(SUM(n),0),COUNT(DISTINCT CASE WHEN n>0 THEN k END) FROM affected`, id).Scan(&result.KanbanCount, &result.TotalCardCount, &result.UniqueCardCount)
 		if err == nil {
-			rows, err = repository.db.Query(`SELECT title FROM boards WHERE id=? LIMIT 1`, id)
+			rows, err = repository.db.Query("SELECT title FROM boards WHERE "+filter+" ORDER BY sort,id LIMIT 12", id)
 		}
 	case "tag":
 		err = repository.db.QueryRow(`SELECT COUNT(DISTINCT c.board_id),COUNT(c.id),COUNT(DISTINCT `+unique+`) FROM card_tags ct JOIN cards c ON c.id=ct.card_id WHERE ct.tag_id=?`, id).Scan(&result.KanbanCount, &result.TotalCardCount, &result.UniqueCardCount)
@@ -287,4 +498,63 @@ func (repository *Repository) LoadDeletionImpact(entityType, id string) (Deletio
 		}
 	}
 	return result, nil
+}
+
+// With no per-instance dependencies, compact siblings share ancestor waits.
+// In a serial rule only ties at the lowest (sort,created_at) can be ready.
+// The ordinary waiting predicate still checks materialized predecessors.
+type slotSelection struct {
+	all, fallback bool
+	exceptions    []string
+}
+
+func (r *Repository) selectChildSlots(parent string, q *CardPageQuery, serial bool) (slotSelection, error) {
+	if q == nil {
+		return slotSelection{all: true}, nil
+	}
+	progress, waiting := slices.Contains(q.Statuses, "in_progress"), slices.Contains(q.Statuses, "waiting")
+	if !slices.Contains(q.CardTypes, "task") || !progress && !waiting {
+		return slotSelection{}, nil
+	}
+	if progress && waiting {
+		return slotSelection{all: true}, nil
+	}
+	var deps bool
+	if err := r.db.QueryRow("SELECT EXISTS(SELECT 1 FROM card_dependencies d CROSS JOIN ys_slots s ON s.id=d.card_id JOIN ys_runs r ON r.seq=s.batch WHERE r.rule=?)", parent).Scan(&deps); err != nil {
+		return slotSelection{}, err
+	}
+	if deps {
+		return slotSelection{fallback: true}, nil
+	}
+	// No lower compact tuple can exist at the frontier.
+	qualification, params, err := r.qualifyPage(q, "c", "b", false)
+	if err != nil {
+		return slotSelection{}, err
+	}
+	query := `WITH firsts AS MATERIALIZED (SELECT s.id,r.first_sort+s.pos AS pos,r.created FROM ys_runs r
+	JOIN boards visible ON visible.id=r.board CROSS JOIN ys_slots s ON s.id=(SELECT x.id FROM ys_slots x
+	WHERE x.id BETWEEN r.lo AND r.hi AND +x.batch=r.seq ORDER BY x.id LIMIT 1) WHERE r.rule=?),
+	frontier AS (SELECT id FROM firsts WHERE (pos,created)=(SELECT pos,created FROM firsts ORDER BY pos,created LIMIT 1))
+	SELECT c.id,CASE WHEN 1=1` + qualification + ` THEN 1 ELSE 0 END FROM cards c JOIN boards b ON b.id=c.board_id WHERE c.id IN (SELECT id FROM frontier)`
+	rows, err := r.db.Query(query, append([]any{parent}, params...)...)
+	if err != nil {
+		return slotSelection{}, err
+	}
+	defer rows.Close()
+	f := slotSelection{all: serial && waiting}
+	for rows.Next() {
+		var id string
+		var match bool
+		if err = rows.Scan(&id, &match); err != nil {
+			return slotSelection{}, err
+		}
+		if !serial {
+			f.all = match
+			continue
+		}
+		if match != waiting {
+			f.exceptions = append(f.exceptions, id)
+		}
+	}
+	return f, rows.Err()
 }

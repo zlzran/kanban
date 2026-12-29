@@ -4,7 +4,37 @@
 #include <vector>
 
 extern "C" char* yishankanban_reminder_notification_request(const char* request);
-extern "C" void yishankanban_reminder_notification_initialize();
+#include <mutex>
+extern "C" void yishankanban_reminder_notification_initialize(void (*ready)());
+
+static std::mutex responseMutex;
+static napi_threadsafe_function responseCallback = nullptr;
+
+static void ResponseReady() {
+  std::lock_guard<std::mutex> lock(responseMutex);
+  if (responseCallback) napi_call_threadsafe_function(responseCallback, nullptr, napi_tsfn_nonblocking);
+}
+
+static void ReleaseCallback(void*) {
+  std::lock_guard<std::mutex> lock(responseMutex);
+  if (responseCallback) napi_release_threadsafe_function(responseCallback, napi_tsfn_abort);
+  responseCallback = nullptr;
+}
+
+static napi_value OnResponse(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value callback, name;
+  napi_get_cb_info(env, info, &argc, &callback, nullptr, nullptr);
+  napi_create_string_utf8(env, "ReminderAction", NAPI_AUTO_LENGTH, &name);
+  std::lock_guard<std::mutex> lock(responseMutex);
+  // One wake-up drains the entire durable queue, including cold-start responses.
+  if (argc && !responseCallback && napi_create_threadsafe_function(env, callback, nullptr, name,
+      1, 1, nullptr, nullptr, nullptr, nullptr, &responseCallback) == napi_ok) {
+    napi_unref_threadsafe_function(env, responseCallback);
+    napi_add_env_cleanup_hook(env, ReleaseCallback, nullptr);
+  }
+  return nullptr;
+}
 
 struct RequestWork { napi_async_work work = nullptr; napi_deferred deferred = nullptr; std::string request; std::string result; };
 
@@ -47,7 +77,9 @@ static napi_value Request(napi_env env, napi_callback_info info) {
 }
 
 NAPI_MODULE_INIT() {
-  yishankanban_reminder_notification_initialize();
+  yishankanban_reminder_notification_initialize(ResponseReady);
+  napi_property_descriptor onResponse = { "onResponse", nullptr, OnResponse, nullptr, nullptr, nullptr, napi_default, nullptr };
+  napi_define_properties(env, exports, 1, &onResponse);
   napi_property_descriptor descriptor = { "request", nullptr, Request, nullptr, nullptr, nullptr, napi_default, nullptr };
   napi_define_properties(env, exports, 1, &descriptor); return exports;
 }

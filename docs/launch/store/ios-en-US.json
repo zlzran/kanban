@@ -1,0 +1,16 @@
+{
+  "platform": "iPhone / iPad",
+  "bundle": "com.seanran.yishankanban.ios",
+  "version": "1.0",
+  "locale": "en-US",
+  "name": "Yishan Kanban – Tasks & Notes",
+  "subtitle": "Daily planner & habit tracker",
+  "promotionalText": "Catch an idea in your inbox, turn it into a task and check it off on the go. Keep working offline, even when the trail takes you out of range.",
+  "keywords": "todo,checklist,calendar,reminder,focus,timer,offline,markdown,productivity,organizer,routine",
+  "description": "Stone by stone, even mountains yield.\n\nCapture a thought before it slips away. File it in a project, break a task into smaller steps and mark what matters. On iPhone, swipe between kanbans. On iPad, browse projects, kanbans and cards in a split view.\n\n• Write Markdown notes alongside tasks and link to-dos to cards.\n• Plan recurring work, check off habits and review focus time.\n• Work offline without a Yishan account.\n\nFree with no time limit\nKeep two workspaces per device, three projects and three active habits per workspace, and five custom kanbans per project. Tasks and notes share the same kanbans. The project inbox is extra. Archived projects and kanbans count toward these limits. Cards and notes are unlimited.\n\nOptional purchases\nA one-time Pro purchase for iPhone / iPad removes these limits and unlocks private projects and sync with your own S3-compatible storage. Private projects are hidden in the app. The database file is not fully encrypted. Mac and iOS purchases are separate. Sync between them requires Pro on both platforms. Storage fees may apply. Optional, repeatable tips support development and do not unlock Pro.",
+  "supportURL": "",
+  "privacyPolicyURL": "",
+  "marketingURL": "",
+  "contactEmail": "",
+  "reviewNotes": "No sign-in or demo account is required. Create a local workspace and project, open a kanban and add a task. Try Today and start a focus session on iPhone. Notifications are optional. On iPad, open Settings using the gear in the kanban toolbar. Open Settings → About to view the offline privacy policy, purchase Pro, restore Pro or view tips.\n\nPro (com.seanran.yishankanban.ios.pro) is a non-consumable for iPhone / iPad. It removes the free limits and enables private projects and optional sync to user-supplied S3-compatible storage. Private projects are hidden behind an in-app password. The database is not encrypted as a whole. Mac and iOS have separate purchases. No storage subscription is sold. To test sync, use a disposable bucket and limited credentials for your own test endpoint. The local workflow requires no credentials.\n\nTips are repeatable consumables. They do not grant features or change Pro status. Only available tips below the local Pro price are offered."
+}

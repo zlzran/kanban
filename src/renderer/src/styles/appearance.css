@@ -1,0 +1,217 @@
+/* Keep the editor legible even when a draft has extreme surface overrides. */
+@media (min-width: 980px) {
+  body.appearance-editor-open .app-shell { margin-right: 340px; }
+}
+body.appearance-region-picking .app-shell * { cursor: crosshair !important; }
+.appearance-editor {
+  position: fixed; right: 10px; top: 10px; bottom: 10px; z-index: 900;
+  width: min(320px, 100vw - 28px); display: flex; flex-direction: column; gap: 12px;
+  padding: 16px; border-radius: 14px; border: 1px solid var(--dialog-edge);
+  background: var(--area-floating, var(--surface-panel)); color: var(--ink-floating, var(--text-primary));
+  box-shadow: 0 8px 28px rgb(0 0 0 / 12%); font-size: var(--font-control);
+  -webkit-app-region: no-drag;
+  & > header, & > footer, & .appearance-row, & .appearance-color {
+    display: flex; align-items: center; gap: 6px; justify-content: space-between;
+  }
+  & > header strong { font-size: var(--font-title); }
+  & button { padding: 6px; border: 0; border-radius: 6px; color: inherit; background: transparent; }
+  & button:hover { background-color: var(--control-soft); }
+  & > footer { gap: 4px; flex-wrap: wrap; }
+  & > footer button:first-child { margin-right: auto; }
+  & > small { color: var(--danger); }
+  & input:not([type=color], [type=range]) {
+    min-width: 0; padding: 7px; color: inherit; border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+    background: transparent; border-radius: 7px;
+  }
+  & input[type=color] { width: 28px; height: 28px; border: 0; padding: 0; background: transparent; }
+  & input[type=color]::-webkit-color-swatch { border: 1px solid var(--dialog-edge); border-radius: 5px; }
+  & input[type=range] { width: 44%; margin-left: auto; }
+  & output { width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
+  & .appearance-color input:not([type=color]) { width: 85px; font-variant-numeric: tabular-nums; }
+  & button[aria-pressed=true] { color: var(--control-primary-hover); background: var(--control-soft-hover); }
+}
+.appearance-scroll { min-height: 0; flex: 1; overflow: auto; scrollbar-width: thin; }
+.appearance-scroll > .appearance-row { min-height: 42px; flex-wrap: wrap; padding-block: 3px; }
+.appearance-options { display: flex; padding: 2px; border-radius: 8px; background: color-mix(in srgb, currentColor 5%, transparent); }
+.appearance-options button { flex: 1; white-space: nowrap; }
+.appearance-regions { display: grid; gap: 4px; margin-bottom: 12px; }
+.appearance-presets i, .appearance-regions i { display: block; border: 1px solid color-mix(in srgb, currentColor 12%, transparent); border-radius: 6px; }
+.appearance-presets section { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; margin-bottom: 14px; }
+.appearance-presets strong { grid-column: 1 / -1; margin: 0 6px 3px; color: var(--muted-floating, var(--text-secondary)); }
+.appearance-presets button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.appearance-presets i { display: flex; align-items: center; height: 26px; padding-left: 8px; margin-bottom: 4px; }
+.appearance-presets b { width: 12px; height: 12px; border-radius: 50%; }
+.appearance-regions { grid-template-columns: repeat(2, 1fr); margin-top: 10px; }
+.region-current { display: flex; align-items: center; gap: 6px; margin-left: auto; font-variant-numeric: tabular-nums; }
+.region-current i { width: 18px; height: 18px; border: 1px solid var(--dialog-edge); border-radius: 5px; }
+.appearance-editor input.region-hue[type=range] {
+  appearance: none; height: 9px; border-radius: 5px;
+  background: linear-gradient(to right, #f55, #ee4, #4d6, #4ee, #55f, #e5e, #f55);
+}
+.region-hue::-webkit-slider-thumb {
+  appearance: none; width: 14px; height: 14px; border-radius: 50%;
+  background: transparent; border: 3px solid white; box-shadow: 0 0 0 1px #0005;
+}
+.appearance-regions button { display: flex; align-items: center; gap: 7px; }
+.appearance-regions i { width: 16px; height: 16px; border-radius: 4px; }
+
+/* Legacy themes leave these scopes untouched. Rebind ink at each surface boundary. */
+:root[data-appearance] {
+  color: var(--text-primary); background: var(--area-workspace);
+  & .app-shell {
+    --preview-project-surface: var(--area-workspace) !important;
+    --preview-board-surface: var(--area-kanban) !important;
+    --preview-card-surface: var(--area-card) !important;
+    --preview-card-hover-surface: var(--card-over) !important;
+    --rail-surface: var(--area-sidebar);
+    --navigation-surface: var(--area-topbar);
+    --surface-radius: var(--task-radius) !important;
+  }
+  & .app-shell .workspace.page-workspace {
+    /* Fill the drag inset above the 39px toolbar without moving its controls. */
+    background: var(--area-workspace);
+    box-shadow: inset 0 calc(var(--navigation-height) - 39px) var(--area-topbar);
+  }
+  & .app-shell .sidebar { --navigation-surface: var(--area-sidebar); }
+  & .app-shell .app-bottom-bar { background: var(--area-bottom); }
+  & :is(.settings-panel, .statistics-card, .data-management-section, .now-today-panel, .now-suggestions-panel,
+    .now-recent-notes, .habit-grid, .notes-sidebar, .tag-manager, .tag-cards-panel, .calendar-view, .schedule-day-group) {
+    background-color: var(--area-kanban) !important;
+  }
+  & .notes-sidebar .notes-outline-toolbar { background: var(--area-kanban); }
+  & :is(.note-editor, .note-block-editor, .notes-workspace .note-editor > header) { background-color: var(--area-document); }
+  & .app-shell .board-column { background-color: var(--area-kanban); }
+  & .app-shell .board-column > header { background: transparent; }
+  & .app-shell .board-column .board-title { color: var(--ink-kanban); }
+  & .app-shell .card-item:not(.embedded-child, .drag-target, .focusing) { background: var(--area-card); }
+  & .app-shell .card-item:not(.embedded-child, .drag-target, .focusing):hover { background: var(--card-over); }
+  & :is(.schedule-agenda-card, .schedule-timeline-card) .card-item { background: transparent !important; }
+  & :is(.app-floating-menu, .app-dialog-popover, .search-modal, .board-settings-modal, .project-manager-modal,
+    .card-modal, .note-card-edit-modal, .note-version-panel, .card-info-modal, .data-delete-popover, .data-restore-popover) {
+    background-color: var(--area-floating) !important; box-shadow: var(--shadow-menu);
+  }
+  & [aria-modal=true] { box-shadow: var(--shadow-dialog); }
+  & :is(.settings-row, .board-header, .settings-section-label, .card-management-section, .app-bottom-bar) {
+    border-color: var(--border) !important;
+  }
+  & :is(.settings-row strong, .settings-panel h2, .now-section-heading h2, .now-card-title, .statistics-card h2,
+    .note-block-prosemirror, .card-inline-display.title, .app-floating-menu > strong, .card-management-section > strong) { color: var(--text-primary); }
+  & :is(.settings-row > div > span, .settings-section-label, .card-item.status-done .card-inline-display.title,
+    .card-inline-display.content, .settings-tabs button:not(.active), .project-tab:not(.active), .main-view-button:not(.active)) { color: var(--text-secondary); }
+  & :is(.settings-select, .settings-number-input, .settings-time-input, .shortcut-capture, .themed-picker-field,
+    .modal-body :is(input, textarea, select), .app-floating-menu :is(input, textarea, select), .sync-connection-form input,
+    .habit-editor :is(input, select)):not([readonly], [type=checkbox], [type=radio], [type=color], [type=range], .themed-picker-field > input) {
+    background-color: var(--area-field); color: var(--ink-field);
+    &::placeholder { color: var(--muted-field); }
+  }
+  & .sidebar .nav-button:not(.active), & .app-bottom-bar button:not(.active, .danger) { color: var(--text-secondary); }
+  & :is(.app-floating-menu, .app-dialog-popover) :is(p, label, small) { color: var(--text-secondary); }
+  & :is(.modal-body, .app-dialog-popover) label { color: var(--text-primary); }
+}
+:root[data-appearance=dark] {
+  color-scheme: dark;
+  & select { color-scheme: dark; }
+  & :is(.settings-panel, .card-modal, .app-floating-menu, .app-dialog-popover) { --danger: #ff918c; }
+  & .due-button.time-overdue:not(:hover) { color: #ff918c; }
+  & .due-button.time-due:not(:hover) { color: #efbd79; }
+  & .due-button.time-started:not(:hover) { color: #8cd6b1; }
+}
+:root[data-kanban-mark=line] .app-shell .board-column > .board-header { box-shadow: inset 0 3px var(--kanban-mark); }
+:root[data-kanban-mark]:not([data-kanban-mark=dot]) .board-header .board-color { display: none; }
+:root[data-kanban-mark=title] .app-shell .board-column .board-header .board-title { color: color-mix(in srgb, var(--kanban-mark) 60%, var(--ink-kanban)); }
+:root[data-button-style=solid] .secondary-button:not(.danger) { background: var(--control-primary) !important; color: white !important; }
+:root[data-button-style=outline] .secondary-button:not(.danger) { background: transparent !important; box-shadow: inset 0 0 0 1px var(--control-border); }
+:root[data-appearance] :is(.app-shell, .quick-inbox-backdrop) {
+  --text-primary: var(--ink-workspace);
+  --text-secondary: var(--muted-workspace);
+  --control-primary-hover: var(--accent-workspace);
+  --local-bg: var(--area-workspace);
+}
+:root[data-appearance] :is(.page-top-region) {
+  --text-primary: var(--ink-topbar);
+  --text-secondary: var(--muted-topbar);
+  --control-primary-hover: var(--accent-topbar);
+  --local-bg: var(--area-topbar);
+}
+:root[data-appearance] :is(.sidebar) {
+  --text-primary: var(--ink-sidebar);
+  --text-secondary: var(--muted-sidebar);
+  --control-primary-hover: var(--accent-sidebar);
+  --local-bg: var(--area-sidebar);
+}
+:root[data-appearance] :is(.app-bottom-bar) {
+  --text-primary: var(--ink-bottom);
+  --text-secondary: var(--muted-bottom);
+  --control-primary-hover: var(--accent-bottom);
+  --local-bg: var(--area-bottom);
+}
+:root[data-appearance] :is(.settings-panel, .statistics-card, .now-today-panel, .now-suggestions-panel, .now-recent-notes, .habit-grid, .notes-sidebar, .tag-manager, .tag-cards-panel, .calendar-view, .schedule-day-group, .quick-inbox-modal) {
+  --text-primary: var(--ink-kanban);
+  --text-secondary: var(--muted-kanban);
+  --control-primary-hover: var(--accent-kanban);
+  --local-bg: var(--area-kanban);
+}
+:root[data-appearance] :is(.board-column) {
+  --text-primary: var(--ink-kanban);
+  --text-secondary: var(--muted-kanban);
+  --control-primary-hover: var(--accent-kanban);
+  --local-bg: var(--area-kanban);
+}
+:root[data-appearance] :is(.card-item, .calendar-event-summary) {
+  --text-primary: var(--ink-card);
+  --text-secondary: var(--muted-card);
+  --control-primary-hover: var(--accent-card);
+  --local-bg: var(--area-card);
+}
+:root[data-appearance] :is(.note-editor) {
+  --text-primary: var(--ink-document);
+  --text-secondary: var(--muted-document);
+  --control-primary-hover: var(--accent-document);
+  --local-bg: var(--area-document);
+}
+:root[data-appearance] :is(.appearance-editor, .app-floating-menu, .app-dialog-popover, [role=dialog], [role=alertdialog]) {
+  --text-primary: var(--ink-floating);
+  --text-secondary: var(--muted-floating);
+  --control-primary-hover: var(--accent-floating);
+  --local-bg: var(--area-floating);
+}
+:root[data-appearance] :is(.app-shell, .page-top-region, .sidebar, .app-bottom-bar, .settings-panel, .statistics-card,
+  .quick-inbox-backdrop, .quick-inbox-modal, .now-today-panel, .now-suggestions-panel, .now-recent-notes, .habit-grid,
+  .notes-sidebar, .tag-manager, .tag-cards-panel, .calendar-view, .schedule-day-group, .board-column, .card-item,
+  .note-editor, .appearance-editor, .app-floating-menu, .app-dialog-popover, [role=dialog], [role=alertdialog]) {
+  --text: var(--text-primary);
+  --muted: var(--text-secondary);
+  --text-muted: var(--text-secondary);
+  --control-quiet: var(--control-primary-hover);
+  --control-soft: color-mix(in srgb, var(--control-primary-hover) 10%, var(--local-bg));
+  --control-soft-hover: color-mix(in srgb, var(--control-primary-hover) 17%, var(--local-bg));
+  --surface-subtle: color-mix(in srgb, var(--text-primary) 6%, var(--local-bg));
+  color: var(--text-primary);
+}
+:root[data-appearance] :is(.primary-button, .assignment-confirm, .app-dialog-popover-actions .confirm,
+  .board-action-confirm-buttons .confirm):enabled:hover {
+  background: color-mix(in srgb, var(--control-primary) 88%, black) !important;
+}
+
+:root[data-appearance] {
+  & .theme-settings-block { border-color: var(--border); }
+  & .appearance-hint { color: var(--text-secondary); }
+  & .card-item.status-done > .card-main-row .card-inline-display.title { color: var(--done-text); }
+  & .card-item .due-button:is(.time-start, .time-due, .time-started, .time-overdue):not(:hover, :focus-visible, .active) {
+    background: var(--time-fill);
+  }
+  & :is(.note-editor-pane, .note-editor, .note-block-editor, .note-block-toolbar) { background-color: var(--area-document); }
+  & .note-editor > header input { color: var(--ink-document); }
+  & .note-block-toolbar :is(button, select):not(.active, :hover) { color: var(--muted-document); }
+  & .app-shell .now-suggestion-tabs button:not(.selected) { color: var(--text-secondary); }
+  & :is(.calendar-toolbar > strong, .calendar-time-header > div:not(.today), .calendar-month-header) { color: var(--text-primary); }
+  & :is(.calendar-time-header, .calendar-time-axis, .calendar-weekdays) { background: var(--area-kanban); }
+  & .calendar-time-axis time { color: var(--muted-kanban); }
+  & .app-shell :is(.settings-panel, .statistics-card, .now-today-panel, .now-suggestions-panel, .notes-sidebar) {
+    border-radius: var(--radius-lg);
+  }
+  & :is(.app-floating-menu, .app-dialog-popover, .card-modal, .search-modal, .privacy-dialog) {
+    border-radius: var(--radius-menu);
+  }
+
+}

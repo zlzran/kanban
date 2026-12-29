@@ -1,3 +1,4 @@
+import { kernelInputs } from './ios-kernel-inputs.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -16,27 +17,9 @@ if (missing.length) {
   process.exit(1)
 }
 
-function newestSourceMtime(directory) {
-  let newest = 0
-  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-    const target = path.join(directory, entry.name)
-    if (entry.isDirectory()) newest = Math.max(newest, newestSourceMtime(target))
-    else if (entry.isFile() && (entry.name.endsWith('.go') || entry.name === 'empty_workspace.sql' || entry.name === 'go.mod' || entry.name === 'go.sum')) {
-      newest = Math.max(newest, fs.statSync(target).mtimeMs)
-    }
-  }
-  return newest
-}
-
-const kernelMtime = newestSourceMtime(path.join(root, 'kernel'))
-const frameworkBinaries = [
-  'ios-arm64/Mobilebridge.framework/Mobilebridge',
-  'ios-arm64_x86_64-simulator/Mobilebridge.framework/Mobilebridge'
-]
-const staleBinaries = frameworkBinaries.filter((entry) =>
-  fs.statSync(path.join(framework, entry)).mtimeMs + 1000 < kernelMtime)
-if (staleBinaries.length) {
-  console.error('Mobilebridge.xcframework is older than the Go Kernel sources. Run `npm run build:kernel:ios`.')
+const stamp = path.join(framework, 'kernel-inputs.sha256')
+if (!fs.existsSync(stamp) || fs.readFileSync(stamp, 'utf8').trim() !== kernelInputs(root)) {
+  console.error('The iOS framework does not match this checkout. Run npm run build:kernel:ios.')
   process.exit(1)
 }
 

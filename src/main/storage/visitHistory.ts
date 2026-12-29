@@ -3,7 +3,7 @@ import type { VisitHistoryDestination } from '../../shared/types'
 const VIEWS = new Set<VisitHistoryDestination['view']>(['boards', 'inbox', 'flagged', 'overdue', 'habits', 'tags', 'statistics', 'settings'])
 const SCHEDULE_TABS = new Set(['calendar', 'schedule', 'overdue'])
 const CALENDAR_VIEWS = new Set(['today', 'week', 'month'])
-const SETTINGS_TABS = new Set(['data', 'sync', 'display', 'shortcuts', 'card', 'system'])
+const SETTINGS_TABS = new Set(['data', 'sync', 'display', 'shortcuts', 'card', 'system', 'reminders'])
 
 export const VISIT_HISTORY_LIMIT = 200
 
@@ -34,7 +34,7 @@ export function normalizeVisitHistory(value: unknown): VisitHistoryDestination[]
       const location = item.settingsLocation as Record<string, unknown>
       if (SETTINGS_TABS.has(String(location.tab))) entry.settingsLocation = {
         tab: location.tab as NonNullable<VisitHistoryDestination['settingsLocation']>['tab'],
-        ...(location.dataTab === 'archived' || location.dataTab === 'deleted' ? { dataTab: location.dataTab } : {})
+        ...(location.dataTab === 'workspace' || location.dataTab === 'cloud' || location.dataTab === 'archived' || location.dataTab === 'deleted' ? { dataTab: location.dataTab } : {})
       }
     }
     seen.add(entry.key)

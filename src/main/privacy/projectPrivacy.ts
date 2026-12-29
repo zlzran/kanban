@@ -7,6 +7,7 @@ import type { ProjectPrivacySecurityAnswer, ProjectPrivacySecurityQuestionId, Pr
 
 const scrypt = promisify(scryptCallback)
 const KEY = 'project_privacy'
+const ACCESS = 'project_privacy_access'
 const MIN_PASSWORD_LENGTH = 8
 
 interface LegacyStoredPrivacySettings {
@@ -35,6 +36,7 @@ interface CurrentStoredPrivacySettings {
 type StoredPrivacySettings = LegacyStoredPrivacySettings | CurrentStoredPrivacySettings
 
 let unlocked = false
+let unlockedHash = ''
 let activeDatabase: object | null = null
 
 function bindDatabase(): void {
@@ -46,6 +48,20 @@ function bindDatabase(): void {
 }
 
 function loadStored(): StoredPrivacySettings | null {
+  bindDatabase()
+  const legacy = loadLocalRecovery()
+  const row = currentDatabase().prepare('SELECT value_json FROM app_state WHERE key=?').get(ACCESS) as { value_json: string } | undefined
+  if (!row) return legacy
+  const policy = JSON.parse(row.value_json) as Pick<StoredPrivacySettings, 'passwordSalt'|'passwordHash'|'privateProjectIds'>
+  if (!Array.isArray(policy.privateProjectIds) || !policy.passwordHash || !policy.passwordSalt) throw new Error('PRIVACY_LOCKED')
+  if (unlockedHash !== policy.passwordHash) unlocked = false
+  const { privateProjectIds, passwordSalt, passwordHash } = policy
+  if (legacy?.passwordHash === passwordHash && legacy.passwordSalt === passwordSalt) return { ...legacy, privateProjectIds }
+  // Recovery answers belong to the device that configured this password.
+  return { version: 1, privateProjectIds, passwordSalt, passwordHash, recoverySalt: '', recoveryHash: '' }
+}
+
+function loadLocalRecovery(): StoredPrivacySettings | null {
   bindDatabase()
   const row = currentDatabase().prepare('SELECT value_json FROM app_state WHERE key=?').get(KEY) as { value_json: string } | undefined
   if (!row) return null
@@ -70,15 +86,34 @@ function loadStored(): StoredPrivacySettings | null {
   } catch { return null }
 }
 
-function saveStored(value: StoredPrivacySettings): void {
+function saveStored(value: StoredPrivacySettings, previous: StoredPrivacySettings | null): void {
   const database = currentDatabase()
   const updatedAt = new Date().toISOString()
   database.exec('BEGIN IMMEDIATE')
   try {
+    const latest = loadStored()
+    if (database.prepare("SELECT 1 FROM metadata WHERE key='sync_protocol' AND value IN ('2','2.1')").get() &&
+      database.prepare("SELECT 1 FROM v2_inbox WHERE reason='privacy' AND due<0 LIMIT 1").get()) throw new Error('PRIVACY_LOCKED')
+    if (latest?.passwordHash !== previous?.passwordHash || JSON.stringify(latest) !== JSON.stringify(previous) ||
+      JSON.stringify(latest?.privateProjectIds) !== JSON.stringify(previous?.privateProjectIds)) throw new Error('PRIVACY_LOCKED')
     database.prepare(`INSERT INTO app_state (key,value_json,updated_at) VALUES (?,?,?)
       ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at,
       record_version=app_state.record_version+1`).run(KEY, JSON.stringify(value), updatedAt)
-    enqueueSyncChange(database, 'app_state', KEY, 'upsert', { value, updatedAt })
+    if (previous?.passwordHash !== value.passwordHash) {
+      const access = { version: 1, passwordSalt: value.passwordSalt, passwordHash: value.passwordHash,
+        privateProjectIds: value.privateProjectIds }
+      database.prepare(`INSERT INTO app_state(key,value_json,updated_at) VALUES (?,?,?)
+        ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at,
+        record_version=app_state.record_version+1`).run(ACCESS, JSON.stringify(access), updatedAt)
+      if (database.prepare("SELECT 1 FROM metadata WHERE key='sync_protocol' AND value IN ('2','2.1')").get()) {
+        database.prepare(`INSERT INTO v2_local_policy
+          SELECT 1,lower(hex(randomblob(16))),COALESCE((SELECT op FROM v2_fields WHERE kind='privacy' AND entity=? AND field='policy'),''),
+          value_json,? FROM app_state WHERE key=?
+          ON CONFLICT(singleton) DO UPDATE SET id=excluded.id,policy=excluded.policy,changed=excluded.changed`).run(ACCESS, Date.now(), ACCESS)
+      } else {
+        enqueueSyncChange(database, 'app_state', ACCESS, 'upsert', { value: access, updatedAt })
+      }
+    }
     database.exec('COMMIT')
   } catch (error) {
     try { database.exec('ROLLBACK') } catch { /* transaction already closed */ }
@@ -157,6 +192,7 @@ export function scopeProjectQuery<T>(value: T): T {
 }
 
 export async function setupProjectPrivacy(password: unknown, answers: unknown): Promise<ProjectPrivacyState> {
+  const original = currentDatabase()
   if (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH) throw new Error('PASSWORD_TOO_SHORT')
   if (!validAnswers(answers)) throw new Error('INVALID_SECURITY_QUESTIONS')
   if (loadStored()) throw new Error('ALREADY_CONFIGURED')
@@ -165,15 +201,15 @@ export async function setupProjectPrivacy(password: unknown, answers: unknown): 
     version: 2, privateProjectIds: [], passwordSalt: passwordValue.salt, passwordHash: passwordValue.hash,
     securityQuestions
   }
-  saveStored(stored)
-  unlocked = true
+  if (original !== currentDatabase()) throw new Error('PRIVACY_LOCKED')
+  saveStored(stored, null)
   return publicState(stored)
 }
 
-export async function unlockProjectPrivacy(password: unknown): Promise<ProjectPrivacyState> {
+export function acceptKernelPrivacy(unlockedByKernel: boolean): ProjectPrivacyState {
   const stored = loadStored()
-  if (!stored || typeof password !== 'string' || !await matches(password, stored.passwordSalt, stored.passwordHash)) throw new Error('INVALID_PASSWORD')
-  unlocked = true
+  unlocked = Boolean(stored && unlockedByKernel)
+  unlockedHash = unlocked ? stored!.passwordHash : ''
   return publicState(stored)
 }
 
@@ -184,6 +220,7 @@ export function lockProjectPrivacy(): ProjectPrivacyState {
 }
 
 export async function recoverProjectPrivacy(answers: unknown, newPassword: unknown): Promise<ProjectPrivacyState> {
+  const original = currentDatabase()
   const stored = loadStored()
   if (!stored || stored.version !== 2 || !validAnswers(answers)) throw new Error('INVALID_SECURITY_ANSWERS')
   const submitted = new Map(answers.map((answer) => [answer.questionId, normalizeAnswer(answer.answer)]))
@@ -195,12 +232,14 @@ export async function recoverProjectPrivacy(answers: unknown, newPassword: unkno
   if (typeof newPassword !== 'string' || newPassword.length < MIN_PASSWORD_LENGTH) throw new Error('PASSWORD_TOO_SHORT')
   const passwordValue = await makeHash(newPassword)
   const next: CurrentStoredPrivacySettings = { ...stored, passwordSalt: passwordValue.salt, passwordHash: passwordValue.hash }
-  saveStored(next)
-  unlocked = true
+  if (original !== currentDatabase()) throw new Error('PRIVACY_LOCKED')
+  saveStored(next, stored)
+  unlocked = false
   return publicState(next)
 }
 
 export async function setProjectPrivacySecurityQuestions(password: unknown, answers: unknown): Promise<ProjectPrivacyState> {
+  const original = currentDatabase()
   const stored = loadStored()
   if (!stored || !unlocked) throw new Error('PRIVACY_LOCKED')
   if (typeof password !== 'string' || !await matches(password, stored.passwordSalt, stored.passwordHash)) throw new Error('INVALID_PASSWORD')
@@ -213,29 +252,20 @@ export async function setProjectPrivacySecurityQuestions(password: unknown, answ
     passwordHash: stored.passwordHash,
     securityQuestions
   }
-  saveStored(next)
+  if (original !== currentDatabase()) throw new Error('PRIVACY_LOCKED')
+  saveStored(next, stored)
   return publicState(next)
 }
 
 export async function changeProjectPrivacyPassword(currentPassword: unknown, newPassword: unknown): Promise<ProjectPrivacyState> {
+  const original = currentDatabase()
   const stored = loadStored()
   if (!stored || !unlocked) throw new Error('PRIVACY_LOCKED')
   if (typeof currentPassword !== 'string' || !await matches(currentPassword, stored.passwordSalt, stored.passwordHash)) throw new Error('INVALID_PASSWORD')
   if (typeof newPassword !== 'string' || newPassword.length < MIN_PASSWORD_LENGTH) throw new Error('PASSWORD_TOO_SHORT')
   const passwordValue = await makeHash(newPassword)
   const next = { ...stored, passwordSalt: passwordValue.salt, passwordHash: passwordValue.hash }
-  saveStored(next)
-  return publicState(next)
-}
-
-export function setProjectPrivate(projectId: unknown, isPrivate: unknown): ProjectPrivacyState {
-  const stored = loadStored()
-  if (!stored || !unlocked) throw new Error('PRIVACY_LOCKED')
-  if (typeof projectId !== 'string' || !projectId || typeof isPrivate !== 'boolean') throw new Error('INVALID_PROJECT')
-  if (!currentDatabase().prepare('SELECT 1 AS found FROM projects WHERE id=? LIMIT 1').get(projectId)) throw new Error('INVALID_PROJECT')
-  const ids = new Set(stored.privateProjectIds)
-  if (isPrivate) ids.add(projectId); else ids.delete(projectId)
-  const next = { ...stored, privateProjectIds: [...ids] }
-  saveStored(next)
+  if (original !== currentDatabase()) throw new Error('PRIVACY_LOCKED')
+  saveStored(next, stored)
   return publicState(next)
 }

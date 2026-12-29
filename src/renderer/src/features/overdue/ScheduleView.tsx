@@ -1,11 +1,24 @@
-import { formatLocalized, localize, localizeGeneratedName } from '../../contexts/LanguageContext'
+import { useFloatingMenu } from '../../hooks/useContextMenuPosition'
+import { calendarPreviews } from '../../domain/calendarPreviews'
+import { CalendarPreferences, useCalendarPreferences } from './CalendarPreferences'
+import { Fragment } from 'react'
+import { CalendarBacklog } from './CalendarBacklog'
+import { useCalendarPlanning } from './useCalendarPlanning'
+import { fullDay, isFullDay, canPlan, planTimes, overlapsPlan, type TaskTimes } from '../../domain/calendarPlanning'
+import { calendarHourHeight as CALENDAR_HOUR_HEIGHT, calendarLaneCapacity, layoutCalendarTimeEntries } from '../../domain/calendarLayout'
+import { findFocus } from '../../../../shared/utils/focusSessions'
+import { onlyGeneratedOccurrences } from '../../domain/entitySubscriptions'
+import { subscribeEntities } from '../../platform/entitySubscriptions'
+import { lunarDate } from '../../domain/lunarDate'
+import { useLanguage, formatLocalized, localize, localizeGeneratedName } from '../../contexts/LanguageContext'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { CardList } from '../boards/BoardComponents'
-import CardItem from '../boards/CardItem'
+import { EditableCardItem as CardItem } from '../boards/CardItem'
 import { OverdueFilterControl } from '../filters/CardStatusFilters'
 import { cardFilterStatusFromBlockers, formatScheduleDateTime, formatTriggerDateTime } from '../../domain/cardLifecycle'
-import { dateTimeInputValue, repeatOccurrence, repeatOccurrencesInRange } from '../../../../shared/utils'
+import { INBOX_BOARD_ID } from '../../../../shared/constants'
+import { dateTimeInputValue, repeatOccurrence } from '../../../../shared/utils'
 import type { BoardShell, CalendarCardQuery, GlobalCardPageCursor, OverdueCardQuery, ScheduleCardQuery, Tag } from '../../../../shared/types'
 import { TagProjectFilter } from '../boards/BoardComponents'
 import MergeRepeatsButton from '../filters/MergeRepeatsButton'
@@ -13,7 +26,7 @@ import BoardStatusFilterAction from '../boards/BoardStatusFilterAction'
 import { FlagIcon, OverflowIcon } from '../../components/icons/AppIcons'
 import { mergeRepeatedCards } from '../boards/cardDisplayUtils'
 import { AutoLoadMore } from '../../components/AutoLoadMore'
-import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
+import { captureWorkspaceGuard, workspaceRepository } from '../../platform/electronWorkspaceRepository'
 import { usePagedCardExecutionFacts } from '../../hooks/usePagedCardExecutionFacts'
 import { useCommittedCardOverlay } from '../../hooks/useCommittedCardOverlay'
 
@@ -22,10 +35,6 @@ import { useCommittedCardOverlay } from '../../hooks/useCommittedCardOverlay'
 // demand so the full list stays reachable without mounting everything up front.
 const AGENDA_PAGE_SIZE = 60
 const OVERDUE_PAGE_SIZE = 60
-// The timeline exposes five overlapping cards before showing its numeric
-// overflow affordance. The popup starts from that same loaded page, just as a
-// kanban starts from its current card page, and keeps the loader until every
-// entry represented by the numeric total has been revealed.
 const CALENDAR_OVERLAP_PAGE_SIZE = 5
 
 interface CalendarEntry {
@@ -51,21 +60,8 @@ interface AgendaEntry {
   kind: 'start' | 'due' | 'started' | 'overdue'
 }
 
-interface CalendarTimedLayout {
-  entry: CalendarEntry
-  top: number
-  height: number
-  stackIndex: number
-  stackCount: number
-}
-
-interface CalendarTimedOverflow {
-  top: number
-  count: number
-  entries: CalendarEntry[]
-}
-
-const CALENDAR_HOUR_HEIGHT = 48
+const MONTH_EVENT_HEIGHT = 26
+const MONTH_PREVIEW_LIMIT = 3
 const CALENDAR_POINT_EVENT_MINUTES = 30
 const EMPTY_CALENDAR_ENTRIES: CalendarEntry[] = []
 
@@ -89,81 +85,6 @@ function preserveUnchangedCardArray(current: BoardCard[], incoming: BoardCard[])
     : next
 }
 
-function layoutCalendarTimeEntries(entries: CalendarEntry[], hourHeight: number): {
-  layouts: CalendarTimedLayout[]
-  overflows: CalendarTimedOverflow[]
-} {
-  const layouts: CalendarTimedLayout[] = []
-  const overflows: CalendarTimedOverflow[] = []
-  const slotGroups = new Map<number, Array<{ entry: CalendarEntry; top: number; height: number }>>()
-  const finishSlot = (slotIndex: number, group: Array<{ entry: CalendarEntry; top: number; height: number }>): void => {
-    // A dense recurrence stream (especially minute recurrence) must never
-    // push an ordinary user card into the hidden overflow merely because the
-    // repeated entries sort earlier. Prefer ordinary persisted cards, then
-    // generated instances, and show virtual previews last.
-    const displayPriority = (item: typeof group[number]): number => {
-      // A card created from the calendar owns an explicit start-to-due range.
-      // Keep it visible ahead of point-in-time start/due markers sharing the
-      // same half-hour bucket. Otherwise a single visible range card can move
-      // into "+N" after refresh because several unrelated deadline markers
-      // are counted in the same internal pagination group.
-      if (item.entry.kind === 'range' && item.entry.card && !item.entry.card.repeatInstance) return 0
-      if (item.entry.card && !item.entry.card.repeatInstance) return 1
-      if (item.entry.kind === 'range' && item.entry.card) return 2
-      if (item.entry.card) return 3
-      return 4
-    }
-    const ordered = [...group].sort((left, right) => displayPriority(left) - displayPriority(right)
-      || left.top - right.top || left.entry.id.localeCompare(right.entry.id))
-    const visible = ordered.slice(0, 5)
-    layouts.push(...visible.map((item, stackIndex) => ({
-      entry: item.entry, top: item.top, height: item.height,
-      stackIndex, stackCount: visible.length
-    })))
-    if (ordered.length > 5) overflows.push({
-      top: slotIndex * CALENDAR_POINT_EVENT_MINUTES / 60 * hourHeight,
-      count: ordered.length - 5,
-      entries: ordered.map((item) => item.entry)
-    })
-  }
-  const positionedEntries = entries.map((entry) => {
-    const anchor = new Date(entry.dueAt)
-    const anchorMinute = anchor.getHours() * 60 + anchor.getMinutes()
-    // A start-only event begins exactly at its configured time. A due-only
-    // event occupies the half-hour immediately before its configured deadline,
-    // so its lower edge is aligned with that deadline.
-    return {
-      entry,
-      eventStartMinute: entry.kind === 'due'
-        ? anchorMinute - CALENDAR_POINT_EVENT_MINUTES
-        : anchorMinute
-    }
-  }).sort((left, right) => left.eventStartMinute - right.eventStartMinute
-    || new Date(left.entry.dueAt).getTime() - new Date(right.entry.dueAt).getTime()
-    || left.entry.id.localeCompare(right.entry.id))
-  for (const { entry, eventStartMinute } of positionedEntries) {
-    const anchor = new Date(entry.dueAt)
-    const end = entry.endAt ? new Date(entry.endAt) : null
-    // Ranges occupy exactly their start-to-due span. Point events occupy one
-    // half-hour grid cell: starts extend downward and deadlines upward.
-    const durationMinutes = end
-      ? Math.max(1, (end.getTime() - anchor.getTime()) / 60_000)
-      : CALENDAR_POINT_EVENT_MINUTES
-    const top = eventStartMinute / 60 * hourHeight
-    const height = durationMinutes / 60 * hourHeight
-    // Rendering pagination belongs to the half-hour cell where the event
-    // starts. A long event may span later cells visually, but it never joins
-    // those cells' independent five-card limits.
-    const slotIndex = Math.max(0, Math.min(47, Math.floor(eventStartMinute / CALENDAR_POINT_EVENT_MINUTES)))
-    const group = slotGroups.get(slotIndex)
-    if (group) group.push({ entry, top, height })
-    else slotGroups.set(slotIndex, [{ entry, top, height }])
-  }
-  Array.from(slotGroups.entries()).sort((left, right) => left[0] - right[0])
-    .forEach(([slotIndex, group]) => finishSlot(slotIndex, group))
-  return { layouts, overflows }
-}
-
 function dayKey(value: Date | string): string {
   const date = typeof value === 'string' ? new Date(value) : value
   return dateTimeInputValue(date).slice(0, 10)
@@ -181,18 +102,19 @@ function calendarSlotDueTime(start: Date): Date {
   return new Date(start.getTime() + CALENDAR_POINT_EVENT_MINUTES * 60_000)
 }
 
-function startOfWeek(value: Date): Date {
+function startOfWeek(value: Date, monday: boolean): Date {
   const start = startOfDay(value)
-  start.setDate(start.getDate() - start.getDay())
+  start.setDate(start.getDate() - (start.getDay() + (monday ? 6 : 0)) % 7)
   return start
 }
 
-function formatCalendarHeading(view: 'today' | 'week' | 'month', cursor: Date): string {
+function formatCalendarHeading(view: 'today' | 'week' | 'month', cursor: Date, monday: boolean, weekdays: boolean): string {
   if (view === 'today') return cursor.toLocaleDateString(document.documentElement.lang === 'en' ? 'en-US' : 'zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' })
   if (view === 'week') {
-    const start = startOfWeek(cursor)
+    const start = startOfWeek(cursor, monday)
+    if (weekdays && !monday) start.setDate(start.getDate() + 1)
     const end = new Date(start)
-    end.setDate(start.getDate() + 6)
+    end.setDate(start.getDate() + (weekdays ? 4 : 6))
     const startText = start.toLocaleDateString(document.documentElement.lang === 'en' ? 'en-US' : 'zh-CN', { year: 'numeric', month: 'short', day: 'numeric' })
     const endText = end.toLocaleDateString(document.documentElement.lang === 'en' ? 'en-US' : 'zh-CN', { year: start.getFullYear() === end.getFullYear() ? undefined : 'numeric', month: 'short', day: 'numeric' })
     return `${startText} – ${endText}`
@@ -218,15 +140,7 @@ function calendarEntriesForTimes(base: Omit<CalendarEntry, 'id' | 'dueAt' | 'end
   startAt: string | null, dueAt: string | null, now: number): CalendarEntry[] {
   const entries: CalendarEntry[] = []
   if (startAt && dueAt) {
-    // A range crossing a date boundary is represented at its deadline. A
-    // multi-day vertical span is not useful on a time grid and can obscure the
-    // actual hour at which the task is due.
-    // Midnight is an exclusive lower edge: 23:30–00:00 occupies the previous
-    // day's final cell and does not belong to the new day's 00:00 cell.
-    const due = new Date(dueAt)
-    const dueIsExclusiveMidnight = due.getHours() === 0 && due.getMinutes() === 0
-      && due.getSeconds() === 0 && due.getMilliseconds() === 0
-    if (dayKey(startAt) !== dayKey(dueAt) && !dueIsExclusiveMidnight) {
+    if (dayKey(startAt) !== dayKey(dueAt)) {
       entries.push({ ...base, id: `${base.card?.id || base.repeatRootId}:${dueAt}:due`, dueAt, kind: 'due', overdue: isCardOverdue(base.status, dueAt, now) })
       return entries
     }
@@ -236,13 +150,6 @@ function calendarEntriesForTimes(base: Omit<CalendarEntry, 'id' | 'dueAt' | 'end
   if (startAt) entries.push({ ...base, id: `${base.card?.id || base.repeatRootId}:${startAt}:start`, dueAt: startAt, kind: 'start', overdue: false })
   if (dueAt) entries.push({ ...base, id: `${base.card?.id || base.repeatRootId}:${dueAt}:due`, dueAt, kind: 'due', overdue: isCardOverdue(base.status, dueAt, now) })
   return entries
-}
-
-function isMultiDayEntry(entry: CalendarEntry): boolean {
-  if (!entry.endAt) return false
-  // End times are exclusive boundaries. An event ending at 00:00 still ends
-  // inside the previous day's final cell.
-  return dayKey(entry.dueAt) !== dayKey(new Date(new Date(entry.endAt).getTime() - 1))
 }
 
 function sameCalendarEntry(left: CalendarEntry, right: CalendarEntry): boolean {
@@ -270,12 +177,9 @@ export interface ScheduleViewProps {
   dragCardId: string | null
   dragCardTargetId: string | null
   dragCardTargetBoardId: string | null
-  inlineEditingCardId: string | null
-  inlineEditingCardField: 'title' | 'content'
   childDisplaySelections: Record<string, ChildDisplay>
   calendarFilter: BoardFilter
   scheduleFilter: BoardFilter
-  overdueFilter: BoardFilter
   overdueProjectFilter: import('../../domain/projectFilter').ProjectFilterScope
   calendarProjectFilter: import('../../domain/projectFilter').ProjectFilterScope
   scheduleProjectFilter: import('../../domain/projectFilter').ProjectFilterScope
@@ -288,7 +192,6 @@ export interface ScheduleViewProps {
   onCalendarViewChange: (view: 'today' | 'week' | 'month') => void
   onCalendarFilterChange: (value: BoardFilter) => void
   onScheduleFilterChange: (value: BoardFilter) => void
-  onOverdueFilterChange: (value: BoardFilter) => void
   onOverdueProjectIdsChange: (value: Set<string>) => void
   onCalendarProjectIdsChange: (value: Set<string>) => void
   onScheduleProjectIdsChange: (value: Set<string>) => void
@@ -296,14 +199,15 @@ export interface ScheduleViewProps {
   onScheduleFlaggedOnlyChange: (value: boolean) => void
   onOverdueFlaggedOnlyChange: (value: boolean) => void
   onMergeRepeatsChange: (tab: 'calendar' | 'schedule' | 'overdue', value: boolean) => void
-  onAutoEditCardComplete: () => void
   onSetChildDisplay: (cardId: string, value: ChildDisplay) => void
   onAddCard: (boardId: string, parentId?: string | null) => void
   onAddCalendarCard: (startAt: string, dueAt: string) => void
   onEditCard: (card: BoardCard, anchor: DOMRect, intent?: 'manage' | 'content') => void
+  onReschedule: (card: BoardCard, times: TaskTimes) => Promise<void>
   onUpdateCard: (cardId: string, patch: Partial<BoardCard>, sourceCard?: BoardCard) => void
   onCycleStatus: (card: BoardCard) => void
   onCompleteRepeatOccurrence: (rootId: string, dueAt: string) => void
+  onLoadMoreChildren: (cardId: string, onFirstPage?: () => void, onSettled?: (hasMore?: boolean) => void) => void
   onToggleCollapse: (cardId: string) => void
   onDragStart?: (cardId: string | null) => void
   onCardDragEnter?: (boardId: string, beforeId?: string | null) => void
@@ -319,18 +223,20 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     state, initialScheduleTab, calendarView, cardDataVersion, calendarQueryVersion,
     scheduleIndexReady,
     scheduleAnchorDate, onScheduleAnchorDateChange, calendarCursorRequest, onCalendarCursorChange, now, activeProjects, activeTags, collapsed, dragCardId,
-    dragCardTargetId, dragCardTargetBoardId, inlineEditingCardId, inlineEditingCardField,
-    childDisplaySelections, calendarFilter, scheduleFilter, overdueFilter, overdueProjectFilter: { queryIds: overdueProjectIds }, calendarProjectFilter: { queryIds: calendarProjectIds }, scheduleProjectFilter: { queryIds: scheduleProjectIds },
+    dragCardTargetId, dragCardTargetBoardId,
+    childDisplaySelections, calendarFilter, scheduleFilter, overdueProjectFilter: { queryIds: overdueProjectIds }, calendarProjectFilter: { queryIds: calendarProjectIds }, scheduleProjectFilter: { queryIds: scheduleProjectIds },
     calendarFlaggedOnly, scheduleFlaggedOnly, overdueFlaggedOnly, mergeRepeats,
-    onScheduleTabChange, onActiveTabChange, onCalendarViewChange, onCalendarFilterChange, onScheduleFilterChange, onOverdueFilterChange, onOverdueProjectIdsChange,
+    onScheduleTabChange, onActiveTabChange, onCalendarViewChange, onCalendarFilterChange, onScheduleFilterChange, onOverdueProjectIdsChange,
     onCalendarProjectIdsChange, onScheduleProjectIdsChange, onOverdueFlaggedOnlyChange, onMergeRepeatsChange,
     onCalendarFlaggedOnlyChange, onScheduleFlaggedOnlyChange,
-    onAutoEditCardComplete, onSetChildDisplay, onAddCard, onAddCalendarCard,
-    onEditCard, onUpdateCard, onCycleStatus, onToggleCollapse,
+    onSetChildDisplay, onAddCard, onAddCalendarCard,
+    onEditCard, onUpdateCard, onCycleStatus, onToggleCollapse, onLoadMoreChildren,
     onDropCard, onStartFocus
   } = props
   const onDragStart = props.onDragStart ?? props.onStartCardDrag ?? ((): void => { })
   const onCardDragEnter = props.onCardDragEnter ?? props.onPreviewCardPosition ?? ((): void => { })
+  const [display, setDisplay] = useCalendarPreferences()
+  const { monday, weekdays } = display
   const [calendarCursor, setCalendarCursor] = useState(() => {
     const today = startOfDay(new Date())
     const last = state.visitHistory?.find((entry) => entry.scheduleTab === 'calendar' && entry.calendarDate)
@@ -364,8 +270,8 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     if (tabSwitchTimerRef.current !== null) window.clearTimeout(tabSwitchTimerRef.current)
   }, [])
   useEffect(() => {
-    const refresh = (event: Event): void => {
-      const changes = (event as CustomEvent<import('../../../../shared/types').RemoteEntityChange[]>).detail || []
+    const refresh = (changes: import('../../../../shared/types').RemoteEntityChange[]): void => {
+      if (scheduleTab === 'calendar' && mergeRepeats.calendar && onlyGeneratedOccurrences(changes)) return
       const queryFields = new Set(['*', 'status', 'executionStatus', 'lifecycleStatus', 'dueAt', 'availableAt', 'flagged', 'boardId', 'parentId', 'sort', 'repeatEnabled', 'repeatPaused'])
       if (changes.some((change) => change.entityType === 'board' || change.entityType === 'project'
         || change.entityType === 'card' && (change.operation === 'delete'
@@ -376,9 +282,9 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
         setCalendarStructuralVersion((version) => version + 1)
       }
     }
-    window.addEventListener('yishankanban:entities-changed', refresh)
-    return () => window.removeEventListener('yishankanban:entities-changed', refresh)
-  }, [])
+    const stopRefresh = subscribeEntities(['card', 'board', 'project'], refresh)
+    return () => stopRefresh()
+  }, [scheduleTab, mergeRepeats.calendar])
   const requestScheduleTab = (tab: ScheduleViewProps['initialScheduleTab']): void => {
     if (tab === requestedTab) return
     setRequestedTab(tab)
@@ -410,8 +316,18 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     window.addEventListener('yishankanban:schedule-tab-request', handleRequestedTab)
     return () => window.removeEventListener('yishankanban:schedule-tab-request', handleRequestedTab)
   }, [onActiveTabChange, onScheduleTabChange])
-  const [calendarQueryCards, setCalendarQueryCards] = useState<BoardCard[]>([])
-  useCommittedCardOverlay(setCalendarQueryCards)
+  const [previewCards, setCalendarQueryCards] = useState<BoardCard[]>([])
+  const [triggerRuns, setTriggerRuns] = useState<Record<string, string>>({})
+  const [slotCounts, setSlotCounts] = useState<Record<string, number>>({})
+  const [expandedCards, setExpandedCards] = useState<BoardCard[]>([])
+  const [expandedBoards, setExpandedBoards] = useState<BoardShell[]>([])
+  const [detailState, setDetailState] = useState<'idle' | 'loading' | 'failed' | 'complete'>('idle')
+  const detailNext = useRef<(() => void) | null>(null)
+  const [hasDetailPage, setHasDetailPage] = useState(false)
+  useCommittedCardOverlay(setExpandedCards)
+  const calendarQueryCards = useMemo(() => expandedCards.length
+    ? [...new Map([...previewCards, ...expandedCards].map(card => [card.id, card])).values()]
+    : previewCards, [previewCards, expandedCards])
   useCommittedCardOverlay(setCalendarQueryCards)
   // A newly committed calendar card must remain visible until the next bounded
   // SQLite range query includes it. This is a post-commit overlay, not an
@@ -419,6 +335,8 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
   const [optimisticCalendarCards, setOptimisticCalendarCards] = useState<BoardCard[]>([])
   useCommittedCardOverlay(setOptimisticCalendarCards)
   const [calendarQueryBoards, setCalendarQueryBoards] = useState<BoardShell[]>([])
+  const [calendarFailed, setCalendarFailed] = useState(false)
+  const failedScope = useRef<string | null>(null)
   const [calendarQueryLoading, setCalendarQueryLoading] = useState(false)
   const [overdueQueryCards, setOverdueQueryCards] = useState<BoardCard[]>([])
   useCommittedCardOverlay(setOverdueQueryCards)
@@ -433,6 +351,7 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
       // Calendar content is database-authoritative. The shared workspace index
       // is intentionally not consulted here because it can contain a paged or
       // older copy without the schedule fields returned by this query.
+      if (!optimisticCalendarCards.length) return calendarQueryCards
       const byId = new Map(calendarQueryCards.map((card) => [card.id, card]))
       // A just-committed card bridges an older in-flight range page until a
       // newer bounded query acknowledges the exact persisted row.
@@ -453,19 +372,20 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     id: '__yishankanban_overdue__', projectId: '', status: 'active', statusChangedAt: null,
     title: localize('过期', 'Overdue'), titleAutoGenerated: true, color: '#d96767', sort: 0, height: null,
     executionMode: 'parallel', focusMinutes: 0, pomodoroCount: 0,
-    filter: { ...overdueFilter, deleted: false }, cards: visibleOverdueCards
-  }), [overdueFilter, state.displaySettings.language, visibleOverdueCards])
+    filter: { waiting: true, in_progress: true, staged: false, done: false, abandoned: false, deleted: false }, cards: visibleOverdueCards
+  }), [state.displaySettings.language, visibleOverdueCards])
   // Schedule labels only change at minute precision. Keeping second-level timer
   // ticks out of the heavy calendar/agenda memos prevents rebuilding thousands
   // of entries every second while the plan page is open.
   const scheduleNow = Math.floor(now / 60_000) * 60_000
   const overdueQuery = useMemo<OverdueCardQuery>(() => ({
     projectIds: [...overdueProjectIds].sort(),
-    statuses: (['waiting', 'staged', 'in_progress', 'done', 'abandoned'] as const).filter((status) => overdueFilter[status]),
+    // Match the overdue list and badge before pagination, regardless of saved status choices.
+    statuses: ['waiting', 'in_progress'],
     flaggedOnly: overdueFlaggedOnly,
     mergeRepeats: mergeRepeats.overdue,
     now: dateTimeInputValue(new Date(scheduleNow))
-  }), [mergeRepeats.overdue, overdueFilter, overdueFlaggedOnly, overdueProjectIds, scheduleNow])
+  }), [mergeRepeats.overdue, overdueFlaggedOnly, overdueProjectIds, scheduleNow])
   const overdueQueryRef = useRef(overdueQuery)
   overdueQueryRef.current = overdueQuery
   const overdueGenerationRef = useRef(0)
@@ -519,17 +439,31 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
   }
   const sharedContextProjectsById = useMemo(() => new Map(state.projects.map((project) => [project.id, project])), [state.projects])
   const [calendarDetail, setCalendarDetail] = useState<{ entryId: string; card: BoardCard; anchor: DOMRect; trigger: HTMLElement; virtual?: boolean } | null>(null)
-  const [calendarOverlapDetail, setCalendarOverlapDetail] = useState<{ entries: CalendarEntry[]; anchor: DOMRect; trigger: HTMLElement } | null>(null)
+  const [calendarOverlapDetail, setCalendarOverlapDetail] = useState<{ day: string; slot: number | 'month' | 'all-day'; total?: number; entries: CalendarEntry[]; trigger: HTMLElement } | null>(null)
   const [calendarOverlapLimit, setCalendarOverlapLimit] = useState(CALENDAR_OVERLAP_PAGE_SIZE)
   const [calendarOverlapAtEnd, setCalendarOverlapAtEnd] = useState(true)
   const [raisedCalendarEntryId, setRaisedCalendarEntryId] = useState<string | null>(null)
-  const calendarDetailRef = useRef<HTMLDivElement | null>(null)
+  const calendarDetailRef = useFloatingMenu<HTMLDivElement>(calendarDetail?.anchor, 'start', 'below')
   const calendarOverlapDetailRef = useRef<HTMLDivElement | null>(null)
   const timeGridScrollRef = useRef<HTMLDivElement | null>(null)
+  const [columnWidths, setColumnWidths] = useState<number[]>([])
+  useEffect(() => {
+    const grid = timeGridScrollRef.current
+    if (!grid || scheduleTab !== 'calendar' || calendarView === 'month') return
+    const columns = Array.from(grid.querySelectorAll<HTMLElement>('.calendar-time-column'))
+    const measure = (): void => {
+      const widths = columns.map(column => column.clientWidth)
+      setColumnWidths(previous => previous.length === widths.length && widths.every((w, i) => w === previous[i]) ? previous : widths)
+    }
+    const observer = new ResizeObserver(measure)
+    columns.forEach(column => observer.observe(column))
+    measure()
+    return () => observer.disconnect()
+  }, [calendarCursor, calendarView, scheduleTab, monday, weekdays])
   const scheduleScrollRef = useRef<HTMLElement | null>(null)
   const [scheduleAtEnd, setScheduleAtEnd] = useState(true)
   const monthGridRef = useRef<HTMLDivElement | null>(null)
-  const [monthCellEntryLimit, setMonthCellEntryLimit] = useState(4)
+  const [monthCellEntryLimit, setMonthCellEntryLimit] = useState(MONTH_PREVIEW_LIMIT)
   const overdueLoadMoreRef = useRef<HTMLSpanElement | null>(null)
   const calendarDetailTheme = (): { className: string; style: React.CSSProperties } => {
     const appShell = document.querySelector<HTMLElement>('.app-shell')
@@ -572,7 +506,7 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     setCalendarDetail(null)
     setCalendarOverlapDetail(null)
     setRaisedCalendarEntryId(null)
-  }, [calendarCursor, calendarView, scheduleTab])
+  }, [calendarCursor, calendarView, scheduleTab, monday, weekdays])
   useEffect(() => {
     setCalendarOverlapLimit(CALENDAR_OVERLAP_PAGE_SIZE)
   }, [calendarOverlapDetail?.trigger])
@@ -601,10 +535,8 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     if (scheduleTab !== 'calendar' || calendarView !== 'month' || !monthGridRef.current) return
     const grid = monthGridRef.current
     const updateLimit = (): void => {
-      const rowHeight = grid.clientHeight / 6
-      // Header/padding take roughly 30px; month summaries use a compact 19px
-      // row plus a 2px gap. Keep at least four entries discoverable per day.
-      setMonthCellEntryLimit(Math.max(4, Math.floor((rowHeight - 30) / 21)))
+      const available = grid.querySelector('.calendar-events')?.clientHeight ?? 0
+      setMonthCellEntryLimit(Math.max(1, Math.floor((available + 2) / (MONTH_EVENT_HEIGHT + 2))))
     }
     updateLimit()
     const observer = new ResizeObserver(updateLimit)
@@ -615,15 +547,20 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     if (scheduleTab !== 'calendar' || calendarView === 'month' || !timeGridScrollRef.current) return
     const grid = timeGridScrollRef.current
     const todayKey = dayKey(new Date(now))
-    const rangeKey = calendarView === 'week' ? dayKey(startOfWeek(calendarCursor)) : dayKey(calendarCursor)
+    const rangeKey = calendarView === 'week' ? dayKey(startOfWeek(calendarCursor, monday)) : dayKey(calendarCursor)
     const selectedIsToday = calendarView === 'today'
       ? dayKey(calendarCursor) === todayKey
       : Array.from({ length: 7 }, (_, index) => {
-        const date = startOfWeek(calendarCursor)
+        const date = startOfWeek(calendarCursor, monday)
         date.setDate(date.getDate() + index)
         return dayKey(date)
       }).includes(todayKey)
     const firstHour = selectedIsToday ? Math.max(0, new Date(now).getHours() - 1) : 7
+    const todayColumn = grid.querySelector<HTMLElement>('.calendar-time-column.today')
+    if (todayColumn) {
+      const rect = todayColumn.getBoundingClientRect()
+      grid.scrollLeft += rect.left - grid.getBoundingClientRect().left - (grid.clientWidth - rect.width) / 2
+    }
     // Only carry the visible hours across a reload of this window and range.
     const key = 'calendar:reload-scroll'
     const prefix = `${todayKey}/${calendarView}/${rangeKey}/`
@@ -634,13 +571,63 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     const saveScroll = (): void => sessionStorage.setItem(key, prefix + grid.scrollTop)
     window.addEventListener('beforeunload', saveScroll)
     return () => window.removeEventListener('beforeunload', saveScroll)
-  }, [calendarCursor, calendarView, scheduleTab])
+  }, [calendarCursor, calendarView, scheduleTab, monday, weekdays])
   const projectBoardIds = (projectIds: Set<string>): Set<string> | null => projectIds.size
     ? new Set(state.boards.filter((board) => board.status === 'active' && projectIds.has(board.projectId)).map((board) => board.id))
     : null
-  const calendarBoardIds = useMemo(() => projectBoardIds(calendarProjectIds), [calendarProjectIds, state.boards])
-  const visibleQueryCards = scheduleTab === 'calendar' ? scheduleCandidateCards
-    : scheduleTab === 'overdue' ? overdueQueryCards : []
+  // With no explicit selection, project focus limits projects but creation
+  // still defaults to the system inbox. Keep that destination in the query.
+  const includeCalendarInbox = calendarProjectIds.size > 0 && !props.calendarProjectFilter.selectedIds.size
+  const calendarBoardIds = useMemo(() => {
+    const ids = projectBoardIds(calendarProjectIds)
+    if (includeCalendarInbox) ids?.add(INBOX_BOARD_ID)
+    return ids
+  }, [calendarProjectIds, includeCalendarInbox, state.boards])
+  // Calendar summaries have no execution controls. Load blocker facts for
+  // expanded cards and the visible overflow page only, not the entire month.
+  const [overdueLimit, setOverdueLimit] = useState(OVERDUE_PAGE_SIZE)
+  useEffect(() => { setOverdueLimit(OVERDUE_PAGE_SIZE) },
+    [mergeRepeats.overdue, overdueFlaggedOnly, overdueProjectIds, scheduleTab])
+  const overduePage = useMemo(() => ({
+    ...overdueBoard,
+    cards: overdueBoard.cards.slice(0, overdueLimit)
+  }), [overdueBoard, overdueLimit])
+  const overdueRemaining = Math.max(0, overdueTotal - overduePage.cards.length)
+  // Keep pagination based on overdue hits only. Include resident descendants
+  // for hierarchy rendering, even when they have no deadline of their own.
+  const visibleOverdueBoard = useMemo(() => {
+    if (!overduePage.cards.length) return overduePage
+    const boardIds = new Set(overduePage.cards.map(card => card.boardId))
+    const children = new Map<string, BoardCard[]>()
+    for (const board of state.boards) {
+      if (!boardIds.has(board.id)) continue
+      for (const card of board.cards) {
+        if (!card.parentId || card.status === 'deleted' || card.lifecycleStatus === 'archived') continue
+        const siblings = children.get(card.parentId) || []
+        siblings.push(card)
+        children.set(card.parentId, siblings)
+      }
+    }
+    const cards = [...overduePage.cards]
+    const seen = new Set(cards.map(card => card.id))
+    for (const parent of cards) {
+      for (const child of children.get(parent.id) || []) {
+        if (seen.has(child.id)) continue
+        seen.add(child.id)
+        cards.push(child)
+      }
+    }
+    return { ...overduePage, cards }
+  }, [overduePage, state.boards])
+  const visibleQueryCards = useMemo(() => {
+    if (scheduleTab !== 'calendar') return scheduleTab === 'overdue' ? visibleOverdueBoard.cards : []
+    const cards = new Map(optimisticCalendarCards.map(card => [card.id, card]))
+    if (calendarDetail) cards.set(calendarDetail.card.id, calendarDetail.card)
+    calendarOverlapDetail?.entries.slice(0, calendarOverlapLimit).forEach(({ card }) => {
+      if (card) cards.set(card.id, card)
+    })
+    return [...cards.values()]
+  }, [scheduleTab, visibleOverdueBoard, optimisticCalendarCards, calendarDetail, calendarOverlapDetail, calendarOverlapLimit])
   const { blockers: pageExecutionFacts, checks: executionChecks } = usePagedCardExecutionFacts(visibleQueryCards, state, now)
   const matchesViewFilter = (card: BoardCard, filter: BoardFilter, flaggedOnly: boolean): boolean =>
     (!flaggedOnly || card.flagged) && filter[cardFilterStatusFromBlockers(card, pageExecutionFacts[card.id])]
@@ -652,32 +639,135 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
       return { start, end }
     }
     if (calendarView === 'week') {
-      const start = startOfWeek(calendarCursor)
+      const start = startOfWeek(calendarCursor, monday)
       const end = new Date(start)
       end.setDate(start.getDate() + 6)
       end.setHours(23, 59, 59, 999)
       return { start, end }
     }
     const first = new Date(calendarCursor.getFullYear(), calendarCursor.getMonth(), 1)
-    const start = new Date(first)
-    start.setDate(first.getDate() - first.getDay())
+    const start = startOfWeek(first, monday)
     const end = new Date(start)
     end.setDate(start.getDate() + 41)
     end.setHours(23, 59, 59, 999)
     return { start, end }
-  }, [calendarCursor, calendarView])
-  const calendarQuery = useMemo<CalendarCardQuery>(() => ({
-    projectIds: [...calendarProjectIds].sort(),
+  }, [calendarCursor, calendarView, monday])
+  const navigate = (direction: number) => setCalendarCursor(current => {
+    const next = new Date(current)
+    if (calendarView === 'month') next.setMonth(current.getMonth() + direction, 1)
+    else next.setDate(current.getDate() + direction * (calendarView === 'week' ? 7 : 1))
+    return next
+  })
+  const goNow = () => {
+    const today = new Date()
+    if (weekdays && calendarView !== 'today' && [0, 6].includes(today.getDay())) onCalendarViewChange('today')
+    setCalendarCursor(startOfDay(today))
+  }
+  useEffect(() => {
+    if (scheduleTab !== 'calendar') return
+    const shortcut = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || !e.altKey || e.metaKey || e.ctrlKey || e.shiftKey
+        || (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable=true]'))
+        || document.querySelector('[role=dialog], .modal-backdrop, :popover-open, .calendar-dragging')) return
+      if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') navigate(e.code === 'ArrowLeft' ? -1 : 1)
+      else if (e.code === 'KeyT') goNow()
+      else if (/^Digit[123]$/.test(e.code)) onCalendarViewChange((['today', 'week', 'month'] as const)[Number(e.code.at(-1)) - 1])
+      else return
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    window.addEventListener('keydown', shortcut, true)
+    return () => window.removeEventListener('keydown', shortcut, true)
+  }, [scheduleTab, calendarView, weekdays, onCalendarViewChange])
+  // Clock ticks change SQL membership only when waiting and in-progress
+  // are filtered differently. Keep a stable snapshot across cursor pages.
+  const membershipMinute = calendarFilter.waiting === calendarFilter.in_progress ? null : scheduleNow
+  const slotLimit = calendarView === 'month' ? MONTH_PREVIEW_LIMIT : calendarLaneCapacity(Math.max(0, ...columnWidths))
+  // Hydrating a kanban can replace the filter Set without changing the
+  // calendar selection. Use the effective values to keep the same request
+  // and cursor chain until membership, date range or display limits change.
+  const calendarScope = JSON.stringify({
+    projectIds: includeCalendarInbox ? [INBOX_BOARD_ID, ...[...calendarProjectIds].sort()] : [...calendarProjectIds].sort(),
     statuses: (['waiting', 'staged', 'in_progress', 'done', 'abandoned'] as const).filter((status) => calendarFilter[status]),
     flaggedOnly: calendarFlaggedOnly,
-    now: dateTimeInputValue(new Date(scheduleNow)),
-    rangeStart: dateTimeInputValue(calendarRange.start),
-    rangeEnd: dateTimeInputValue(calendarRange.end)
-  }), [calendarFilter, calendarFlaggedOnly, calendarProjectIds, calendarRange, scheduleNow])
+    excludeRepeats: mergeRepeats.calendar,
+    slotMode: calendarView === 'month' ? 'month' : 'time',
+    slotLimit,
+    rangeStart: calendarRange.start.toISOString(),
+    rangeEnd: calendarRange.end.toISOString()
+  } satisfies Omit<CalendarCardQuery, 'now'>)
+  const calendarQuery = useMemo<CalendarCardQuery>(() => ({
+    ...JSON.parse(calendarScope) as Omit<CalendarCardQuery, 'now'>,
+    now: new Date(membershipMinute ?? Date.now()).toISOString()
+  }), [calendarScope, membershipMinute])
+  const [backlogOpen, setBacklogOpen] = useState(false)
+  const planScope = JSON.stringify([scheduleTab, calendarView, calendarQuery.projectIds, calendarQuery.statuses,
+    calendarQuery.flaggedOnly, calendarQuery.excludeRepeats, calendarQuery.rangeStart, calendarQuery.rangeEnd])
+  useEffect(() => {
+    setOptimisticCalendarCards([])
+  }, [planScope])
+  useEffect(() => {
+    const changed = (event: Event) => {
+      const card = (event as CustomEvent<BoardCard>).detail
+      // Use only existing scoped rows here. Newly scheduled tasks must still
+      // qualify through the scoped query before joining the calendar.
+      setCalendarQueryCards(current => current.map(item => item.id === card.id ? card : item))
+      setOptimisticCalendarCards(current => current.filter(c => c.id !== card.id))
+      failedScope.current = null
+      setCalendarStructuralVersion(n => n + 1)
+    }
+    window.addEventListener('yishankanban:calendar-rescheduled', changed)
+    return () => window.removeEventListener('yishankanban:calendar-rescheduled', changed)
+  }, [])
+  const detailDay = calendarOverlapDetail?.day
+  const detailPosition = calendarOverlapDetail?.slot
+  const detailSlot = !detailDay || detailPosition === undefined ? '' : detailPosition === 'month' ? detailDay
+    : detailDay + '/' + (detailPosition === 'all-day' ? detailPosition : detailPosition / (CALENDAR_HOUR_HEIGHT / 2))
+  const needsDetail = slotCounts[detailSlot] > (detailPosition === 'all-day' ? 1 : slotLimit)
+  useEffect(() => {
+    setHasDetailPage(false)
+    detailNext.current = null
+    setExpandedCards([])
+    setExpandedBoards([])
+    if (!detailDay || !needsDetail || scheduleTab !== 'calendar') {
+      setDetailState('idle')
+      return
+    }
+    let closed = false
+    const query = { ...calendarQuery, detailSlot, rangeStart: new Date(detailDay + 'T00:00').toISOString(),
+      rangeEnd: new Date(detailDay + 'T23:59:59.999').toISOString() }
+    let cursor: GlobalCardPageCursor | null = null
+    let busy = false
+    const seen = new Set<string>()
+    const read = () => {
+      if (closed || busy) return
+      busy = true
+      setDetailState('loading')
+      void workspaceRepository.loadCalendarCards(query, cursor, 120).then(page => {
+        if (closed) return
+        const next = page.nextCursor
+        if (next && (!page.cards.length || seen.has(next.id))) throw new Error('Invalid calendar cursor')
+        if (next) seen.add(next.id)
+        cursor = next
+        setExpandedCards(current => current.concat(page.cards))
+        setExpandedBoards(current => current.concat(page.boards))
+        setHasDetailPage(!!next)
+        setDetailState(next ? 'idle' : 'complete')
+      }).catch(() => {
+        if (!closed) setDetailState('failed')
+      }).finally(() => { busy = false })
+    }
+    detailNext.current = read
+    read()
+    return () => { closed = true }
+  }, [detailDay, detailSlot, needsDetail, calendarQuery, calendarQueryVersion, calendarStructuralVersion, remoteQueryVersion, scheduleTab])
   const calendarQueryGenerationRef = useRef(0)
   const calendarQueryScopeRef = useRef<string | null>(null)
   useEffect(() => {
     if (scheduleTab !== 'calendar') {
+      failedScope.current = null
+      calendarQueryScopeRef.current = null
+      setCalendarFailed(false)
       setCalendarQueryCards([])
       setCalendarQueryBoards([])
       setCalendarQueryLoading(false)
@@ -692,18 +782,35 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
       projectIds: calendarQuery.projectIds,
       statuses: calendarQuery.statuses,
       flaggedOnly: calendarQuery.flaggedOnly,
+      excludeRepeats: calendarQuery.excludeRepeats,
       rangeStart: calendarQuery.rangeStart,
       rangeEnd: calendarQuery.rangeEnd
     })
+    // A failure only blocks duplicate renders of this snapshot. A later
+    // sync, edit or time-dependent membership change must get a fresh query.
+    const snapshotKey = JSON.stringify([queryScope, calendarQueryVersion, calendarStructuralVersion, remoteQueryVersion, membershipMinute])
+    if (failedScope.current === snapshotKey) return
+    failedScope.current = null
+    setCalendarFailed(false)
     const queryScopeChanged = calendarQueryScopeRef.current !== queryScope
     calendarQueryScopeRef.current = queryScope
     if (queryScopeChanged) {
+      setCalendarDetail(null)
+      setCalendarOverlapDetail(null)
       setCalendarQueryCards([])
+      setTriggerRuns({})
+      setSlotCounts({})
       setCalendarQueryBoards([])
     }
     setCalendarQueryLoading(true)
     let pageTimer: number | null = null
     let retryCount = 0
+    let continuationLimit = 240
+    let nextPaint = 0
+    let firstPage = true
+    const seenCursors = new Set<string>()
+    const runs: Record<string, string> = {}
+    const counts: Record<string, number> = {}
     const loadedCards = new Map<string, BoardCard>()
     const loadedBoards = new Map<string, BoardShell>()
     const scheduleLoad = (cursor: GlobalCardPageCursor | null, delay = 0): void => {
@@ -712,23 +819,45 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     }
     const load = (cursor: GlobalCardPageCursor | null): void => {
       pageTimer = null
-      void workspaceRepository.loadCalendarCards(calendarQuery, cursor, 120).then((page) => {
+      // Fit 42 days of previews plus recurrence rules in one bounded page.
+      const limit = cursor || calendarQuery.slotMode === 'month' ? continuationLimit : 120
+      void workspaceRepository.loadCalendarCards(calendarQuery, cursor, limit).then((page) => {
         if (generation !== calendarQueryGenerationRef.current) return
+        if (page.nextCursor) {
+          const key = JSON.stringify([page.nextCursor.time, page.nextCursor.id])
+          if (!page.cards.length || seenCursors.has(key)) throw new Error('Invalid calendar cursor')
+          seenCursors.add(key)
+        }
         retryCount = 0
+        for (const [id, spans] of Object.entries(page.calendarTriggerRuns ?? {})) {
+          if (typeof spans === 'string') runs[id] = spans
+        }
+        for (const [key, count] of Object.entries(page.calendarSlotCounts ?? {})) {
+          if (typeof count === 'number') counts[key] = count
+        }
         page.cards.forEach((card) => loadedCards.set(card.id, card))
         page.boards.forEach((board) => loadedBoards.set(board.id, board))
         // Initial range loads remain progressive. Refreshes of the same range
         // retain the prior surface until the final page, then reconcile by id
         // and revision so unchanged card objects (and their cells) stay intact.
-        if (queryScopeChanged || page.nextCursor) {
-          setCalendarQueryCards((current) => preserveUnchangedCardArray(current, [
-            ...current.filter((card) => !loadedCards.has(card.id)),
-            ...loadedCards.values()
-          ]))
+        // Also publish the first page of a refresh when returning to an
+        // empty surface. A retry may start with a previously failed scope.
+        const publish = page.nextCursor && (queryScopeChanged || firstPage) && performance.now() >= nextPaint
+        firstPage = false
+        if (publish) {
+          nextPaint = performance.now() + Math.min(1200, 150 + loadedCards.size / 4)
+          if (queryScopeChanged) {
+            setSlotCounts({ ...counts })
+            setTriggerRuns({ ...runs })
+          }
+          const snapshot = [...loadedCards.values()]
+          setCalendarQueryCards(current => !queryScopeChanged && current.length ? current : preserveUnchangedCardArray(current, snapshot))
+          const shells = [...loadedBoards.values()]
+          setCalendarQueryBoards(current => !queryScopeChanged && current.length ? current : shells)
         }
         if (page.cards.length > 0) {
           const persistedById = new Map(page.cards.map((card) => [card.id, card]))
-          setOptimisticCalendarCards((current) => current.filter((card) => {
+          setOptimisticCalendarCards((current) => !current.length ? current : current.filter((card) => {
             const persisted = persistedById.get(card.id)
             if (!persisted) return true
             // Do not let an older/partial row replace the complete card that
@@ -736,22 +865,37 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
             return persisted.availableAt !== card.availableAt || persisted.dueAt !== card.dueAt
           }))
         }
-        if (queryScopeChanged || page.nextCursor) setCalendarQueryBoards((current) => {
-          const byId = new Map(current.map((board) => [board.id, board]))
-          loadedBoards.forEach((board, id) => byId.set(id, board))
-          return [...byId.values()]
-        })
         if (page.nextCursor) scheduleLoad(page.nextCursor)
         else {
           setCalendarQueryCards((current) => preserveUnchangedCardArray(current, [...loadedCards.values()]))
+          setSlotCounts(counts)
+          setTriggerRuns(runs)
           setCalendarQueryBoards([...loadedBoards.values()])
           setCalendarQueryLoading(false)
         }
       }).catch((error) => {
         if (generation !== calendarQueryGenerationRef.current) return
-        retryCount += 1
-        console.error('加载日历卡片失败', error)
-        scheduleLoad(cursor, Math.min(2_000, 300 * 2 ** Math.min(retryCount - 1, 3)))
+        const message = error instanceof Error ? error.message : String(error)
+        const transient = /timeout|timed out|network|busy|locked|ECONN|fetch failed|Calendar temporarily unavailable|The request could not be completed|The current workspace is unavailable/i.test(message)
+        // Older readers may accept the initial page but reject larger pages.
+        // Retry the exact same cursor without losing the already loaded rows.
+        if (limit > 120 && message.includes('The request information is invalid.')) {
+          continuationLimit = 120
+          scheduleLoad(cursor)
+          return
+        }
+        if (transient && retryCount < 2) {
+          continuationLimit = 120
+          scheduleLoad(cursor, 400 * 2 ** retryCount++)
+          return
+        }
+        console.warn('Calendar page load failed', {
+          loaded: loadedCards.size, limit, retryCount, transient,
+          reason: message.includes('Invalid calendar cursor') ? 'cursor' : 'query'
+        })
+        failedScope.current = snapshotKey
+        setCalendarQueryLoading(false)
+        setCalendarFailed(true)
       })
     }
     scheduleLoad(null)
@@ -774,7 +918,7 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     const rangeEnd = calendarRange.end.getTime()
     const scanChunk = (): void => {
       if (cancelled) return
-      const chunkEnd = Math.min(scheduleCandidateCards.length, index + 400)
+      const chunkEnd = Math.min(scheduleCandidateCards.length, index + 1200)
       for (; index < chunkEnd; index += 1) {
         const card = scheduleCandidateCards[index]
         if (card.kind !== 'task' || card.isDirectory || card.status === 'deleted') continue
@@ -802,7 +946,10 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     // Keep the last complete range visible while rebuilding. The scan is
     // cancellable and replaces it atomically, avoiding a blank calendar during
     // card edits or background-index refreshes.
-    chunkTimer = window.setTimeout(scanChunk, 0)
+    // A bounded first page fits in one pass. Publish it before a continuation
+    // can cancel the timer, while still yielding on larger accumulated pages.
+    if (scheduleCandidateCards.length <= 240) scanChunk()
+    else chunkTimer = window.setTimeout(scanChunk, 0)
     return () => {
       cancelled = true
       if (chunkTimer !== null) window.clearTimeout(chunkTimer)
@@ -812,6 +959,7 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
   const [scheduleQueryCards, setScheduleQueryCards] = useState<BoardCard[]>([])
   useCommittedCardOverlay(setScheduleQueryCards)
   useEffect(() => {
+    if (scheduleTab !== 'calendar') return
     const belongsToVisibleCalendar = (card: BoardCard): boolean => {
       if (card.status === 'deleted' || card.lifecycleStatus !== 'normal' || card.kind === 'note' || card.isDirectory) return false
       if (calendarBoardIds && !calendarBoardIds.has(card.boardId)) return false
@@ -831,8 +979,11 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     const refreshCalendarEntities = (cardIds: string[]): void => {
       const ids = [...new Set(cardIds.filter(Boolean))]
       if (!ids.length) return
+      const workspaceCurrent = captureWorkspaceGuard()
+      const generation = calendarQueryGenerationRef.current
       const refresh = async (): Promise<void> => {
         const entities = await workspaceRepository.loadCardEntities(ids)
+        if (!workspaceCurrent() || generation !== calendarQueryGenerationRef.current) return
         setCalendarQueryCards((current) => {
           const nextById = new Map(current.map((card) => [card.id, card]))
           ids.forEach((id) => nextById.delete(id))
@@ -859,17 +1010,17 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
       })
       refreshCalendarEntities([card.id])
     }
-    const applyRemoteMutation = (event: Event): void => {
-      const changes = (event as CustomEvent<import('../../../../shared/types').RemoteEntityChange[]>).detail || []
+    const applyRemoteMutation = (changes: import('../../../../shared/types').RemoteEntityChange[]): void => {
+      if (mergeRepeats.calendar && onlyGeneratedOccurrences(changes)) return
       refreshCalendarEntities(changes.filter((change) => change.entityType === 'card').map((change) => change.entityId))
     }
     window.addEventListener('yishankanban:calendar-card-created', applyCreatedCalendarCard)
-    window.addEventListener('yishankanban:entities-changed', applyRemoteMutation)
+    const stopApplyRemoteMutation = subscribeEntities(['card'], applyRemoteMutation)
     return () => {
       window.removeEventListener('yishankanban:calendar-card-created', applyCreatedCalendarCard)
-      window.removeEventListener('yishankanban:entities-changed', applyRemoteMutation)
+      stopApplyRemoteMutation()
     }
-  }, [calendarBoardIds, calendarFilter, calendarFlaggedOnly, calendarRange, pageExecutionFacts])
+  }, [calendarBoardIds, calendarFilter, calendarFlaggedOnly, calendarRange, mergeRepeats.calendar, pageExecutionFacts, scheduleTab])
   const [scheduleQueryBoards, setScheduleQueryBoards] = useState<BoardShell[]>([])
   const [scheduleTotal, setScheduleTotal] = useState(0)
   const [scheduleCursor, setScheduleCursor] = useState<GlobalCardPageCursor | null>(null)
@@ -930,25 +1081,48 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
   const scheduleCards = useMemo(() => scheduleQueryCards, [cardDataVersion, scheduleQueryCards])
   const { blockers: scheduleExecutionFacts, checks: scheduleExecutionChecks } = usePagedCardExecutionFacts(scheduleCards, state, now)
   const surfaceCardsById = useMemo(() => new Map([
-    ...calendarQueryCards, ...optimisticCalendarCards, ...overdueQueryCards, ...scheduleQueryCards
-  ].map((card) => [card.id, card])), [calendarQueryCards, optimisticCalendarCards, overdueQueryCards, scheduleQueryCards])
+    ...calendarQueryCards, ...optimisticCalendarCards, ...overdueQueryCards, ...visibleOverdueBoard.cards, ...scheduleQueryCards
+  ].map((card) => [card.id, card])), [calendarQueryCards, optimisticCalendarCards, overdueQueryCards, visibleOverdueBoard, scheduleQueryCards])
   const surfaceBoardsById = useMemo(() => {
-    const shells = [...calendarQueryBoards, ...overdueQueryBoards, ...scheduleQueryBoards]
-    return new Map(shells.map((board) => [board.id, {
-      ...board,
-      cards: [...surfaceCardsById.values()].filter((card) => card.boardId === board.id)
-    } as Board]))
-  }, [calendarQueryBoards, overdueQueryBoards, scheduleQueryBoards, surfaceCardsById])
+    const shells = [...calendarQueryBoards, ...expandedBoards, ...overdueQueryBoards, ...scheduleQueryBoards]
+    const byBoard = new Map<string, BoardCard[]>()
+    for (const card of surfaceCardsById.values()) {
+      const bucket = byBoard.get(card.boardId)
+      if (bucket) bucket.push(card)
+      else byBoard.set(card.boardId, [card])
+    }
+    return new Map(shells.map(board => [board.id, { ...board, cards: byBoard.get(board.id) ?? [] } as Board]))
+  }, [calendarQueryBoards, expandedBoards, overdueQueryBoards, scheduleQueryBoards, surfaceCardsById])
   const calendarDayCount = calendarView === 'today' ? 1 : calendarView === 'week' ? 7 : 42
   const calendarDays = useMemo(() => Array.from({ length: calendarDayCount }, (_, index) => {
     const date = new Date(calendarRange.start)
     date.setDate(date.getDate() + index)
     return date
-  }), [calendarDayCount, calendarRange])
-  const calendarEntries = useMemo(() => {
-    if (scheduleTab !== 'calendar') return []
-    const repeatRoots = mergeRepeats.calendar ? [] : scheduleCandidateCards.filter((card) => card.repeatEnabled && !card.repeatPaused && card.status === 'in_progress' && card.repeatStart
-      && (!calendarBoardIds || calendarBoardIds.has(card.boardId)) && matchesViewFilter(card, calendarFilter, calendarFlaggedOnly))
+  }).filter(date => calendarView === 'today' || !weekdays || (date.getDay() !== 0 && date.getDay() !== 6)),
+  [calendarDayCount, calendarRange, calendarView, weekdays])
+  const { language } = useLanguage()
+  const lunarDays = useMemo(() => scheduleTab === 'calendar' && language.startsWith('zh')
+    ? calendarDays.map(lunarDate) : [], [calendarDays, language, scheduleTab])
+  const lunarMonths = useMemo(() => {
+    if (calendarView === 'today' || !lunarDays.length) return ''
+    const months = new Set<string>()
+    lunarDays.forEach(({ month }, index) => {
+      if (calendarView === 'week' || calendarDays[index].getMonth() === calendarCursor.getMonth()) months.add(month)
+    })
+    return [...months].join(' · ')
+  }, [calendarCursor, calendarDays, calendarView, lunarDays])
+  const renderLunarDate = (index: number): React.JSX.Element | null => {
+    const lunar = lunarDays[index]
+    if (!lunar) return null
+    const label = formatLocalized('农历{date}', 'Lunar {date}', { date: lunar.full })
+    return <small className="calendar-lunar" aria-label={label} data-tooltip={label}>
+      {calendarView === 'today' ? label : lunar.compact}
+    </small>
+  }
+  const { calendarEntries, limited } = useMemo(() => {
+    let limited = false
+    if (scheduleTab !== 'calendar') return { calendarEntries: [], limited }
+    const repeatRoots = mergeRepeats.calendar ? [] : scheduleCandidateCards.filter((card) => card.repeatEnabled && !card.repeatPaused && card.status === 'in_progress' && card.repeatStart)
     const repeatRootIds = new Set(repeatRoots.map((card) => card.id))
     const entries: CalendarEntry[] = calendarCards.flatMap((card) => calendarEntriesForTimes({
       title: card.title, titleAutoGenerated: card.titleAutoGenerated, content: card.content, status: card.status,
@@ -961,32 +1135,28 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
         && new Date(entry.dueAt).getTime() <= calendarRange.end.getTime())
     // Index generated occurrence times once; scanning the page repeatedly inside the
     // per-root loop below is quadratic on workspaces with recurrence.
-    const existingDueTimesByParent = new Map<string, Set<string>>()
-    if (repeatRoots.length) {
-      for (const card of scheduleCandidateCards) {
-        if (!card.parentId || !repeatRootIds.has(card.parentId) || !(card.triggerAt || card.dueAt)) continue
-        const time = dateTimeInputValue(new Date((card.triggerAt || card.dueAt) as string))
-        const times = existingDueTimesByParent.get(card.parentId)
-        if (times) times.add(time)
-        else existingDueTimesByParent.set(card.parentId, new Set([time]))
-      }
+    const existingByRule = new Map<string, Set<number>>()
+    for (const card of scheduleCandidateCards) {
+      const rule = card.generatedByRuleId || card.parentId
+      if (!rule || !repeatRootIds.has(rule) || !card.triggerAt) continue
+      const times = existingByRule.get(rule) ?? new Set<number>()
+      times.add(Date.parse(card.triggerAt))
+      existingByRule.set(rule, times)
     }
     for (const root of repeatRoots) {
-      const start = new Date(root.repeatStart as string)
-      if (Number.isNaN(start.getTime())) continue
-      const existingDueTimes = existingDueTimesByParent.get(root.id) || new Set<string>()
-      const occurrenceRangeStart = root.repeatDueEnabled
-        ? repeatOccurrence(calendarRange.start, -1, root.repeatDueInterval, root.repeatDueUnit)
-        : calendarRange.start
-      // Bound virtual previews across the whole visible range. Resetting a
-      // limit for every day allowed one minute rule to create hundreds of
-      // multi-day rows and squeeze the timeline out of the viewport.
-      const virtualLimit = calendarView === 'month' ? 42 : calendarView === 'week' ? 96 : 48
-      for (const occurrence of repeatOccurrencesInRange(root, start, occurrenceRangeStart, calendarRange.end, virtualLimit)) {
-        const occurrenceAt = dateTimeInputValue(occurrence)
-        if (existingDueTimes.has(occurrenceAt)) continue
+      const existing = existingByRule.get(root.id) ?? new Set<number>()
+      for (const span of triggerRuns[root.id]?.split(',') ?? []) {
+        const [first, last] = span.split(':').map(Number)
+        if (!Number.isFinite(first) || !Number.isFinite(last) || last - first > 43 * 86400) continue
+        for (let time = first; time <= last; time += 60) existing.add(time * 1000)
+      }
+      const preview = calendarPreviews(root, calendarRange.start, calendarRange.end, existing, calendarView)
+      limited ||= preview.limited
+      for (const occurrence of preview.occurrences) {
+        // Preserve both instants when a local hour occurs twice.
+        const occurrenceAt = occurrence.toISOString()
         const occurrenceDueAt = root.repeatDueEnabled
-          ? dateTimeInputValue(repeatOccurrence(occurrence, root.repeatDueInterval, 1, root.repeatDueUnit))
+          ? repeatOccurrence(occurrence, root.repeatDueInterval, 1, root.repeatDueUnit).toISOString()
           : null
         entries.push(...calendarEntriesForTimes({
           title: root.title, titleAutoGenerated: root.titleAutoGenerated, content: root.content, status: 'in_progress',
@@ -997,27 +1167,38 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     const sorted = entries.filter((entry) => new Date(entry.endAt || entry.dueAt).getTime() >= calendarRange.start.getTime()
       && new Date(entry.dueAt).getTime() <= calendarRange.end.getTime())
       .sort((left, right) => new Date(left.dueAt).getTime() - new Date(right.dueAt).getTime())
-    return sorted
-  }, [calendarBoardIds, calendarCards, calendarFilter, calendarFlaggedOnly, calendarRange, calendarView, mergeRepeats.calendar, pageExecutionFacts, scheduleCandidateCards, scheduleNow, scheduleTab])
+    return { calendarEntries: sorted, limited }
+  }, [calendarCards, triggerRuns, calendarRange, calendarView, mergeRepeats.calendar, scheduleCandidateCards, scheduleNow, scheduleTab])
+  const previewDate = (date: Date) => limited
+    ? <button className="calendar-preview-date" aria-label={formatLocalized('查看 {date} 完整预览', 'Full preview for {date}', { date: dayKey(date) })}
+        onClick={() => { setCalendarCursor(date); onCalendarViewChange('today') }}>{date.getDate()}</button>
+    : date.getDate()
+  const temporaryTask = optimisticCalendarCards.find(card => !matchesViewFilter(card, calendarFilter, calendarFlaggedOnly))
+  const timedEntries = useMemo(() => calendarEntries.filter(e => !isFullDay(e.dueAt, e.endAt)), [calendarEntries])
+  const planning = useCalendarPlanning(timedEntries, planScope, state.scheduleSettings.defaultStartTime, props.onReschedule)
+  const backlog = backlogOpen && <CalendarBacklog query={calendarQuery} projects={activeProjects} refreshKey={planScope + ':' + calendarStructuralVersion + ':' + remoteQueryVersion}
+    close={() => setBacklogOpen(false)} begin={planning.begin}
+    initial={dayKey(calendarCursor) + 'T' + state.scheduleSettings.defaultStartTime}
+    conflicts={times => timedEntries.some(other => overlapsPlan(times, other.dueAt, other.endAt))}
+    schedule={(card, date) => {
+      const times = planTimes(card, date)
+      if (!times) return
+      void props.onReschedule(card, times)
+    }} />
   const calendarEntriesByDayRef = useRef(new Map<string, CalendarEntry[]>())
   const timedLayoutCacheRef = useRef(new Map<string, {
     source: CalendarEntry[]
-    layout: ReturnType<typeof layoutCalendarTimeEntries>
+    counts: Record<string, number>
+    width: number
+    layout: ReturnType<typeof layoutCalendarTimeEntries<CalendarEntry>>
   }>())
   const calendarEntriesByDay = useMemo(() => {
     const grouped = new Map<string, CalendarEntry[]>()
     calendarEntries.forEach((entry) => {
-      const cursor = startOfDay(new Date(entry.dueAt))
-      const end = startOfDay(entry.endAt
-        ? new Date(new Date(entry.endAt).getTime() - 1)
-        : new Date(entry.dueAt))
-      while (cursor.getTime() <= end.getTime()) {
-        const key = dayKey(cursor)
-        const entries = grouped.get(key)
-        if (entries) entries.push(entry)
-        else grouped.set(key, [entry])
-        cursor.setDate(cursor.getDate() + 1)
-      }
+      const key = dayKey(entry.dueAt)
+      const entries = grouped.get(key)
+      if (entries) entries.push(entry)
+      else grouped.set(key, [entry])
     })
     const previous = calendarEntriesByDayRef.current
     let mapChanged = previous.size !== grouped.size
@@ -1034,7 +1215,36 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     calendarEntriesByDayRef.current = stable
     return stable
   }, [calendarEntries])
-  const visibleCalendarEntriesByDay = calendarEntriesByDay
+  // A popover may open before the last cursor page arrives. Keep its scope
+  // and scroll position, but reconcile rows with the completed render.
+  useEffect(() => {
+    if (!calendarOverlapDetail) return
+    const { day, slot, entries } = calendarOverlapDetail
+    const current = calendarEntriesByDay.get(day) ?? EMPTY_CALENDAR_ENTRIES
+    const latest = slot === 'month' ? current
+      : slot === 'all-day' ? current.filter(item => isFullDay(item.dueAt, item.endAt))
+      : timedLayoutCacheRef.current.get(day)?.layout.overflows.find(item => item.top === slot)?.entries ?? EMPTY_CALENDAR_ENTRIES
+    if (!latest.length && needsDetail) return
+    if (!latest.length) setCalendarOverlapDetail(null)
+    else if (entries.length !== latest.length || latest.some((item, index) => !sameCalendarEntry(item, entries[index]))) {
+      setCalendarOverlapDetail({ ...calendarOverlapDetail, entries: latest })
+    }
+  }, [calendarEntriesByDay, columnWidths, calendarOverlapDetail, needsDetail])
+  const visibleCalendarEntriesByDay = useMemo(() => {
+    const draft = planning.draft
+    if (!draft) return calendarEntriesByDay
+    const { card, times, day } = draft
+    const result = new Map(calendarEntriesByDay)
+    for (const [key, entries] of result) {
+      if (entries.some(e => e.card?.id === card.id)) result.set(key, entries.filter(e => e.card?.id !== card.id))
+    }
+    const [entry] = calendarEntriesForTimes({
+      card, boardId: card.boardId, title: card.title, titleAutoGenerated: card.titleAutoGenerated,
+      status: card.status, flagged: card.flagged, content: card.content
+    }, times.availableAt, times.dueAt, scheduleNow)
+    if (entry) result.set(day, [entry, ...(result.get(day) ?? [])])
+    return result
+  }, [calendarEntriesByDay, planning.draft, scheduleNow])
   const agendaGroups = useMemo(() => {
     const todayTime = scheduleAnchor.getTime()
     const grouped = new Map<string, AgendaEntry[]>()
@@ -1109,14 +1319,6 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
       observer.disconnect()
     }
   }, [agendaHasMore, scheduleTab, visibleAgendaEntryCount])
-  const [overdueLimit, setOverdueLimit] = useState(OVERDUE_PAGE_SIZE)
-  useEffect(() => { setOverdueLimit(OVERDUE_PAGE_SIZE) },
-    [mergeRepeats.overdue, overdueFilter, overdueFlaggedOnly, overdueProjectIds, scheduleTab])
-  const visibleOverdueBoard = useMemo(() => ({
-    ...overdueBoard,
-    cards: overdueBoard.cards.slice(0, overdueLimit)
-  }), [overdueBoard, overdueLimit])
-  const overdueRemaining = Math.max(0, overdueTotal - visibleOverdueBoard.cards.length)
   useEffect(() => {
     const marker = overdueLoadMoreRef.current
     if (scheduleTab !== 'overdue' || !marker || overdueRemaining <= 0) return
@@ -1160,9 +1362,7 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
       selected={selected}
       hideDueDateAction={hideDueDateAction} compactTimeAction={compactTimeAction}
       collapsed={collapsed.has(card.id)}
-      focus={(state.focus?.targetType || 'card') === 'card' && state.focus?.cardId === card.id ? state.focus : null}
-      autoEditField={inlineEditingCardId === card.id ? inlineEditingCardField : null}
-      onAutoEditComplete={onAutoEditCardComplete}
+      focus={findFocus(state.focus, card.id) ?? null}
       onOpenDetails={onOpenDetails ? (anchor) => onOpenDetails(card, anchor) : undefined}
       onEdit={(anchor) => onEditCard(card, anchor, 'manage')} onEditContent={(anchor) => onEditCard(card, anchor, 'content')}
       onCycle={() => cycleCard(card)}
@@ -1187,6 +1387,7 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     const shortTime = (value: string): string => new Date(value).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false })
     const unsetTimeLabel = localize('未设置', 'Not set')
     const crossDay = Boolean(startAt && dueAt && dayKey(startAt) !== dayKey(dueAt))
+    const full = isFullDay(startAt, dueAt)
     const agendaStart = startAt
       ? `${crossDay ? `${new Date(startAt).toLocaleDateString(locale, { month: 'numeric', day: 'numeric' })} ` : ''}${shortTime(startAt)}`
       : unsetTimeLabel
@@ -1195,22 +1396,25 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
       : unsetTimeLabel
     return <div className={`schedule-agenda-row${overdue ? ' overdue' : ''}`} key={`${keyPrefix}-${card.id}-${entry.time}`}>
       <time className="schedule-agenda-range" dateTime={entry.time}>
-        <span className={startAt ? undefined : 'unset'}>{agendaStart}</span><b aria-hidden="true"> – </b><span className={dueAt ? undefined : 'unset'}>{agendaDue}</span>
+        {full ? <span>{localize('全天', 'All day')}</span> : <><span className={startAt ? undefined : 'unset'}>{agendaStart}</span><b aria-hidden="true"> – </b><span className={dueAt ? undefined : 'unset'}>{agendaDue}</span></>}
       </time>
       <i aria-hidden="true" />
       <div className="schedule-agenda-card">{renderScheduleCard(card, false, undefined, true, onCycleStatus, `${keyPrefix}-${card.id}`, false, true)}</div>
     </div>
   }
 
+  const calendarClock = useMemo(() => new Intl.DateTimeFormat(language.startsWith('zh') ? 'zh-CN' : 'en-US',
+    { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), [language])
   const renderCalendarEntry = (entry: CalendarEntry, openDetail = false): React.JSX.Element => {
     const sourceBoard = surfaceBoardsById.get(entry.boardId)
+    const preview = !!planning.draft && entry.card?.id === planning.draft.card.id
     const isVirtual = !entry.card && Boolean(entry.repeatRootId)
     const displayTitle = localizeGeneratedName(entry.title || '无标题', entry.titleAutoGenerated || !entry.title)
-    const kindLabel = entry.overdue ? localize('已过期', 'Overdue')
+    const allDay = isFullDay(entry.dueAt, entry.endAt)
+    const kindLabel = allDay ? localize('全天', 'All day') : entry.overdue ? localize('已过期', 'Overdue')
       : entry.kind === 'start' ? localize('开始', 'Start')
         : entry.kind === 'due' ? localize('截止', 'Due') : localize('开始—截止', 'Start–due')
-    const locale = document.documentElement.lang === 'en' ? 'en-US' : 'zh-CN'
-    const shortTime = (value: string): string => new Date(value).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false })
+    const shortTime = (value: string): string => calendarClock.format(Date.parse(value))
     const startTimeLabel = entry.kind === 'start' || entry.kind === 'range' ? shortTime(entry.dueAt) : ''
     const dueTimeLabel = entry.kind === 'due' ? shortTime(entry.dueAt) : entry.endAt ? shortTime(entry.endAt) : ''
     const unsetTimeLabel = localize('未设置', 'Not set')
@@ -1230,58 +1434,88 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
         return
       }
       setRaisedCalendarEntryId(entry.id)
-      // Timeline cards can move to a higher overlap layer as they are selected.
-      // Opening on pointer down and making the operation idempotent prevents
-      // that relayout (or a stale detail for the same card) from cancelling the
-      // click before the popover appears.
       setCalendarDetail({ entryId: entry.id, card: detailCard, anchor: trigger.getBoundingClientRect(), trigger, virtual: !entry.card })
     }
-    return <div className={`calendar-event calendar-event-summary node-${entry.kind}${entry.overdue ? ' overdue' : ''} status-${entry.status}${isVirtual ? ' virtual' : ''}`} key={entry.id}
+    return <div className={`calendar-event calendar-event-summary${preview ? ' calendar-drop-preview' : ''}${entry.flagged ? ' important' : ''} node-${entry.kind}${entry.overdue ? ' overdue' : ''} status-${entry.status}${isVirtual ? ' virtual' : ''}`} key={entry.id}
       data-page-focus-type={entry.card ? 'card' : undefined} data-page-focus-id={entry.card?.id}
       data-card-editor-trigger={openDetail && (entry.card || entry.repeatRootId) ? '' : undefined}
       role={openDetail && (entry.card || entry.repeatRootId) ? 'button' : undefined}
       tabIndex={openDetail && (entry.card || entry.repeatRootId) ? 0 : undefined}
+      aria-expanded={openDetail ? calendarDetail?.entryId === entry.id : undefined}
       aria-label={`${displayTitle}，${kindLabel}，${timeLabel}`}
-      style={{ '--calendar-source-color': sourceBoard?.color || '#a5aaa8' } as React.CSSProperties}
+      style={{ '--calendar-source-color': sourceBoard?.color || 'var(--control-primary)' } as React.CSSProperties}
       title={`${displayTitle}\n${detailTimes}${isVirtual ? localize('\n尚未生成', '\nNot generated yet') : ''}`}
       onPointerDown={(event) => {
         if (event.button !== 0) return
         event.stopPropagation()
-        openCalendarDetail(event.currentTarget)
+        const trigger = event.currentTarget
+        if (openDetail && canPlan(entry.card)) planning.begin(event, entry.card, () => openCalendarDetail(trigger), entry)
+        else openCalendarDetail(trigger)
       }}
       onKeyDown={(event) => {
         if (event.key !== 'Enter' && event.key !== ' ') return
         event.preventDefault()
         openCalendarDetail(event.currentTarget)
       }}>
+      {openDetail && canPlan(entry.card) && !allDay && entry.endAt && calendarView !== 'month' &&
+        <span className="calendar-resize" onPointerDown={e => planning.begin(e, entry.card!, () => {}, entry, true)} />}
       <div className="calendar-event-title">
-        <span className="calendar-event-title-text">{displayTitle}</span>
-        <time className="calendar-event-time"><span className={startTimeLabel ? undefined : 'unset'}>{startTimeLabel || unsetTimeLabel}</span><b aria-hidden="true">–</b><span className={dueTimeLabel ? undefined : 'unset'}>{dueTimeLabel || unsetTimeLabel}</span></time>
+        <span className="calendar-event-title-text">{preview && planning.draft?.conflict &&
+          <strong>{localize('重叠 · ', 'Overlap · ')}</strong>}{displayTitle}</span>
+        {allDay ? <time className="calendar-event-time all-day-label">{localize('全天', 'All day')}</time> : <time className="calendar-event-time"><span className={startTimeLabel ? undefined : 'unset'}>{startTimeLabel}</span><b aria-hidden="true">{entry.kind === 'range' ? '–' : entry.kind === 'due' ? localize('截止', 'Due') : localize('开始', 'Start')}</b><span className={dueTimeLabel ? undefined : 'unset'}>{dueTimeLabel}</span></time>}
       </div>
     </div>
   }
 
   const renderCalendarTimeGrid = (): React.JSX.Element => {
     const hourHeight = CALENDAR_HOUR_HEIGHT
+    const workTop = (time: string) => (Number(time.slice(0, 2)) + Number(time.slice(3)) / 60) * hourHeight
+    const allDays = calendarDays.map(date => visibleCalendarEntriesByDay.get(dayKey(date))?.filter(e => isFullDay(e.dueAt, e.endAt)) || [])
     const locale = document.documentElement.lang === 'en' ? 'en-US' : 'zh-CN'
     const currentTime = new Date(now)
+    const minute = currentTime.getHours() * 60 + currentTime.getMinutes()
     const timeZoneOffset = -currentTime.getTimezoneOffset()
     const timeZoneLabel = `GMT${timeZoneOffset >= 0 ? '+' : '-'}${padTimePart(Math.floor(Math.abs(timeZoneOffset) / 60))}`
     const nextLayoutCache = new Map<string, {
       source: CalendarEntry[]
-      layout: ReturnType<typeof layoutCalendarTimeEntries>
+      counts: Record<string, number>
+      width: number
+      layout: ReturnType<typeof layoutCalendarTimeEntries<CalendarEntry>>
     }>()
-    const timedLayoutsByDay = new Map(calendarDays.map((date) => {
+    const timedLayoutsByDay = new Map(calendarDays.map((date, index) => {
+      const width = columnWidths[index] || 0
       const key = dayKey(date)
-      const source = visibleCalendarEntriesByDay.get(key) || EMPTY_CALENDAR_ENTRIES
+      const day = visibleCalendarEntriesByDay.get(key) || EMPTY_CALENDAR_ENTRIES
+      const source = day.some(e => isFullDay(e.dueAt, e.endAt)) ? day.filter(e => !isFullDay(e.dueAt, e.endAt)) : day
       const cached = timedLayoutCacheRef.current.get(key)
-      if (cached?.source === source) {
+      if (cached?.source === source && cached.width === width && cached.counts === slotCounts) {
         nextLayoutCache.set(key, cached)
         return [key, cached.layout] as const
       }
-      const entries = source.filter((entry) => !isMultiDayEntry(entry) && dayKey(entry.dueAt) === key)
-      const layout = layoutCalendarTimeEntries(entries, hourHeight)
-      nextLayoutCache.set(key, { source, layout })
+      const layout = layoutCalendarTimeEntries(source, width)
+      // On narrow days the candidate can itself overflow. Keep the exact
+      // drop position visible above the occupied lane until release.
+      if (planning.draft && key === planning.draft.day && source[0]?.card?.id === planning.draft.card.id
+        && !layout.layouts.some(item => item.entry === source[0])) {
+        layout.layouts.push(...layoutCalendarTimeEntries([source[0]], width).layouts)
+      }
+      // Local collisions and rows omitted by SQL share one overflow control.
+      const loaded = new Map<number, number>()
+      for (const entry of source) {
+        if (!entry.card) continue
+        const time = new Date(entry.dueAt)
+        const slot = time.getHours() * 2 + Math.floor(time.getMinutes() / 30)
+        loaded.set(slot, (loaded.get(slot) ?? 0) + 1)
+      }
+      for (let slot = 0; slot < 48; slot++) {
+        const missing = (slotCounts[key + '/' + slot] || 0) - (loaded.get(slot) || 0)
+        if (missing <= 0) continue
+        const top = slot * CALENDAR_HOUR_HEIGHT / 2
+        const overflow = layout.overflows.find(item => item.top === top)
+        if (overflow) overflow.count += missing
+        else layout.overflows.push({ top, count: missing, entries: [] })
+      }
+      nextLayoutCache.set(key, { source, width, layout, counts: slotCounts })
       return [key, layout] as const
     }))
     timedLayoutCacheRef.current = nextLayoutCache
@@ -1297,14 +1531,30 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
       const slot = todaySlots[slotIndex]
       return slot.top + (minuteOfDay % 30) / 30 * slot.height
     }
-    const canvasHeight = Math.max(todaySlotTop, 24 * hourHeight, ...[...timedLayoutsByDay.values()].flatMap(({ layouts }) =>
-      layouts.map((layout) => layout.top + layout.height + 8)))
+    const canvasHeight = Math.max(todaySlotTop + 16, ...Array.from(timedLayoutsByDay.values(), ({ layouts }) =>
+      layouts.reduce((bottom, item) => Math.max(bottom, item.top + item.height + 4), 0)))
     const addCalendarCardInSlot = (date: Date, slotMinute: number): void => {
       const slotStart = startOfDay(date)
       slotStart.setMinutes(slotMinute)
       const slotEnd = calendarSlotDueTime(slotStart)
       onAddCalendarCard(dateTimeInputValue(slotStart), dateTimeInputValue(slotEnd))
     }
+    const renderSlots = (date: Date): React.JSX.Element => (
+    <div className="calendar-grid-add-slots">
+      {todaySlots.map((slot) => {
+        const slotMinute = slot.index * 30
+        const timeLabel = `${padTimePart(Math.floor(slotMinute / 60))}:${padTimePart(slotMinute % 60)}`
+        const dateLabel = date.toLocaleDateString(locale, { month: 'numeric', day: 'numeric' })
+        return <button type="button" key={slot.index} style={{ top: slot.top, height: slot.height }}
+          aria-label={formatLocalized('在 {date} {time} 添加卡片', 'Add a card on {date} at {time}', { date: dateLabel, time: timeLabel })}
+          onPointerEnter={() => timeGridScrollRef.current?.style.setProperty('--hover-slot-top', `${slot.top}px`)}
+          onFocus={() => timeGridScrollRef.current?.style.setProperty('--hover-slot-top', `${slot.top}px`)}
+          onClick={() => addCalendarCardInSlot(date, slotMinute)}>
+          <span className="calendar-slot-add-hint" aria-hidden="true"><b>＋</b>{calendarView === 'week' && localize('点击添加任务', 'Click to add task')}</span>
+        </button>
+      })}
+    </div>
+    )
     return <section className={`calendar-time-view view-${calendarView} themed-board-surface plan-content-region page-content-region page-content-inset bottom-docked-surface`}
       onPointerDownCapture={(event) => {
         if ((calendarDetail || calendarOverlapDetail) && !(event.target as Element).closest('.calendar-event, .calendar-time-overlap-count')) {
@@ -1312,19 +1562,48 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
           setCalendarOverlapDetail(null)
         }
       }}>
+      {backlog}
       <header className="calendar-time-header" style={{ '--calendar-day-count': calendarDays.length } as React.CSSProperties}>
         <span className="calendar-time-zone">{timeZoneLabel}</span>
-        {calendarDays.map((date) => {
+        {calendarDays.map((date, index) => {
           const today = dayKey(date) === dayKey(currentTime)
           return <div className={today ? 'today' : ''} key={dayKey(date)}>
             <span>{date.toLocaleDateString(locale, { weekday: 'short' })}</span>
-            <strong>{date.getDate()}</strong>
+            <strong>{previewDate(date)}</strong>
+            {renderLunarDate(index)}
           </div>
         })}
       </header>
-      <div ref={timeGridScrollRef} className="calendar-time-scroll">
-        <div className="calendar-time-canvas" style={{ height: canvasHeight, '--calendar-day-count': calendarDays.length } as React.CSSProperties}>
+      <div className="calendar-all-day" style={{ '--calendar-day-count': calendarDays.length } as React.CSSProperties}>
+        <span>{localize('全天', 'All day')}</span>
+        {calendarDays.map((date, index) => {
+          const entries = allDays[index]
+          const key = dayKey(date)
+          const total = Math.max(entries.length, (slotCounts[key + '/all-day'] || 0) + entries.filter(e => !e.card).length)
+          return <div key={key} className="calendar-all-day-cell" data-plan-day={key}>
+            {entries.length > 0 && renderCalendarEntry(entries[0], true)}
+            {total > 1 && <button onClick={event => {
+              const trigger = event.currentTarget
+              setCalendarOverlapDetail({ day: key, slot: 'all-day', total, entries, trigger })
+            }}>+{total - 1}</button>}
+            <button className="calendar-all-add" aria-label={formatLocalized('在 {date} 添加全天任务', 'Add all-day task on {date}', { date: key })}
+              onClick={() => {
+                const times = fullDay(key)
+                onAddCalendarCard(times.availableAt, times.dueAt)
+              }}>＋</button>
+          </div>
+        })}
+      </div>
+      <div ref={timeGridScrollRef} className="calendar-time-scroll" onScroll={event => {
+        event.currentTarget.parentElement?.style.setProperty('--calendar-scroll-x', `-${event.currentTarget.scrollLeft}px`)
+      }}>
+        <div className="calendar-time-canvas" style={{ height: canvasHeight, '--calendar-hour-height': `${hourHeight}px`, '--calendar-day-count': calendarDays.length } as React.CSSProperties}>
           <div className="calendar-time-axis">
+            {calendarView === 'today' && renderSlots(calendarDays[0])}
+            {calendarDays.some(date => dayKey(date) === dayKey(currentTime)) &&
+              <span className="calendar-now-clock" style={{ top: Math.max(10, todayMinuteTop(minute)) }}>
+                {padTimePart(currentTime.getHours())}:{padTimePart(currentTime.getMinutes())}
+              </span>}
             {Array.from({ length: 24 }, (_, hour) => <time key={hour} style={{ top: calendarView === 'today' ? todaySlots[hour * 2].top : hour * hourHeight }}>{`${padTimePart(hour)}:00`}</time>)}
           </div>
           <div className="calendar-time-columns">
@@ -1332,34 +1611,19 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
               const key = dayKey(date)
               const today = dayKey(date) === dayKey(currentTime)
               const timedLayout = timedLayoutsByDay.get(key) || { layouts: [], overflows: [] }
-              return <div className={`calendar-time-column${today ? ' today' : ''}`} key={dayKey(date)}>
-                <div className="calendar-grid-add-slots">
-                  {todaySlots.map((slot) => {
-                    const slotMinute = slot.index * 30
-                    const timeLabel = `${padTimePart(Math.floor(slotMinute / 60))}:${padTimePart(slotMinute % 60)}`
-                    const dateLabel = date.toLocaleDateString(locale, { month: 'numeric', day: 'numeric' })
-                    return <button type="button" key={slot.index} style={{ top: slot.top, height: slot.height }}
-                      aria-label={formatLocalized('在 {date} {time} 添加卡片', 'Add a card on {date} at {time}', { date: dateLabel, time: timeLabel })}
-                      onClick={() => addCalendarCardInSlot(date, slotMinute)}>
-                      <span className="calendar-slot-add-hint" aria-hidden="true"><b>＋</b>{localize('点击添加任务', 'Click to add task')}</span>
-                    </button>
-                  })}
-                </div>
+              return <div data-plan-day={dayKey(date)} className={`calendar-time-column${today ? ' today' : ''}`} key={dayKey(date)}>
+                {renderSlots(date)}
+                {display.shade && <div className="calendar-off-hours" style={{ '--work-start': workTop(display.start) + 'px', '--work-end': workTop(display.end) + 'px' } as React.CSSProperties} />}
                 {today && <div className="calendar-current-time" style={{ top: calendarView === 'today'
-                  ? todayMinuteTop(currentTime.getHours() * 60 + currentTime.getMinutes())
+                  ? todayMinuteTop(minute)
                   : (currentTime.getHours() + currentTime.getMinutes() / 60) * hourHeight }}><i /></div>}
-                {timedLayout.layouts.map(({ entry, top, height, stackIndex, stackCount }) => {
-                  const totalIndent = stackCount > 1 ? Math.min(28, 7 * (stackCount - 1)) : 0
-                  const indent = stackCount > 1 ? stackIndex * totalIndent / (stackCount - 1) : 0
-                  const singleRow = height <= hourHeight / 2 + 0.5
-                  const className = `calendar-time-event node-${entry.kind}${entry.overdue ? ' overdue' : ''}${stackCount > 2 ? ' dense' : ''}${singleRow ? ' single-row' : ''}`
-                  const overlapTints = ['#eaf4ff', '#f1ecff', '#e9f7ef', '#fff3e5', '#fdeef3', '#eaf7f7']
+                {timedLayout.layouts.map(({ entry, top, height, lane, lanes }) => {
+                  const className = `calendar-time-event node-${entry.kind}${entry.overdue ? ' overdue' : ''}`
                   const horizontalStyle = {
                     top,
-                    left: `calc(${indent}% + 3px)`,
-                    width: `calc(${100 - totalIndent}% - 6px)`,
-                    zIndex: raisedCalendarEntryId === entry.id ? 14 : 4 + stackIndex,
-                    '--calendar-overlap-tint': overlapTints[stackIndex % overlapTints.length]
+                    left: `calc(${100 * lane / lanes}% + 3px)`,
+                    width: `calc(${100 / lanes}% - 6px)`,
+                    zIndex: planning.draft && entry.card?.id === planning.draft.card.id ? 22 : raisedCalendarEntryId === entry.id ? 14 : 4
                   } as React.CSSProperties
                   return <div className={className} key={entry.id} style={{ ...horizontalStyle, height }}>
                     {renderCalendarEntry(entry, true)}
@@ -1368,7 +1632,7 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
                 {timedLayout.overflows.map((overflow) => <button type="button" className="calendar-time-overlap-count" key={`${overflow.top}:${overflow.count}`}
                   style={{ top: overflow.top }} onClick={(event) => {
                     setCalendarDetail(null)
-                    setCalendarOverlapDetail({ entries: overflow.entries, anchor: event.currentTarget.getBoundingClientRect(), trigger: event.currentTarget })
+                    setCalendarOverlapDetail({ day: key, slot: overflow.top, total: overflow.count, entries: overflow.entries, trigger: event.currentTarget })
                   }}>{formatLocalized('+{count} 项', '+{count}', { count: overflow.count })}</button>)}
               </div>
             })}
@@ -1380,25 +1644,47 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
 
   return <>
     <header className="topbar schedule-tabs-topbar page-top-region plan-top-region">
-      <nav className="schedule-tabs" aria-label={localize("计划页面", "Plan page")}>
+      <nav className="schedule-tabs" aria-label={localize("日历页面", "Calendar page")}>
         {([['calendar', localize('日历', 'Calendar')], ['schedule', localize('日程', 'Schedule')], ['overdue', localize('过期', 'Overdue')]] as const).map(([tab, label]) =>
           <button key={tab} className={`project-tab${tab === 'overdue' ? ' overdue-tab' : ''}${requestedTab === tab ? ' active' : ''}`} onClick={() => requestScheduleTab(tab)}>
-            {label}{tab === 'overdue' && requestedTab === 'overdue' && !tabSwitchPending && <em>{filteredOverdueCards.length}</em>}
+            {label}{tab === 'overdue' && requestedTab === 'overdue' && !tabSwitchPending && <em>{overdueTotal}</em>}
           </button>)}
       </nav>
     </header>
     <section className="page-filter-region plan-filter-region" aria-label={localize("计划筛选与操作", "Plan filters and actions")}>
-      {scheduleTab === 'overdue' && <OverdueFilterControl compact value={overdueFilter} onChange={onOverdueFilterChange}
+      {scheduleTab === 'overdue' && <OverdueFilterControl compact
         projects={activeProjects} selectedProjectIds={props.overdueProjectFilter.selectedIds} onProjectChange={onOverdueProjectIdsChange}
         flaggedOnly={overdueFlaggedOnly} onFlaggedOnlyChange={onOverdueFlaggedOnlyChange}
         mergeRepeats={mergeRepeats.overdue} onMergeRepeatsChange={(value) => onMergeRepeatsChange('overdue', value)} />}
       {scheduleTab === 'calendar' && <div className="calendar-toolbar">
-        <strong>{formatCalendarHeading(calendarView, calendarCursor)}</strong>
+        <strong>{formatCalendarHeading(calendarView, calendarCursor, monday, weekdays)}
+          {lunarMonths && <small className="calendar-lunar-months">
+            {formatLocalized('农历{months}', 'Lunar {months}', { months: lunarMonths })}
+          </small>}
+        </strong>
+        {calendarQueryLoading && <small role="status" className="calendar-preview-limit">
+          {localize('正在加载日历…', 'Loading calendar…')}
+        </small>}
+        {limited && <small className="calendar-preview-limit">{localize('重复预览已精简，点日期看全天', 'Partial repeats · select a date for all slots')}</small>}
+        {temporaryTask && <button type="button" className="calendar-temporary" onClick={event => {
+          const trigger = event.currentTarget
+          setCalendarDetail({ entryId: temporaryTask.id, card: temporaryTask, anchor: trigger.getBoundingClientRect(), trigger, virtual: false })
+        }}>{localize('筛选外 · 查看新任务', 'Outside filters · View new task')}</button>}
+        {calendarFailed && <div className="calendar-load-error" role="alert">
+          {localize('日历未能完整加载', 'Calendar could not fully load')}
+          <button type="button" onClick={() => {
+            failedScope.current = null
+            setCalendarStructuralVersion(version => version + 1)
+          }}>{localize('重试', 'Retry')}</button>
+        </div>}
         <div><nav className="calendar-range-switch" aria-label={localize("日历范围", "Calendar range")}>
           {([['today', localize('今天', 'Today')], ['week', localize('本周', 'Week')], ['month', localize('本月', 'Month')]] as const).map(([view, label]) =>
             <button type="button" className={calendarView === view ? 'active' : ''} aria-pressed={calendarView === view} key={view}
               onClick={() => { onCalendarViewChange(view); setCalendarCursor(startOfDay(new Date())) }}>{label}</button>)}
         </nav>
+          <CalendarPreferences value={display} change={setDisplay} />
+          <button type="button" className="calendar-backlog-toggle" aria-pressed={backlogOpen}
+            onClick={() => setBacklogOpen(open => !open)}>{localize('待排期', 'Unscheduled')}</button>
           <TagProjectFilter projects={activeProjects} selectedIds={props.calendarProjectFilter.selectedIds} onChange={onCalendarProjectIdsChange} />
           <MergeRepeatsButton value={mergeRepeats.calendar} onChange={(value) => onMergeRepeatsChange('calendar', value)} />
           <button type="button" className={calendarFlaggedOnly ? 'overdue-flag-filter selected' : 'overdue-flag-filter'}
@@ -1407,22 +1693,10 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
             <FlagIcon filled={calendarFlaggedOnly} />
           </button>
           <BoardStatusFilterAction value={calendarFilter} managementOpen={false} onOpen={() => undefined} onChange={onCalendarFilterChange} />
-          <button type="button" onClick={() => setCalendarCursor((current) => {
-            const next = new Date(current)
-            if (calendarView === 'today') next.setDate(current.getDate() - 1)
-            else if (calendarView === 'week') next.setDate(current.getDate() - 7)
-            else next.setMonth(current.getMonth() - 1, 1)
-            return next
-          })} aria-label={calendarView === 'today' ? localize('前一天', 'Previous day') : calendarView === 'week' ? localize('上一周', 'Previous week') : localize('上个月', 'Previous month')}>‹</button>
+          <button type="button" onClick={() => navigate(-1)} aria-label={calendarView === 'today' ? localize('前一天', 'Previous day') : calendarView === 'week' ? localize('上一周', 'Previous week') : localize('上个月', 'Previous month')}>‹</button>
           <button type="button" className="calendar-today-button" title={localize("返回今天", "Go to today")} aria-label={localize("返回今天", "Go to today")}
-            onClick={() => setCalendarCursor(startOfDay(new Date()))}>{localize("今天", "Today")}</button>
-          <button type="button" onClick={() => setCalendarCursor((current) => {
-            const next = new Date(current)
-            if (calendarView === 'today') next.setDate(current.getDate() + 1)
-            else if (calendarView === 'week') next.setDate(current.getDate() + 7)
-            else next.setMonth(current.getMonth() + 1, 1)
-            return next
-          })} aria-label={calendarView === 'today' ? localize('后一天', 'Next day') : calendarView === 'week' ? localize('下一周', 'Next week') : localize('下个月', 'Next month')}>›</button></div>
+            onClick={goNow}>{localize("今天", "Today")}</button>
+          <button type="button" onClick={() => navigate(1)} aria-label={calendarView === 'today' ? localize('后一天', 'Next day') : calendarView === 'week' ? localize('下一周', 'Next week') : localize('下个月', 'Next month')}>›</button></div>
       </div>}
       {scheduleTab === 'schedule' && <section className="overdue-display-bar compact">
         <div className="schedule-summary"><strong>{agendaTotal}</strong><span>{scheduleLoading ? localize("项日程，正在加载", "scheduled items, loading") : localize("项日程", "scheduled items")}</span></div>
@@ -1450,13 +1724,12 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     {tabSwitchPending ? <section className="schedule-timeline-view themed-board-surface plan-content-region page-content-region page-content-inset bottom-docked-surface">
       <div className="schedule-timeline-empty"><span className="cards-load-more project-level loading" role="status" aria-label={localize('正在切换视图', 'Switching view')}><OverflowIcon direction="down" /></span></div>
     </section> : scheduleTab === 'overdue' ? <section className="overdue-view themed-board-surface plan-content-region page-content-region page-content-inset bottom-docked-surface">
-      <CardList board={visibleOverdueBoard} tags={activeTags} aggregate flat showTypeBadges contextCards={visibleOverdueCards}
+      <CardList board={visibleOverdueBoard} tags={activeTags} aggregate onLoadMoreChildren={onLoadMoreChildren} showTypeBadges contextCards={visibleOverdueBoard.cards}
         contextCardsById={surfaceCardsById} contextBoardsById={surfaceBoardsById} contextProjectsById={sharedContextProjectsById}
         startBlockers={pageExecutionFacts}
         executionChecks={executionChecks}
         collapsed={collapsed} focus={state.focus} dragCardId={dragCardId}
         dragCardTargetId={dragCardTargetId} dragCardTargetBoardId={dragCardTargetBoardId}
-        autoEditCardId={inlineEditingCardId} autoEditCardField={inlineEditingCardField} onAutoEditComplete={onAutoEditCardComplete}
         childDisplaySelections={childDisplaySelections} onSetChildDisplay={onSetChildDisplay}
         onAddCard={onAddCard} onEditCard={onEditCard}
         onUpdateCard={onUpdateCard} onCycleStatus={onCycleStatus} onToggleCollapse={onToggleCollapse}
@@ -1486,33 +1759,36 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
         : <div className="schedule-timeline-empty"><strong>{localize("暂无日程", "No scheduled tasks")}</strong><span>{localize("为卡片设置开始或截止时间后，会显示在这里", "Cards with start or due times appear here")}</span></div>}
       {agendaGroups.length > 0 && !scheduleAtEnd && <span className="cards-load-more project-level schedule-viewport-more" role="status"
         aria-label={localize('下方还有日程', 'More scheduled items below')}><OverflowIcon direction="down" /></span>}
-    </section> : calendarView !== 'month' ? renderCalendarTimeGrid() : <section className="calendar-view view-month themed-board-surface plan-content-region page-content-region page-content-inset bottom-docked-surface"
+    </section> : calendarView !== 'month' ? renderCalendarTimeGrid() : <section data-weekdays={weekdays} className="calendar-view view-month themed-board-surface plan-content-region page-content-region page-content-inset bottom-docked-surface"
       onPointerDownCapture={(event) => {
         if ((calendarDetail || calendarOverlapDetail) && !(event.target as Element).closest('.calendar-event, .calendar-time-overlap-count')) {
           setCalendarDetail(null)
           setCalendarOverlapDetail(null)
         }
       }}>
-      <div className="calendar-weekdays">{[
-        localize('周日', 'Sun'), localize('周一', 'Mon'), localize('周二', 'Tue'), localize('周三', 'Wed'),
-        localize('周四', 'Thu'), localize('周五', 'Fri'), localize('周六', 'Sat')
-      ].map((weekday) => <span key={weekday}>{weekday}</span>)}</div>
-      <div ref={monthGridRef} className="calendar-grid">{calendarDays.map((date) => {
+      {backlog}
+      <div className="calendar-weekdays">{calendarDays.slice(0, weekdays ? 5 : 7).map(date =>
+        <span key={date.getDay()}>{date.toLocaleDateString(language.startsWith('zh') ? 'zh-CN' : 'en-US', { weekday: 'short' })}</span>)}</div>
+      <div ref={monthGridRef} style={{ '--month-event-height': `${MONTH_EVENT_HEIGHT}px` } as React.CSSProperties} className="calendar-grid">{calendarDays.map((date, index) => {
         const key = dayKey(date)
         const entries = visibleCalendarEntriesByDay.get(key) || []
-        const visibleEntries = entries.slice(0, entries.length > monthCellEntryLimit ? monthCellEntryLimit - 1 : monthCellEntryLimit)
-        const hiddenCount = Math.max(0, entries.length - visibleEntries.length)
+        const priority = (entry: CalendarEntry) => planning.draft && entry.card?.id === planning.draft.card.id ? -1 : (entry.status === 'done' ? 4 : 0) + (entry.flagged ? 0 : 2)
+          + (entry.status === 'in_progress' ? 0 : 1)
+        const visibleEntries = [...entries].sort((a, b) => priority(a) - priority(b)).slice(0, Math.min(MONTH_PREVIEW_LIMIT, monthCellEntryLimit))
+        const total = Math.max(entries.length, (slotCounts[key] || 0) + entries.filter(e => !e.card).length)
+        const hiddenCount = Math.max(0, total - visibleEntries.length)
         const isToday = dayKey(date) === dayKey(new Date(now))
         const outside = date.getMonth() !== calendarCursor.getMonth()
         const [defaultHour, defaultMinute] = state.scheduleSettings.defaultStartTime.split(':').map(Number)
         const monthStart = startOfDay(date)
         monthStart.setHours(Number.isFinite(defaultHour) ? defaultHour : 8, Number.isFinite(defaultMinute) ? defaultMinute : 0)
-        return <article className={`calendar-day${outside ? ' outside' : ''}${isToday ? ' today' : ''}`} key={dayKey(date)}>
-          <header><time dateTime={dayKey(date)}>{date.getDate()}</time><div>
-            {hiddenCount > 0 && <button type="button" className="calendar-month-overflow-count calendar-month-overflow-top" onClick={(event) => {
+        return <article data-plan-day={dayKey(date)} className={`calendar-day${outside ? ' outside' : ''}${isToday ? ' today' : ''}`} key={dayKey(date)}>
+          <header><time dateTime={dayKey(date)}>{previewDate(date)}</time>{renderLunarDate(index)}<div>
+            {hiddenCount > 0 && <button type="button" aria-label={formatLocalized('共 {total} 项，另有 {hidden} 项', '{total} tasks, {hidden} more', { total, hidden: hiddenCount })}
+              className="calendar-month-overflow-count calendar-month-overflow-top" onClick={(event) => {
               event.stopPropagation()
               setCalendarDetail(null)
-              setCalendarOverlapDetail({ entries, anchor: event.currentTarget.getBoundingClientRect(), trigger: event.currentTarget })
+              setCalendarOverlapDetail({ day: key, slot: 'month', total, entries, trigger: event.currentTarget })
             }}>{formatLocalized('+{count} 项', '+{count}', { count: hiddenCount })}</button>}
             <button type="button" className="calendar-day-add" onClick={() => onAddCalendarCard(dateTimeInputValue(monthStart), dateTimeInputValue(calendarSlotDueTime(monthStart)))}
               aria-label={formatLocalized('在 {date} 添加卡片', 'Add a card on {date}', { date: date.toLocaleDateString(document.documentElement.lang === 'en' ? 'en-US' : 'zh-CN') })}>＋</button>
@@ -1530,16 +1806,8 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
       const currentCard = calendarQueryCards.find((card) => card.id === calendarDetail.card.id)
         || optimisticCalendarCards.find((card) => card.id === calendarDetail.card.id)
         || calendarDetail.card
-      const belowSpace = window.innerHeight - calendarDetail.anchor.bottom - 14
-      const aboveSpace = calendarDetail.anchor.top - 14
-      const placeBelow = belowSpace >= Math.min(260, aboveSpace) || belowSpace >= aboveSpace
-      const verticalPosition: React.CSSProperties = placeBelow
-        ? { top: calendarDetail.anchor.bottom + 6, maxHeight: Math.max(80, belowSpace) }
-        : { bottom: window.innerHeight - calendarDetail.anchor.top + 6, maxHeight: Math.max(80, aboveSpace) }
       return createPortal(<div ref={calendarDetailRef} className={`calendar-card-detail-popover ${detailTheme.className}`} style={{
-        ...detailTheme.style,
-        left: Math.max(8, Math.min(window.innerWidth - 348, calendarDetail.anchor.left)),
-        ...verticalPosition
+        ...detailTheme.style
       }} onPointerDown={(event) => event.stopPropagation()}>
         {renderScheduleCard(currentCard, false, undefined, true, onCycleStatus, currentCard.id, false, false, true)}
       </div>, document.body)
@@ -1547,14 +1815,29 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
     {calendarOverlapDetail && (() => {
       const detailTheme = calendarDetailTheme()
       const visibleOverlapEntries = calendarOverlapDetail.entries.slice(0, calendarOverlapLimit)
+        .sort((a, b) => Number(isFullDay(b.dueAt, b.endAt)) - Number(isFullDay(a.dueAt, a.endAt)))
+      const group = (entry: CalendarEntry) => {
+        if (isFullDay(entry.dueAt, entry.endAt)) return localize('全天', 'All day')
+        const hour = new Date(entry.dueAt).getHours()
+        return hour < 6 ? localize('凌晨', 'Early morning') : hour < 12 ? localize('上午', 'Morning')
+          : hour < 18 ? localize('下午', 'Afternoon') : localize('晚上', 'Evening')
+      }
       // Overflow pagination is scoped to this one time cell. Other cells and
       // the global SQLite page cursor must not keep this cell's loader alive.
       const overlapHasMore = visibleOverlapEntries.length < calendarOverlapDetail.entries.length
       return createPortal(<div className={`modal-backdrop calendar-overlap-list-backdrop ${detailTheme.className}`} style={detailTheme.style}
         onPointerDown={() => setCalendarOverlapDetail(null)}>
         <div ref={calendarOverlapDetailRef} className="calendar-overlap-list-popover" onPointerDown={(event) => event.stopPropagation()}>
-          <header><strong>{formatLocalized('{count} 张重叠卡片', '{count} overlapping cards', { count: calendarOverlapDetail.entries.length })}</strong></header>
-          <div className="schedule-day-items">{visibleOverlapEntries.map((entry) => entry.card
+          <header><strong>{formatLocalized('共 {count} 项', '{count} tasks', { count: needsDetail && detailState !== 'complete' ? calendarOverlapDetail.total ?? calendarOverlapDetail.entries.length : calendarOverlapDetail.entries.length })}</strong>
+            <button className="icon-button" aria-label={localize('关闭', 'Close')} onClick={() => {
+              calendarOverlapDetail.trigger.focus()
+              setCalendarOverlapDetail(null)
+            }}>×</button></header>
+          {detailState === 'loading' && <span role="status">{localize('正在加载日历…', 'Loading calendar…')}</span>}
+          {detailState === 'failed' && <button onClick={() => detailNext.current?.()}>{localize('重试', 'Retry')}</button>}
+          <div className="schedule-day-items">{visibleOverlapEntries.map((entry, index) => <Fragment key={entry.id}>
+            {(!index || group(visibleOverlapEntries[index - 1]) !== group(entry)) && <h4 className="calendar-period">{group(entry)}</h4>}
+            {entry.card
             ? renderAgendaEntryRow({
               card: entry.card,
               time: entry.dueAt,
@@ -1564,7 +1847,10 @@ export function ScheduleView(props: ScheduleViewProps): React.JSX.Element {
               <time className="schedule-agenda-range" dateTime={entry.dueAt}>{formatScheduleDateTime(entry.dueAt)}</time>
               <i aria-hidden="true" />
               <div className="schedule-agenda-card">{renderCalendarEntry(entry)}</div>
-            </div>)}</div>
+            </div>}</Fragment>)}</div>
+          {!overlapHasMore && hasDetailPage && calendarOverlapAtEnd && detailState === 'idle' &&
+            <AutoLoadMore className="cards-load-more project-level" resetKey={expandedCards.length}
+              label={localize('正在加载更多日历卡片', 'Loading more calendar cards')} onLoad={() => detailNext.current?.()} />}
           {overlapHasMore && calendarOverlapAtEnd && (calendarQueryLoading
             ? <span className="cards-load-more project-level loading" role="status"
               aria-label={localize('正在加载更多日历卡片', 'Loading more calendar cards')}><OverflowIcon direction="down" /></span>

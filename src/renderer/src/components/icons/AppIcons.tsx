@@ -76,6 +76,12 @@ export function CloudSyncIcon({ state = 'idle' }: { state?: 'idle' | 'syncing' |
   </Glyph>
 }
 
+export function KanbanIcon(): React.JSX.Element {
+  return <Glyph size={16}>
+    <path d="M6 2.5H18Q20 2.5 20 4.5V19.5Q20 21.5 18 21.5H6Q4 21.5 4 19.5V4.5Q4 2.5 6 2.5Z M8 3V21 M11.5 8H16.5" />
+  </Glyph>
+}
+
 export function AddKanbanIcon(): React.JSX.Element {
   return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M11 20H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v5M7.5 8v7M11.5 8v4M15.5 8v2" />
@@ -128,8 +134,8 @@ export function WaitingIcon(): React.JSX.Element {
 }
 
 export function CardActionIcon({ name }: { name: 'focus' | 'delete' | 'cancel' }): React.JSX.Element {
-  return name === 'focus' ? <Glyph className="tomato-icon">
-    <path d="M12 6C6 4 3 8 3 12c0 5 4 9 9 9s9-4 9-9c0-4-3-8-9-6ZM12 6l-3-3m3 3 3-3m-3 3v3" />
+  return name === 'focus' ? <Glyph className="focus-session-icon">
+    <path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM10 8l6 4-6 4Z" />
   </Glyph> : name === 'cancel' ? <Glyph className="cancel-card-icon">
     <circle cx="12" cy="12" r="9" /><path d="m9 9 6 6m0-6-6 6" />
   </Glyph> : <Glyph><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7" /></Glyph>
@@ -138,5 +144,19 @@ export function CardActionIcon({ name }: { name: 'focus' | 'delete' | 'cancel' }
 export function OverflowIcon({ direction }: { direction: 'right' | 'down' }): React.JSX.Element {
   return <svg className={`bi bi-chevron-double-${direction}`} viewBox="0 0 16 16" aria-hidden="true">
     {direction === 'right' ? <><path d="m1.5 3 5 5-5 5" /><path d="m9 3 5 5-5 5" /></> : <><path d="m3 1.5 5 5 5-5" /><path d="m3 9 5 5 5-5" /></>}
+  </svg>
+}
+
+// A single template silhouette for desktop and iOS, including a transparent tick.
+export function TaskStateIcon({ state }: { state: import('../../../../shared/types/card').CardStatus | 'waiting' }): React.JSX.Element {
+  return <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none"
+    stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+    {state === 'done'
+      ? <path fill="currentColor" stroke="none" fillRule="evenodd"
+          d="M10 1a9 9 0 1 0 0 18 9 9 0 1 0 0-18ZM5.4 10.4a.9.9 0 0 1 1.3-1.3l2.1 2.1 4.6-4.6a.9.9 0 0 1 1.3 1.3l-5.25 5.25a.9.9 0 0 1-1.3 0Z" />
+      : <circle cx="10" cy="10" r="8.2" strokeDasharray={state === 'staged' ? '3.15 3.29' : undefined} />}
+    {state === 'waiting' && <path d="M10 5.5V10l3 1.8" />}
+    {state === 'abandoned' && <path strokeWidth="2" d="M8 7.4v5.2m4-5.2v5.2" />}
+    {state === 'deleted' && <path d="M7 10h6" />}
   </svg>
 }

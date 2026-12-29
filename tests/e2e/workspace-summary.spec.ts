@@ -1,8 +1,10 @@
 import { expect, test } from './fixtures'
 
+test.use({ freeEdition: false })
+
 test('workspace totals are complete and refresh when switching workspaces', async ({ mainPage }) => {
   await mainPage.getByRole('button', { name: '添加项目' }).click()
-  const projectTitle = mainPage.getByRole('textbox', { name: '重命名项目' })
+  const projectTitle = mainPage.getByRole('textbox', { name: '项目名称' })
   await projectTitle.fill('统计项目')
   await projectTitle.press('Enter')
 
@@ -16,19 +18,45 @@ test('workspace totals are complete and refresh when switching workspaces', asyn
   await cardTitle.fill('统计卡片')
   await cardTitle.press('Enter')
 
-  await mainPage.getByRole('button', { name: '设置' }).click()
-  const totals = mainPage.locator('.workspace-loader .settings-value')
-  await expect(totals).toContainText(/1 个项目.*1 个看板.*1 张卡片/)
+  await mainPage.getByRole('button', { name: '设置', exact: true }).click()
+  const totals = mainPage.locator('.workspace-loader .settings-value').filter({ hasText: '个项目' })
+  await expect(totals).toContainText(/^1 个项目 ·\s*1 个看板 ·\s*1 张卡片$/)
+  await expect(mainPage.locator('.workspace-loader .settings-value')).toHaveCount(1)
+  await expect(mainPage.locator('#workspace-select option:checked')).toHaveText('默认空间')
   const workspaceSelect = mainPage.locator('#workspace-select')
+  await workspaceSelect.hover()
+  const tooltip = mainPage.locator('.global-hover-tooltip')
+  await expect(tooltip).toContainText(/创建来源\s+Mac · [A-F0-9]{8}\s+创建时间\s+\d{4}.*空间编号\s+[a-z0-9]{6}/s)
   const originalWorkspaceId = await workspaceSelect.inputValue()
 
   await mainPage.getByRole('button', { name: '新建空间' }).click()
   await mainPage.getByPlaceholder('输入空间名称').fill('空白统计空间')
   await mainPage.getByRole('button', { name: '创建', exact: true }).click()
   await expect(workspaceSelect).toBeHidden()
-  await mainPage.getByRole('button', { name: '设置' }).click()
-  await expect(totals).toContainText(/0 个项目.*0 个看板.*0 张卡片/)
+  await mainPage.getByRole('button', { name: '设置', exact: true }).click()
+  await expect(totals).toContainText(/^0 个项目 ·\s*0 个看板 ·\s*0 张卡片$/)
 
   await workspaceSelect.selectOption(originalWorkspaceId)
-  await expect(totals).toContainText(/1 个项目.*1 个看板.*1 张卡片/)
+  await expect(totals).toContainText(/^1 个项目 ·\s*1 个看板 ·\s*1 张卡片$/)
+
+  await mainPage.evaluate(async () => {
+    const project = (await window.api.loadBoards()).projects.find(item => item.title === '统计项目')!
+    await window.api.setupProjectPrivacy('privacy-test-password', [
+      { questionId: 'first_school', answer: 'school' }, { questionId: 'childhood_nickname', answer: 'name' }
+    ])
+    await window.api.setProjectPrivate(project.id, true)
+  })
+  await mainPage.reload()
+  await mainPage.locator('.app-bottom-bar').hover()
+  await mainPage.getByRole('button', { name: '管理隐私空间' }).click()
+  await mainPage.getByRole('menuitem', { name: '锁定', exact: true }).click()
+  if (!await workspaceSelect.isVisible()) await mainPage.getByRole('button', { name: '设置', exact: true }).click()
+  await expect(totals).toContainText(/^0 个项目 ·\s*0 个看板 ·\s*0 张卡片$/)
+  await expect(mainPage.locator('.workspace-loader')).not.toContainText('隐私空间')
+  await mainPage.locator('.app-bottom-bar').hover()
+  await mainPage.getByRole('button', { name: '解锁隐私空间' }).click()
+  const password = mainPage.getByPlaceholder('当前密码')
+  await password.fill('privacy-test-password')
+  await password.press('Enter')
+  await expect(totals).toContainText(/^1 个项目 ·\s*1 个看板 ·\s*1 张卡片$/)
 })

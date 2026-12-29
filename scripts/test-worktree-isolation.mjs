@@ -11,7 +11,7 @@ const profiles = new Set()
 try {
   for (const cwd of paths) {
     assert(statSync(join(cwd, '.git')).isFile())
-    const fallback = mkdtempSync(join(tmpdir(), 'cardex-test-'))
+    const fallback = mkdtempSync(join(tmpdir(), 'yishankanban-test-'))
     const app = await electron.launch({
       cwd, executablePath: join(cwd, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'),
       args: ['.', '--user-data-dir=' + fallback],

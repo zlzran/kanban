@@ -1,11 +1,15 @@
 package workspace
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/url"
+	"reflect"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	"github.com/google/uuid"
@@ -86,6 +90,42 @@ func flattenSyncedNoteDocument(noteID string, document map[string]any) ([]synced
 	return rows, nil
 }
 
+// Field history is bounded and cannot be opened as a full note. Preserve the
+// outgoing document once per remote batch when existing blocks are replaced
+// or removed. Pure additions and identical replays don't need a snapshot.
+func protectBeforeSync(tx *sql.Tx, noteID, raw string, prior map[string]any, next []syncedNoteBlockRow) error {
+	existing, err := flattenSyncedNoteDocument(noteID, prior)
+	if err == nil {
+		byID := make(map[string]map[string]any, len(next))
+		for _, row := range next {
+			byID[row.ID] = row.Block
+		}
+		changed := false
+		for _, row := range existing {
+			if !reflect.DeepEqual(byID[row.ID], row.Block) {
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			return nil
+		}
+	}
+	var markdown string
+	if err := tx.QueryRow("SELECT markdown_projection FROM note_documents WHERE note_id=?", noteID).Scan(&markdown); err != nil {
+		return err
+	}
+	// Same content key and manifest as the desktop sync path.
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte("blocks_v1\x00"+raw+"\x00"+markdown)))
+	_, err = tx.Exec(`INSERT INTO note_versions(id,note_id,format,schema_version,document_json,markdown,plain_text,
+        source_revision,kind,name,pinned,content_hash,asset_manifest_json,created_at)
+        SELECT ?,note_id,format,schema_version,document_json,markdown_projection,plain_text_projection,
+        revision,'protection','Before sync',1,?,?,? FROM note_documents WHERE note_id=? AND format='blocks_v1'
+        AND NOT EXISTS (SELECT 1 FROM note_versions WHERE note_id=? AND kind='protection' AND content_hash=?)`,
+		uuid.NewString(), hash, noteVersionAssets(raw, markdown), time.Now().UTC().Format(time.RFC3339Nano), noteID, noteID, hash)
+	return err
+}
+
 func rebuildSyncedNote(tx *sql.Tx, noteID, changedAt string) error {
 	rows, err := tx.Query(`SELECT block_id,parent_block_id,sort,block_json FROM note_block_sync
 		WHERE note_id=? AND deleted_at IS NULL ORDER BY parent_block_id,sort,block_id`, noteID)
@@ -121,6 +161,22 @@ func rebuildSyncedNote(tx *sql.Tx, noteID, changedAt string) error {
 		return err
 	}
 	markdown, plain := projectSyncedNoteDocument(document)
+	var old sql.NullString
+	if err = tx.QueryRow("SELECT document_json FROM note_documents WHERE note_id=?", noteID).Scan(&old); err != nil {
+		return err
+	}
+	if old.Valid && old.String != "" {
+		var prior map[string]any
+		if json.Unmarshal([]byte(old.String), &prior) != nil {
+			return ErrInvalidTaskCard
+		}
+		if err = protectBeforeSync(tx, noteID, old.String, prior, values); err != nil {
+			return err
+		}
+		if err = carryNoteExtensions(prior, document); err != nil {
+			return err
+		}
+	}
 	documentJSON, err := json.Marshal(document)
 	if err != nil {
 		return err
@@ -311,7 +367,22 @@ func rebuildSyncedNoteIndexes(tx *sql.Tx, noteID string, document map[string]any
 	if err := visit(blocks, nil); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE cards SET content=?,updated_at=MAX(updated_at,?),record_version=record_version+1 WHERE id=?`,
+	var split int
+	if err = tx.QueryRow("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='workspace_items'").Scan(&split); err != nil {
+		return err
+	}
+	if split != 0 {
+		updated, updateErr := updateOneItem(tx, "UPDATE notes SET markdown_projection=? WHERE id=?", markdown, noteID)
+		if updateErr != nil {
+			return updateErr
+		}
+		if !updated {
+			return ErrInvalidWorkspace
+		}
+		_, err = tx.Exec("UPDATE workspace_items SET updated_at=MAX(updated_at,?) WHERE id=?", changedAt, noteID)
+		return err
+	}
+	_, err = tx.Exec(`UPDATE cards SET content=?,updated_at=MAX(updated_at,?) WHERE id=?`,
 		markdown, changedAt, noteID)
 	return err
 }
@@ -642,4 +713,80 @@ func trimProjectedMarkdown(value string) string {
 		value = strings.ReplaceAll(value, "\n\n\n", "\n\n")
 	}
 	return strings.TrimRight(value, "\n")
+}
+
+// Carry unrecognized fields across projections from clients that only know
+// the current editor schema. Match by stable IDs, never by a block's position.
+func carryNoteExtensions(previous, next map[string]any) error {
+	copyExtras := func(src, dst map[string]any, known string) {
+		for key, value := range src {
+			if _, present := dst[key]; !present && !strings.Contains(" "+known+" ", " "+key+" ") {
+				dst[key] = value
+			}
+		}
+	}
+	if next == nil {
+		return ErrInvalidTaskCard
+	}
+	copyExtras(previous, next, "documentId version blocks")
+	old := map[string]map[string]any{}
+	var walk func([]any, int, bool) error
+	walk = func(items []any, depth int, collect bool) error {
+		if depth > 128 {
+			return ErrInvalidTaskCard
+		}
+		for _, item := range items {
+			block, ok := item.(map[string]any)
+			if !ok {
+				return ErrInvalidTaskCard
+			}
+			id, _ := block["id"].(string)
+			if collect {
+				if !validSyncedNoteBlock(id, block) {
+					return ErrInvalidTaskCard
+				}
+				old[id] = block
+			} else if prior := old[id]; prior != nil && prior["type"] == block["type"] {
+				copyExtras(prior, block, "id type children content props metadata")
+				if metadata, ok := prior["metadata"].(map[string]any); ok {
+					target, _ := block["metadata"].(map[string]any)
+					if target == nil {
+						target = map[string]any{}
+					}
+					copyExtras(metadata, target, "name aliases memo")
+					if len(target) > 0 {
+						block["metadata"] = target
+					}
+				}
+				images := map[string]map[string]any{}
+				before, _ := prior["content"].([]any)
+				for _, raw := range before {
+					node, _ := raw.(map[string]any)
+					if node["type"] == "image" {
+						key, _ := node["id"].(string)
+						images[key] = node
+					}
+				}
+				after, _ := block["content"].([]any)
+				for _, raw := range after {
+					node, _ := raw.(map[string]any)
+					if node["type"] == "image" {
+						key, _ := node["id"].(string)
+						copyExtras(images[key], node, "id type props metadata")
+					}
+				}
+			}
+			children, _ := block["children"].([]any)
+			if err := walk(children, depth+1, collect); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	before, _ := previous["blocks"].([]any)
+	after, _ := next["blocks"].([]any)
+	if err := walk(before, 0, true); err != nil {
+		return err
+	}
+	return walk(after, 0, false)
 }

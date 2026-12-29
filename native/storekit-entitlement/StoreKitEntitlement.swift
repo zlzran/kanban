@@ -43,6 +43,10 @@ public func yishankanbanCheckEntitlement(_ rawProductId: UnsafePointer<CChar>?) 
         return encoded(EntitlementResponse(status: "error", productId: "", transactionId: nil, revocationDate: nil, error: "Missing product identifier"))
     }
     let productId = String(cString: rawProductId)
+    guard productId == "com.seanran.yishankanban.pro",
+          Bundle.main.bundleIdentifier == "com.seanran.yishankanban" else {
+        return encoded(EntitlementResponse(status: "error", productId: productId, transactionId: nil, revocationDate: nil, error: nil))
+    }
     guard #available(macOS 12.0, *) else {
         return encoded(EntitlementResponse(status: "unsupported", productId: productId, transactionId: nil, revocationDate: nil, error: "StoreKit 2 requires macOS 12 or later"))
     }
@@ -55,7 +59,9 @@ public func yishankanbanCheckEntitlement(_ rawProductId: UnsafePointer<CChar>?) 
         for await result in Transaction.currentEntitlements {
             switch result {
             case .verified(let transaction):
-                guard transaction.productID == productId else { continue }
+                guard transaction.productID == productId,
+                      transaction.appBundleID == Bundle.main.bundleIdentifier,
+                      transaction.productType == .nonConsumable else { continue }
                 let revokedAt = transaction.revocationDate.map { ISO8601DateFormatter().string(from: $0) }
                 response.store(EntitlementResponse(
                     status: revokedAt == nil ? "entitled" : "revoked",
@@ -71,6 +77,16 @@ public func yishankanbanCheckEntitlement(_ rawProductId: UnsafePointer<CChar>?) 
                     matchingUnverifiedError = String(describing: verificationError)
                 }
             }
+        }
+        // Refunded purchases can disappear from currentEntitlements. Check the
+        // signed latest transaction for a positive revocation signal.
+        if case .verified(let latest)? = await Transaction.latest(for: productId),
+           latest.productID == productId, latest.appBundleID == Bundle.main.bundleIdentifier,
+           latest.productType == .nonConsumable, let revoked = latest.revocationDate {
+            response.store(EntitlementResponse(status: "revoked", productId: productId,
+                transactionId: String(latest.id), revocationDate: ISO8601DateFormatter().string(from: revoked), error: nil))
+            semaphore.signal()
+            return
         }
         response.store(matchingUnverifiedError == nil
             ? EntitlementResponse(status: "not_entitled", productId: productId, transactionId: nil, revocationDate: nil, error: nil)

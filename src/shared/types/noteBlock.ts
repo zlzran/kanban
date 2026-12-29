@@ -88,8 +88,13 @@ export interface StoredNoteDocument {
   revision: number
   updatedAt: string
   affectedSourceTaskIds?: string[]
-  /** Latest owning card row after its Markdown projection was committed. */
-  card?: import('./card').BoardCard
+  /** Transaction results only, absent for ordinary edits. */
+  updatedBoundTasks?: import('./card').BoardCard[]
+  deletedBoundTasks?: import('./card').BoardCard[]
+}
+
+export interface SavedNoteDocument extends StoredNoteDocument {
+  note: import('./note').NoteSnapshot
 }
 
 export type NoteVersionKind = 'automatic' | 'manual' | 'protection'
@@ -111,6 +116,16 @@ export interface NoteVersion {
   createdAt: string
 }
 
+export interface NoteHistoryRequest {
+  noteId: string
+  action: 'list' | 'capture' | 'pin' | 'delete'
+  id?: string
+  name?: string
+  pinned?: boolean
+  limit?: number
+  cursor?: { id: string; createdAt: string } | null
+}
+
 export interface NoteVersionPage {
   items: NoteVersion[]
   nextCursor: { createdAt: string; id: string } | null
@@ -123,6 +138,8 @@ export interface SaveNoteBlockDocumentInput {
   expectedRevision?: number
   /** New generated tasks committed atomically with the document that binds them. */
   createdBoundTasks?: import('./card').BoardCard[]
+  /** Mac command only. Absent means detach only. Never serialized into the document. */
+  removedBoundTasks?: Array<{ blockId: string; taskId: string; expectedVersion?: number }>
 }
 
 export interface NoteBlockIndexEntry {

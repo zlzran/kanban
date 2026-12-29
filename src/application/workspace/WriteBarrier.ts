@@ -28,6 +28,23 @@ export class WriteBarrier {
     return write
   }
 
+  /** Wait for dependencies of a new edit without acknowledging unrelated failed writes. */
+  async waitForFields(entity: string, fields: string[]): Promise<void> {
+    const keys = fields.map((field) => JSON.stringify([entity, field]))
+    for (;;) {
+      const writes = keys.flatMap((key) => this.latest.get(key) ?? [])
+      if (!writes.length) break
+      await Promise.allSettled(writes)
+    }
+    if (keys.some((key) => this.failures.has(key))) throw new Error('Required fields have not been saved')
+  }
+
+  /** Explicit abandonment of one failed operation, never an in-flight write. */
+  discardFailure(key: unknown): void {
+    if (this.latest.has(key)) throw new Error('Write still pending')
+    this.failures.delete(key)
+  }
+
   async drain(): Promise<void> {
     while (this.pending.size) await Promise.allSettled([...this.pending])
     if (this.failures.size) throw new Error('Workspace writes have not been saved')

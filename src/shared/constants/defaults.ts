@@ -17,7 +17,7 @@ export const DEFAULT_PAGE_FILTER_SETTINGS: PageFilterSettings = {
   nowPrimaryExpiresAt: null,
   habitView: 'week',
   habitStatisticsRange: 'all',
-  settingsLocation: { tab: 'data', dataTab: 'archived' },
+  settingsLocation: { tab: 'data', dataTab: 'workspace' },
   scheduleTab: 'overdue',
   calendarView: 'month',
   calendarProjectIds: [],
@@ -30,6 +30,7 @@ export const DEFAULT_PAGE_FILTER_SETTINGS: PageFilterSettings = {
   overdueFilter: { waiting: true, staged: false, in_progress: true, done: false, abandoned: false, deleted: false },
   calendarFlaggedOnly: false,
   scheduleFlaggedOnly: false,
+  overdueRange: { from: '', through: '' },
   overdueFlaggedOnly: false,
   importantProjectIds: [],
   selectedTagId: null,
@@ -54,6 +55,9 @@ export const DEFAULT_PAGE_FILTER_SETTINGS: PageFilterSettings = {
 }
 
 export const DEFAULT_SCHEDULE_SETTINGS = {
+  allowFutureHabitCheckins: false,
+  defaultStartReminderMinutes: -1,
+  defaultDueReminderMinutes: -1,
   defaultStartTime: '08:00',
   defaultDueTime: '17:00',
   repeatDefaultStartTime: '08:00',

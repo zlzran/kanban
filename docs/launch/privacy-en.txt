@@ -1,0 +1,35 @@
+Yishan Kanban Privacy Policy
+
+Mac, iPhone and iPad · Version 1.0
+
+Yishan Kanban is provided by the developer listed on its App Store page. Local tasks, notes and habits work offline without a Yishan account. We do not sell personal information, show third-party ads or track you across apps.
+
+1. Data on your device
+
+To carry out your requests, the app stores projects, tasks, dates, tags, notes, images, attachments, habit check-ins, reminders and focus records in your workspace. Preferences, window and navigation state, recent visits, history and file locations may also be stored locally. Identifiers and change records distinguish workspaces, devices, items and versions, prevent duplicate writes and resolve conflicts. Local-only work does not send this content to a developer server.
+
+When you choose a file or photo, the app reads your selection to open, import, display or export it. Imported attachments can create separate copies. The app may retain system-granted file access to reopen a workspace. If you decline access, the corresponding file operation will be unavailable.
+
+2. Reminders and private space
+
+If you enable reminders, the app gives the operating system notification content and delivery times. Notifications can appear on the lock screen or in Notification Center. Turn off notifications or adjust previews in system settings. Private space hides projects within the app. It does not encrypt the entire database, attachments or exports. Protect your device, backups and passwords. Never send the developer your keys or passwords.
+
+3. Optional third-party sync
+
+When you configure and enable sync, the app sends workspace data to your chosen S3-compatible storage. Connection tests, remote workspace listings, downloads and sync requests contact that provider directly. The provider may receive your network address, request details, storage paths and authentication information needed for the operation. Synced data may include tasks, notes, attachments, check-ins, focus records, shared preferences, privacy settings, device and workspace identifiers, versions and deletion records.
+
+Mac uses system-backed secure storage for saved sync credentials. iPhone and iPad use Keychain. The developer does not host your bucket. Use limited credentials and secure connections. Review the provider’s access controls, storage region and privacy terms. Choosing storage abroad may transfer data across borders. Turning off sync stops future syncing and leaves existing copies intact. To remove remote data, stop sync on other devices first, then manage objects, versions and backups with your provider.
+
+4. Purchases and voluntary tips
+
+Apple handles payments. The app uses StoreKit to display products and prices, verify purchases and refunds, and process transactions. Product and transaction identifiers, verification dates and entitlement status may be kept on the device for restoration and offline access. The app does not give the developer your payment card number or Apple account password. Tips do not unlock Pro. Apple may make sales, usage or diagnostic reports available under its policies and your system settings.
+
+5. Retention and deletion
+
+Workspace files remain until you delete them. Removing a workspace from the list leaves its files in place. Deleted items may be recoverable in Data Management until permanently deleted. Note history, undo records, exports, system backups and third-party storage versions can exist separately. Check and remove these copies separately. Uninstalling the app may leave external files, Keychain entries, backups and cloud copies. Apple manages transaction retention and refunds.
+
+6. Your choices and contact
+
+You can view, correct, export or delete content in the app and manage permissions in system settings. Turning off optional features leaves other local features available. Minors should use the app with guidance from a guardian. If you ask for support, we use the contact details and issue description you submit to handle your request. We delete them when no longer needed unless retention is required by law. Please redact private information in screenshots.
+
+We will update this policy and announce material changes in the app or on the support page. For privacy questions or requests about your information, contact the developer through App Support on the App Store listing.

@@ -1,0 +1,146 @@
+import { closeDrawerAtEdge } from './statistics-drawer'
+import { expect, test } from './fixtures'
+
+test.use({ freeEdition: false })
+
+test('focus distribution reconciles project and unassigned records with the exact date range', async ({ mainPage: page }) => {
+  const names = ['时间甲', '时间乙']
+  for (const name of names) {
+    await page.getByRole('button', { name: '添加项目' }).click()
+    const title = page.getByRole('textbox', { name: '项目名称' })
+    await title.fill(name)
+    await title.press('Enter')
+    await expect(page.locator('.project-tab').filter({ hasText: name })).toBeVisible()
+  }
+  await page.evaluate(async names => {
+    const state = await window.api.loadBoards()
+    const [a, b] = names.map(name => state.projects.find(p => p.title === name)!.id)
+    for (const [projectId, minutes, days] of [[a, 60, 0], [b, 30, 0], [null, 10, 0], [a, 15, 1]] as const) {
+      const date = new Date()
+      date.setDate(date.getDate() - days)
+      await window.api.recordFocusCredit({ id: crypto.randomUUID(), targetType: projectId ? 'project' : 'global',
+        targetId: projectId || '__global_focus__', projectId, completedAt: date.toISOString(), minutes, pomodoros: 0 })
+    }
+  }, names)
+  await page.getByRole('button', { name: '管理侧边栏' }).click()
+  await page.locator('.sidebar-more-link').filter({ hasText: '统计' }).click()
+  await page.locator('.statistics-tabs').getByText('推进', { exact: true }).click()
+  const rows = page.locator('.distribution-row')
+  await expect(rows).toHaveCount(3)
+  await expect(rows.locator('.distribution-title')).toHaveText([...names, '未分配'])
+  await expect(rows.locator('span:nth-child(4)')).toHaveText(['60%', '30%', '10%'])
+  const dialog = page.getByRole('dialog', { name: '推进记录' })
+  await page.locator('.statistics-tabs').getByText('总览', { exact: true }).click()
+  const cumulative = page.locator('.current-lifecycle-metrics .hours')
+  await cumulative.click()
+  await expect(dialog.locator('header')).toContainText('累计')
+  await expect(dialog.locator('article')).toHaveCount(4)
+  await closeDrawerAtEdge(dialog, 'bottom')
+  await expect(cumulative).toBeFocused()
+  await page.locator('.statistics-tabs').getByText('复盘', { exact: true }).click()
+  const previous = page.locator('.statistics-trend tbody tr').nth(1).locator('button').nth(1)
+  await previous.click()
+  await expect(dialog.locator('article')).toHaveCount(1)
+  await expect(dialog.locator('.history-metrics strong').first()).toHaveText('15m')
+  await page.keyboard.press('Escape')
+  await expect(previous).toBeFocused()
+  await page.locator('.statistics-tabs').getByText('推进', { exact: true }).click()
+  for (const [i, duration] of [[0, '1h'], [2, '10m']] as const) {
+    await rows.nth(i).click()
+    await expect(dialog.locator('article')).toHaveCount(1)
+    await expect(dialog.locator('.history-metrics strong').first()).toHaveText(duration)
+    await expect(dialog.locator('.history-filters')).toHaveCount(0)
+    await dialog.getByRole('button', { name: '关闭' }).click()
+  }
+  await page.locator('.statistics-period-select').selectOption('week')
+  await expect(rows.first().locator('strong')).toHaveText('1h 15m')
+  const trend = page.locator('.focus-trend')
+  await expect(trend.locator('.focus-totals strong')).toHaveText('1h 55m')
+  await expect(trend.locator('.focus-calendar button')).toHaveCount(7)
+  await trend.locator('.focus-calendar button:enabled').first().click()
+  await expect(dialog.locator('article')).toHaveCount(1)
+  await expect(dialog.locator('article')).toContainText('15m')
+  await page.keyboard.press('Escape')
+  await trend.getByRole('button', { name: '周', exact: true }).click()
+  await expect(trend.locator('.focus-totals strong')).toHaveText('1h 55m')
+  await rows.first().click()
+  await expect(dialog.locator('article')).toHaveCount(2)
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '项目筛选' }).click()
+  await page.locator('.tag-project-filter-popover').getByLabel(names[0]).check()
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('100%')
+  await expect(trend.locator('.focus-totals strong')).toHaveText('1h 15m')
+  await page.locator('.statistics-tabs').getByText('项目', { exact: true }).click()
+  const comparison = page.locator('.comparison tbody tr')
+  await expect(comparison).toHaveCount(1)
+  await expect(comparison).toContainText(names[0])
+  await comparison.getByText('1h 15m').click()
+  await expect(dialog.locator('article')).toHaveCount(2)
+})
+
+test('focus distribution shows five projects and expands the remaining projects without hiding unassigned time', async ({ mainPage: page, electronApp }) => {
+  await electronApp.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('statistics:load-focus')
+    ipcMain.handle('statistics:load-focus', () => ({
+      projectTotals: [2, 6, 1, 4, 7, 3, 5, 0].map(i => ({
+        projectId: i ? String(i) : '', title: 'P' + i, minutes: i || 12, sessions: 1
+      })),
+      totalMinutes: 40, weekMinutes: 40, totalSessions: 8, weekSessions: 8
+    }))
+  })
+  await page.getByRole('button', { name: '管理侧边栏' }).click()
+  await page.locator('.sidebar-more-link').filter({ hasText: '统计' }).click()
+  await page.locator('.statistics-tabs').getByText('推进', { exact: true }).click()
+  const titles = page.locator('.distribution-title')
+  await expect(titles).toHaveText(['P7', 'P6', 'P5', 'P4', 'P3', '▸ 其他项目 (2)', '未分配'])
+  const other = page.locator('.distribution-row.other')
+  await expect(other).toContainText('7.5%')
+  await other.click()
+  await expect(page.locator('.distribution-extra .distribution-title')).toHaveText(['P2', 'P1'])
+  await other.click()
+  await expect(titles).toHaveCount(7)
+})
+
+test('statistics drilldown separates imported time from sessions and keeps older comparison periods', async ({ mainPage: page }) => {
+  await page.evaluate(async () => {
+    const credit = async (id: string, days: number, minutes: number) => {
+      const date = new Date()
+      date.setDate(date.getDate() - days)
+      await window.api.recordFocusCredit({ id, targetType: 'global', targetId: '__global_focus__',
+        projectId: null, completedAt: date.toISOString(), minutes, pomodoros: 0 })
+    }
+    await credit('legacy-card-imported', 0, 20)
+    await credit('recent-session', 0, 5)
+    await credit('old-session', 400, 7)
+  })
+  await page.getByRole('button', { name: '管理侧边栏' }).click()
+  await page.locator('.sidebar-more-link').filter({ hasText: '统计' }).click()
+  const metrics = page.locator('.selected-period .statistics-metric')
+  const dialog = page.getByRole('dialog', { name: '推进记录' })
+  await metrics.nth(1).click()
+  await expect(dialog.locator('article')).toHaveCount(1)
+  await expect(dialog.locator('article')).toContainText('5m')
+  await page.keyboard.press('Escape')
+  await metrics.nth(2).click()
+  await expect(dialog.locator('article')).toHaveCount(2)
+  await expect(dialog.locator('.history-metrics strong').first()).toHaveText('25m')
+  await expect(dialog.locator(':scope > small')).toContainText('20m')
+  await page.keyboard.press('Escape')
+  await page.locator('.statistics-tabs').getByText('推进', { exact: true }).click()
+  const trend = page.locator('.focus-trend')
+  await expect(trend.locator('.focus-totals strong')).toHaveText('25m')
+  await trend.getByRole('button', { name: '次数', exact: true }).click()
+  await expect(trend.locator('.focus-totals strong')).toHaveText('1 次')
+  await trend.locator('.trend-bars button').click()
+  await expect(dialog.locator('article')).toHaveCount(1)
+  await expect(dialog.locator('article')).toContainText('5m')
+  await page.keyboard.press('Escape')
+  await page.locator('.statistics-period-select').selectOption('year')
+  await expect(trend.locator('.focus-calendar button')).toHaveCount(365)
+  await expect(trend.locator('.focus-calendar button:enabled')).toHaveCount(1)
+  await page.locator('.statistics-tabs').getByText('复盘', { exact: true }).click()
+  await page.locator('.statistics-trend tbody tr').nth(1).locator('button').nth(2).click()
+  await expect(dialog.locator('article')).toHaveCount(1)
+  await expect(dialog.locator('article')).toContainText('7m')
+})

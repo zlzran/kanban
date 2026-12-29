@@ -22,7 +22,7 @@ function versionAssetNames(documentJson: string, markdown: string): string[] {
   return [...names].sort()
 }
 
-function missingVersionAssetNames(names: string[]): string[] {
+export function missingVersionAssetNames(names: string[]): string[] {
   const root = join(dirname(databasePath), 'assets', 'images')
   return names.filter((name) => !existsSync(join(root, name)))
 }

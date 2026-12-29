@@ -1,12 +1,13 @@
+import { assertV1Open } from './objectStore'
 import { createHash, randomBytes } from 'node:crypto'
-import { backup, DatabaseSync } from 'node:sqlite'
-import { prepareBootstrapCopy, publishableSQL } from '../storage/sharedPreferences'
+import { DatabaseSync } from 'node:sqlite'
+import { publishableSQL } from '../storage/sharedPreferences'
 import { mkdtemp, open, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { SyncTransport } from '../../application/ports/SyncTransport'
 import type { SyncIdentity, SyncOperation, SyncPullResult, SyncPushResult } from '../../application/sync/types'
-import { loadSyncEntityRows, type SyncEntityCursor } from '../storage/syncBaseline'
+import type { loadSyncEntityRows, SyncEntityCursor } from '../storage/syncBaseline'
 import type { SyncObjectStore } from './objectStore'
 
 interface BuildState {
@@ -19,8 +20,11 @@ interface BuildState {
   through: Record<string, number>
 }
 interface DeviceManifest { version: 1; workspaceId: string; deviceId: string; latestSequence: number }
-interface CheckpointChunk { version: 1; workspaceId: string; checkpointId: string; index: number; entities: ReturnType<typeof loadSyncEntityRows>['rows'] }
-interface CheckpointManifest extends Omit<BuildState, 'cursor'> { workspaceId: string; completedAt: string }
+export interface CheckpointPublication extends Omit<BuildState, 'cursor' | 'version'> { deviceId: string }
+export type CheckpointPage = ReturnType<typeof loadSyncEntityRows> & {
+  deferred?: boolean
+  objects?: { chunk?: string; manifest?: string; latest?: string }
+}
 interface BootstrapManifest {
   version: 1
   workspaceId: string
@@ -56,7 +60,8 @@ export class LogicalCheckpointTransport implements SyncTransport {
   private nextEligibilityCheck = 0
 
   constructor(private readonly entities: SyncTransport, private readonly objects: SyncObjectStore,
-    private readonly target: DatabaseSync, private readonly deviceId: string) {}
+    private readonly target: DatabaseSync, private readonly deviceId: string,
+    private readonly kernel: Pick<import('../kernel/kernelWriteRuntime').KernelWriteRuntime, 'checkpointPage' | 'exportBootstrap'>) {}
 
   push(identity: SyncIdentity, operations: SyncOperation[]): Promise<SyncPushResult> {
     return this.entities.push(identity, operations)
@@ -73,23 +78,27 @@ export class LogicalCheckpointTransport implements SyncTransport {
     if (!state && Date.now() < this.nextEligibilityCheck) return false
     const active = state || await this.begin(identity)
     if (!active) return false
-    let page = loadSyncEntityRows(this.target, active.cursor || { phase: 'project', lastId: '' }, 100)
-    // Empty phases are advanced in the same bounded turn; at most six indexed queries.
+    const load = (cursor: SyncEntityCursor) => this.kernel.checkpointPage(identity.workspaceId, cursor, {
+      deviceId: this.deviceId, checkpointId: active.checkpointId, createdAt: active.createdAt,
+      through: active.through, chunkCount: active.chunkCount, entityCount: active.entityCount
+    })
+    let page = await load(active.cursor || { phase: 'project', lastId: '' })
+    // Empty phases are advanced in the same bounded turn; one bounded query per phase.
     while (!page.rows.length && page.nextCursor) {
       active.cursor = page.nextCursor
-      page = loadSyncEntityRows(this.target, active.cursor, 100)
+      page = await load(active.cursor)
     }
+    if (page.deferred) return false
     if (page.rows.length) {
-      const chunk: CheckpointChunk = { version: 1, workspaceId: identity.workspaceId,
-        checkpointId: active.checkpointId, index: active.chunkCount, entities: page.rows }
+      if (!page.objects?.chunk) throw new Error('Missing checkpoint chunk')
       await putImmutableVerified(this.objects, checkpointChunkKey(identity.workspaceId,
-        active.checkpointId, active.chunkCount), encodeJson(chunk))
+        active.checkpointId, active.chunkCount), encoder.encode(page.objects.chunk))
       active.chunkCount += 1
       active.entityCount += page.rows.length
     }
     active.cursor = page.nextCursor
     if (active.cursor) { this.writeState(active); return true }
-    await this.finish(identity, active)
+    await this.finish(identity, active, page.objects)
     return false
   }
 
@@ -113,19 +122,15 @@ export class LogicalCheckpointTransport implements SyncTransport {
     return state
   }
 
-  private async finish(identity: SyncIdentity, state: BuildState): Promise<void> {
+  private async finish(identity: SyncIdentity, state: BuildState, objects: CheckpointPage['objects']): Promise<void> {
+    if (!objects?.manifest || !objects.latest) throw new Error('Missing checkpoint manifest')
     const completedAt = new Date().toISOString()
-    const manifest: CheckpointManifest = { version: 1, workspaceId: identity.workspaceId, checkpointId: state.checkpointId,
-      createdAt: state.createdAt, chunkCount: state.chunkCount, entityCount: state.entityCount,
-      through: state.through, completedAt }
     const manifestKey = `${checkpointPrefix(identity.workspaceId, state.checkpointId)}/manifest.json`
-    await putImmutableVerified(this.objects, manifestKey, encodeJson(manifest))
-    await this.objects.put(`${workspacePrefix(identity.workspaceId)}/checkpoints/latest.json`,
-      encodeJson({ version: 1, workspaceId: identity.workspaceId, checkpointId: state.checkpointId,
-        manifestKey, completedAt }))
-    // Retries need a fresh checkpoint id because uploaded chunks are immutable.
-    // Never postpone the next attempt for a week after a failed bootstrap.
+    // A failed final publication restarts under a new ID. Never rewrite a manifest.
     this.target.prepare('DELETE FROM metadata WHERE key=?').run(BUILD_KEY)
+    await putImmutableVerified(this.objects, manifestKey, encoder.encode(objects.manifest))
+    await assertV1Open(this.objects, identity.workspaceId)
+    await this.objects.put(`${workspacePrefix(identity.workspaceId)}/checkpoints/latest.json`, encoder.encode(objects.latest))
     await this.publishBootstrap(identity, state, completedAt)
     this.target.prepare(`INSERT INTO metadata(key,value) VALUES (?,?)
       ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(LAST_KEY, completedAt)
@@ -136,13 +141,10 @@ export class LogicalCheckpointTransport implements SyncTransport {
    * bootstrap. Ordinary synchronization continues to use entity change packs. */
   private async publishBootstrap(identity: SyncIdentity, state: BuildState, createdAt: string): Promise<void> {
     const path = join(tmpdir(), `yishankanban-bootstrap-${process.pid}-${randomBytes(8).toString('hex')}.sqlite`)
+    let allocated = false
     try {
-      await backup(this.target, path)
-      const copy = new DatabaseSync(path)
-      try {
-        copy.exec('PRAGMA journal_mode=DELETE')
-        prepareBootstrapCopy(copy)
-      } finally { copy.close() }
+      await this.kernel.exportBootstrap(identity.workspaceId, path)
+      allocated = true
       const bytes = await readFile(path)
       const chunkCount = Math.ceil(bytes.byteLength / BOOTSTRAP_CHUNK_BYTES)
       for (let index = 0; index < chunkCount; index += 1) {
@@ -158,12 +160,13 @@ export class LogicalCheckpointTransport implements SyncTransport {
       }
       const manifestKey = `${checkpointPrefix(identity.workspaceId, state.checkpointId)}/bootstrap.json`
       await putImmutableVerified(this.objects, manifestKey, encodeJson(manifest))
+      await assertV1Open(this.objects, identity.workspaceId)
       await this.objects.put(`${workspacePrefix(identity.workspaceId)}/bootstrap/latest.json`, encodeJson({
         version: 1, workspaceId: identity.workspaceId, checkpointId: state.checkpointId,
         manifestKey, createdAt
       }))
     } finally {
-      await rm(path, { force: true }).catch(() => undefined)
+      if (allocated) await rm(path, { force: true }).catch(() => undefined)
     }
   }
 
@@ -198,14 +201,97 @@ export class LogicalCheckpointTransport implements SyncTransport {
 /** Download and verify a complete workspace snapshot for first-device import.
  * The caller owns the returned temporary directory and must remove it after
  * the database and referenced assets have been installed. */
+export async function bootstrapRoot(store: SyncObjectStore, id: string): Promise<string> {
+  if (!SAFE_ID.test(id)) throw new Error('SYNC_V2_INVALID')
+  const raw = await store.get(`yishankanban-sync/protocols/${id}.json`)
+  if (!raw) return workspacePrefix(id)
+  const marker = JSON.parse(decoder.decode(raw))
+  if (marker?.version !== (typeof marker?.generation === 'string' && marker.generation.startsWith('slots2-') ? 3 : 2) || marker.workspaceId !== id || typeof marker.generation !== 'string'
+    || !SAFE_ID.test(marker.generation)) throw new Error('SYNC_V2_INVALID')
+  return `yishankanban-sync/v2/${id}/${marker.generation}`
+}
+
+function verifyV2File(path: string, id: string, root: string): void {
+  const db = new DatabaseSync(path, { readOnly: true })
+  try {
+    const get = db.prepare('SELECT value FROM metadata WHERE key=?')
+    if (get.get('sync_protocol')?.value !== (root.split('/').at(-1)?.startsWith('slots2-') ? '2.1' : '2') || get.get('workspace_sync_id')?.value !== id
+      || get.get('sync_v2_generation')?.value !== root.split('/').at(-1)) throw new Error('SYNC_V2_INVALID')
+  } finally { db.close() }
+}
+
+// Each generation has one immutable seed. Later edits travel in streams only.
+export async function publishV2Bootstrap(store: SyncObjectStore, workspaceId: string, generation: string,
+  prepare: (path: string) => Promise<void>): Promise<void> {
+  const root = await bootstrapRoot(store, workspaceId)
+  if (root !== `yishankanban-sync/v2/${workspaceId}/${generation}`) throw new Error('SYNC_V2_INVALID')
+  const pointer = root + '/bootstrap/latest.json'
+  if (await store.get(pointer)) return
+  const dir = await mkdtemp(join(tmpdir(), 'ys-v2-seed-'))
+  const path = join(dir, 'data.sqlite')
+  const checkpointId = randomBytes(16).toString('hex')
+  const prefix = root + '/checkpoints/' + checkpointId
+  const keys: string[] = []
+  let committing = false
+  try {
+    await prepare(path)
+    verifyV2File(path, workspaceId, root)
+    const file = await open(path, 'r')
+    const hash = createHash('sha256')
+    let byteLength = 0, chunkCount = 0
+    try {
+      const size = (await file.stat()).size
+      if (!size || size > MAX_BOOTSTRAP_BYTES) throw new Error('SYNC_V2_INVALID')
+      while (byteLength < size) {
+        const chunk = Buffer.allocUnsafe(Math.min(BOOTSTRAP_CHUNK_BYTES, size - byteLength))
+        const { bytesRead } = await file.read(chunk, 0, chunk.length, byteLength)
+        if (bytesRead !== chunk.length) throw new Error('SYNC_V2_INVALID')
+        const key = prefix + '/bootstrap/' + String(chunkCount).padStart(8, '0') + '.bin'
+        keys.push(key)
+        await putImmutableVerified(store, key, chunk)
+        const check = await store.get(key)
+        if (!check || !chunk.equals(check)) throw new Error('SYNC_V2_INVALID')
+        hash.update(chunk)
+        byteLength += chunk.length
+        chunkCount++
+      }
+    } finally { await file.close() }
+    const createdAt = new Date().toISOString()
+    const manifestKey = prefix + '/bootstrap.json'
+    const manifest = encodeJson({version: 1, workspaceId, checkpointId, createdAt, byteLength,
+      chunkCount, chunkBytes: BOOTSTRAP_CHUNK_BYTES, through: {}, sha256: hash.digest('hex')})
+    keys.push(manifestKey)
+    await putImmutableVerified(store, manifestKey, manifest)
+    const check = await store.get(manifestKey)
+    if (!check || digest(check) !== digest(manifest) || await bootstrapRoot(store, workspaceId) !== root
+      || await store.get(`yishankanban-sync/deleted-workspaces/${workspaceId}.json`)) throw new Error('SYNC_V2_INVALID')
+    if (await store.get(pointer)) return
+    committing = true
+    try {
+      await store.put(pointer, encodeJson({version: 1, workspaceId, checkpointId, createdAt, manifestKey}), {ifNoneMatch: '*'})
+    } finally {
+      // A timeout may follow a successful write. Never remove a possibly referenced seed.
+      const saved = await store.get(pointer)
+      if (saved && parseBootstrapPointer(saved, workspaceId).checkpointId !== checkpointId) committing = false
+      if (!saved) throw new Error('SYNC_V2_INVALID')
+    }
+  } finally {
+    if (!committing) for (const key of keys) await store.delete(key).catch(() => undefined)
+    await rm(dir, {recursive: true, force: true})
+  }
+}
+
 export async function downloadLatestWorkspaceBootstrap(objects: SyncObjectStore,
   workspaceId: string): Promise<DownloadedWorkspaceBootstrap | null> {
   if (!SAFE_ID.test(workspaceId)) throw new TypeError('Invalid workspace id')
-  const pointerBytes = await objects.get(`${workspacePrefix(workspaceId)}/bootstrap/latest.json`)
+  const root = await bootstrapRoot(objects, workspaceId)
+  const v2 = root !== workspacePrefix(workspaceId)
+  const pointerBytes = await objects.get(`${root}/bootstrap/latest.json`)
+  if (!pointerBytes && v2) throw new Error('SYNC_V2_SEED_PENDING')
   if (!pointerBytes) return null
   const pointer = parseBootstrapPointer(pointerBytes, workspaceId)
-  const expectedPrefix = `${checkpointPrefix(workspaceId, pointer.checkpointId)}/`
-  if (!pointer.manifestKey.startsWith(expectedPrefix) || !pointer.manifestKey.endsWith('/bootstrap.json')) {
+  const expectedPrefix = `${root}/checkpoints/${pointer.checkpointId}/`
+  if (pointer.manifestKey !== expectedPrefix + 'bootstrap.json' || !pointer.manifestKey.endsWith('/bootstrap.json')) {
     throw new Error('Invalid bootstrap manifest location')
   }
   const manifestBytes = await objects.get(pointer.manifestKey)
@@ -218,7 +304,7 @@ export async function downloadLatestWorkspaceBootstrap(objects: SyncObjectStore,
   let written = 0
   try {
     for (let index = 0; index < manifest.chunkCount; index += 1) {
-      const key = `${checkpointPrefix(workspaceId, manifest.checkpointId)}/bootstrap/${String(index).padStart(8, '0')}.bin`
+      const key = `${root}/checkpoints/${manifest.checkpointId}/bootstrap/${String(index).padStart(8, '0')}.bin`
       const chunk = await objects.get(key)
       if (!chunk) throw new Error('The remote workspace snapshot is incomplete')
       const remaining = manifest.byteLength - written
@@ -231,6 +317,11 @@ export async function downloadLatestWorkspaceBootstrap(objects: SyncObjectStore,
     await handle.sync()
     if (written !== manifest.byteLength || hash.digest('hex') !== manifest.sha256) {
       throw new Error('The remote workspace snapshot did not pass integrity verification')
+    }
+    if (await bootstrapRoot(objects, workspaceId) !== root) throw new Error('SYNC_V2_INVALID')
+    if (v2) {
+      if (Object.keys(manifest.through).length) throw new Error('SYNC_V2_INVALID')
+      verifyV2File(databasePath, workspaceId, root)
     }
     return { directoryPath, databasePath, createdAt: manifest.createdAt, through: manifest.through }
   } catch (error) {

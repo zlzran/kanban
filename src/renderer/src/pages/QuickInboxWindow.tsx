@@ -1,3 +1,4 @@
+import { useAppearance } from '../features/themes/useAppearance'
 import { activateLanguage, localize } from '../contexts/LanguageContext'
 import { useEffect, useState } from 'react'
 import { LanguageProvider, type AppLanguage } from '../contexts/LanguageContext'
@@ -45,6 +46,7 @@ export function QuickInboxWindow(): React.JSX.Element {
   }
 
   activateLanguage(language)
+  useAppearance(theme)
   const controls = createControlPalette(theme.color)
   const themeStyle = {
     '--theme-color': theme.color,
@@ -62,7 +64,8 @@ export function QuickInboxWindow(): React.JSX.Element {
     '--quick-theme-color': theme.color,
     '--quick-window-bg': `color-mix(in srgb, ${theme.color} ${100 - theme.projectBrightness}%, white)`,
     '--quick-panel-bg': `color-mix(in srgb, ${theme.color} ${100 - theme.boardBrightness}%, white)`,
-    '--quick-field-bg': `color-mix(in srgb, ${theme.color} ${100 - theme.cardBrightness}%, white)`
+    '--quick-field-bg': `color-mix(in srgb, ${theme.color} ${100 - theme.cardBrightness}%, white)`,
+    ...(theme.appearance ? { '--quick-window-bg': 'var(--area-workspace)', '--quick-panel-bg': 'var(--area-kanban)', '--quick-field-bg': 'var(--area-field)' } : {})
   } as React.CSSProperties
   return <LanguageProvider language={language}><div className={`modal-backdrop quick-inbox-backdrop font-${fontSize}`} style={themeStyle}>
     <section className="quick-inbox-modal" onKeyDown={(event) => {

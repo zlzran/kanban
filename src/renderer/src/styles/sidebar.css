@@ -13,10 +13,11 @@
 }
 
 .app-shell .workspace.page-workspace {
+  --navigation-start: calc(var(--window-controls-width, 90px) - var(--sidebar-width));
   background: var(--navigation-surface);
 }
 .app-shell .workspace .page-top-region {
-  padding-left: calc(var(--window-controls-width) - var(--sidebar-width));
+  padding-left: var(--navigation-start);
   background: var(--navigation-surface);
   border-bottom: 0;
 }

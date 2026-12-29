@@ -131,10 +131,94 @@ export function migrateLegacyInboxIds(target: DatabaseSync): void {
 // Frozen v1 compatibility baseline for a freshly-opened or historical db.
 // Do not add future structural changes here: add a numbered migration under
 // storage/migrations instead. No global connection/state access is allowed.
-export function ensureSchema(target: DatabaseSync): void {
+const reminderTables = `CREATE TABLE IF NOT EXISTS reminders (
+      id TEXT PRIMARY KEY,
+      card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+      anchor TEXT NOT NULL CHECK(anchor IN ('start', 'due','at')),
+      offset_minutes INTEGER NOT NULL DEFAULT 0,
+      trigger_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'delivered', 'cancelled')),
+      delivered_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      original_trigger_at TEXT, UNIQUE(card_id, anchor, offset_minutes)
+    );
+    CREATE INDEX IF NOT EXISTS idx_reminders_pending_time ON reminders(status, trigger_at, id);
+    CREATE INDEX IF NOT EXISTS idx_reminders_card ON reminders(card_id, status);
+
+    CREATE TABLE IF NOT EXISTS reminder_activity (
+      id TEXT PRIMARY KEY,
+      reminder_id TEXT NOT NULL,
+      card_id TEXT NOT NULL,
+      project_id TEXT,
+      title TEXT NOT NULL DEFAULT '',
+      anchor TEXT NOT NULL CHECK(anchor IN ('start', 'due','at')),
+      scheduled_at TEXT NOT NULL,
+      occurred_at TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('delivered', 'missed', 'snoozed')),
+      read_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_reminder_activity_time ON reminder_activity(occurred_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_reminder_activity_unread ON reminder_activity(read_at, occurred_at DESC);`
+
+export function ensureReminderSchema(target: DatabaseSync): void {
   const hadReminderSettings = Boolean(target.prepare(
     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='card_reminder_settings'"
   ).get())
+  target.exec(`
+    ${reminderTables}
+    CREATE TABLE IF NOT EXISTS card_reminder_settings (
+      card_id TEXT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+      specs_json TEXT NOT NULL DEFAULT '[]',
+      updated_at TEXT NOT NULL,
+      record_version INTEGER NOT NULL DEFAULT 1,
+      sync_revision INTEGER NOT NULL DEFAULT 0,
+      last_modified_device_id TEXT
+    );
+  `)
+  // Device-local. NULL means trigger_at is still the original schedule.
+  if (!target.prepare("SELECT 1 FROM pragma_table_info('reminders') WHERE name='original_trigger_at'").get()) {
+    target.exec('ALTER TABLE reminders ADD COLUMN original_trigger_at TEXT')
+  }
+  // SQLite cannot widen an existing CHECK constraint in place.
+  if (target.prepare("SELECT 1 FROM sqlite_master WHERE name IN ('reminders','reminder_activity') AND instr(lower(sql),'check')>0 AND instr(sql,?)=0").get("'at'")) {
+    target.exec('SAVEPOINT fixed_reminders')
+    try {
+      target.exec(`ALTER TABLE reminders RENAME TO reminders_before_fixed;
+      ALTER TABLE reminder_activity RENAME TO activity_before_fixed;
+      DROP INDEX IF EXISTS idx_reminders_pending_time;
+      DROP INDEX IF EXISTS idx_reminders_card;
+      DROP INDEX IF EXISTS idx_reminder_activity_time;
+      DROP INDEX IF EXISTS idx_reminder_activity_unread;
+      ${reminderTables}
+      INSERT INTO reminders(id,card_id,anchor,offset_minutes,trigger_at,status,delivered_at,created_at,updated_at,original_trigger_at)
+        SELECT id,card_id,anchor,offset_minutes,trigger_at,status,delivered_at,created_at,updated_at,original_trigger_at FROM reminders_before_fixed;
+      INSERT INTO reminder_activity(id,reminder_id,card_id,project_id,title,anchor,scheduled_at,occurred_at,kind,read_at)
+        SELECT id,reminder_id,card_id,project_id,title,anchor,scheduled_at,occurred_at,kind,read_at FROM activity_before_fixed;
+      DROP TABLE activity_before_fixed;
+      DROP TABLE reminders_before_fixed;`)
+      target.exec('RELEASE fixed_reminders')
+    } catch (error) {
+      target.exec('ROLLBACK TO fixed_reminders; RELEASE fixed_reminders')
+      throw error
+    }
+  }
+  target.exec(`
+    INSERT OR IGNORE INTO card_reminder_settings(card_id, specs_json, updated_at)
+    SELECT card_id,
+      json_group_array(json_object('anchor', anchor, 'offsetMinutes', offset_minutes)),
+      MAX(updated_at)
+    FROM reminders
+    GROUP BY card_id
+  `)
+  if (!hadReminderSettings) {
+    // A workspace whose old baseline was already published must revisit the
+    // new entity phase so historical reminder settings reach other devices.
+    target.prepare("DELETE FROM metadata WHERE key IN ('sync_baseline_cursor','sync_baseline_complete')").run()
+  }
+}
+
+export function ensureSchema(target: DatabaseSync): void {
   target.exec(`
     PRAGMA foreign_keys = ON;
     PRAGMA journal_mode = WAL;
@@ -224,6 +308,7 @@ export function ensureSchema(target: DatabaseSync): void {
       repeat_interval INTEGER NOT NULL DEFAULT 1,
       repeat_unit TEXT NOT NULL DEFAULT 'day',
       repeat_start TEXT,
+      repeat_policy TEXT,
       repeat_weekdays TEXT NOT NULL DEFAULT '[]',
       repeat_month_days TEXT NOT NULL DEFAULT '[]',
       repeat_auto_abandon_enabled INTEGER NOT NULL DEFAULT 0,
@@ -556,62 +641,13 @@ export function ensureSchema(target: DatabaseSync): void {
       sync_revision INTEGER NOT NULL DEFAULT 0,
       last_modified_device_id TEXT,
       updated_at TEXT NOT NULL,
+      target_at_checkin REAL,
       PRIMARY KEY (habit_id, date)
     );
     CREATE INDEX IF NOT EXISTS idx_habit_checkins_range ON habit_checkins(date, habit_id);
 
-    CREATE TABLE IF NOT EXISTS reminders (
-      id TEXT PRIMARY KEY,
-      card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
-      anchor TEXT NOT NULL CHECK(anchor IN ('start', 'due')),
-      offset_minutes INTEGER NOT NULL DEFAULT 0,
-      trigger_at TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'delivered', 'cancelled')),
-      delivered_at TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      UNIQUE(card_id, anchor, offset_minutes)
-    );
-    CREATE INDEX IF NOT EXISTS idx_reminders_pending_time ON reminders(status, trigger_at, id);
-    CREATE INDEX IF NOT EXISTS idx_reminders_card ON reminders(card_id, status);
-
-    CREATE TABLE IF NOT EXISTS reminder_activity (
-      id TEXT PRIMARY KEY,
-      reminder_id TEXT NOT NULL,
-      card_id TEXT NOT NULL,
-      project_id TEXT,
-      title TEXT NOT NULL DEFAULT '',
-      anchor TEXT NOT NULL CHECK(anchor IN ('start', 'due')),
-      scheduled_at TEXT NOT NULL,
-      occurred_at TEXT NOT NULL,
-      kind TEXT NOT NULL CHECK(kind IN ('delivered', 'missed', 'snoozed')),
-      read_at TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_reminder_activity_time ON reminder_activity(occurred_at DESC, id DESC);
-    CREATE INDEX IF NOT EXISTS idx_reminder_activity_unread ON reminder_activity(read_at, occurred_at DESC);
-
-    CREATE TABLE IF NOT EXISTS card_reminder_settings (
-      card_id TEXT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
-      specs_json TEXT NOT NULL DEFAULT '[]',
-      updated_at TEXT NOT NULL,
-      record_version INTEGER NOT NULL DEFAULT 1,
-      sync_revision INTEGER NOT NULL DEFAULT 0,
-      last_modified_device_id TEXT
-    );
   `)
-  target.exec(`
-    INSERT OR IGNORE INTO card_reminder_settings(card_id, specs_json, updated_at)
-    SELECT card_id,
-      json_group_array(json_object('anchor', anchor, 'offsetMinutes', offset_minutes)),
-      MAX(updated_at)
-    FROM reminders
-    GROUP BY card_id
-  `)
-  if (!hadReminderSettings) {
-    // A workspace whose old baseline was already published must revisit the
-    // new entity phase so historical reminder settings reach other devices.
-    target.prepare("DELETE FROM metadata WHERE key IN ('sync_baseline_cursor','sync_baseline_complete')").run()
-  }
+  ensureReminderSchema(target)
   ensureNoteBlockMetadata(target)
   ensureNoteVersionSchema(target)
   const noteBlockFtsCount = target.prepare('SELECT COUNT(*) AS count FROM note_blocks_fts').get() as { count: number }
@@ -960,6 +996,7 @@ export function ensureSchema(target: DatabaseSync): void {
   if (!focusRecordColumns.some((column) => column.name === 'project_id')) {
     target.exec('ALTER TABLE focus_records ADD COLUMN project_id TEXT')
   }
+  if (!focusRecordColumns.some((column) => column.name === 'journal')) target.exec('ALTER TABLE focus_records ADD COLUMN journal TEXT')
   const focusRecordCount = (target.prepare('SELECT COUNT(*) AS count FROM focus_records').get() as { count: number }).count
   if (focusRecordCount === 0) {
     target.exec(`

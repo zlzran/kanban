@@ -54,12 +54,17 @@ func TestRecurrenceRuleRemindersFollowGeneratedTaskLifecycle(t *testing.T) {
 		values[anchor] = [2]string{triggerAt, status}
 	}
 	rows.Close()
-	if values["start"] != [2]string{"2099-01-02T07:50:00Z", "pending"} ||
-		values["due"] != [2]string{"2099-01-02T08:30:00Z", "pending"} {
+	if values["start"] != [2]string{"2099-01-02T07:50:00.000Z", "pending"} ||
+		values["due"] != [2]string{"2099-01-02T08:30:00.000Z", "pending"} {
 		t.Fatalf("unexpected generated reminder rows: %#v", values)
 	}
 	if _, err = repository.db.Exec(`UPDATE reminders SET trigger_at='2099-01-02T07:50:00.000Z',status='delivered',
 		delivered_at='2099-01-02T07:50:00.000Z' WHERE card_id='instance-reminder' AND anchor='start'`); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a Mac snooze before the kernel rebuilds an inherited reminder.
+	if _, err = repository.db.Exec(`UPDATE reminders SET id='mac-snooze',original_trigger_at=trigger_at,
+		trigger_at='2099-01-02T08:40:00.000Z' WHERE card_id='instance-reminder' AND anchor='due'`); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := repository.db.Begin()
@@ -73,6 +78,10 @@ func TestRecurrenceRuleRemindersFollowGeneratedTaskLifecycle(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatal(err)
+	}
+	var effective string
+	if err = repository.db.QueryRow("SELECT trigger_at FROM reminders WHERE id='mac-snooze'").Scan(&effective); err != nil || effective != "2099-01-02T08:40:00.000Z" {
+		t.Fatalf("lost Mac snooze: %s %v", effective, err)
 	}
 	var delivered int
 	if err = repository.db.QueryRow(`SELECT COUNT(*) FROM reminders WHERE card_id='instance-reminder' AND anchor='start' AND status='delivered'`).Scan(&delivered); err != nil || delivered != 1 {
@@ -220,5 +229,120 @@ func TestReminderSettingsSyncAsCardScopedEntity(t *testing.T) {
 	specs, err = repository.LoadCardReminderSettings("root-1")
 	if err != nil || len(specs) != 1 || specs[0].Anchor != "start" || specs[0].OffsetMinutes != 0 {
 		t.Fatalf("remote reminder resolution was not applied %#v %v", specs, err)
+	}
+}
+
+func TestFixedAndCustomReminderSettings(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "fixed.sqlite")
+	createCardFixture(t, filename)
+	repo, err := OpenReadWrite(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	if _, err = repo.db.Exec("UPDATE cards SET due_at='2099-05-10T12:00:00Z',available_at=NULL WHERE id='root-1'"); err != nil {
+		t.Fatal(err)
+	}
+	specs := []ReminderSpec{{Anchor: "at", At: "2099-05-10T09:00:00.000Z"}, {Anchor: "due", OffsetMinutes: 90}}
+	result, err := repo.SaveReminderCommand("fixed-reminder-1", "root-1", specs)
+	if replay, e := repo.SaveReminderCommand("fixed-reminder-1", "root-1", nil); e != nil || len(replay) != 2 || len(result) != 2 || result[0].ID != replay[0].ID {
+		t.Fatalf("replay %v %v %v", replay, e, err)
+	}
+	if err != nil || len(result) != 2 {
+		t.Fatalf("%v %v", result, err)
+	}
+	expected := map[string]string{"at": "2099-05-10T09:00:00.000Z", "due": "2099-05-10T10:30:00.000Z"}
+	for _, row := range result {
+		if row.TriggerAt != expected[row.Anchor] {
+			t.Fatal(row)
+		}
+	}
+	if validReminderSpecs([]ReminderSpec{{Anchor: "at", At: "bad"}}) || validReminderSpecs([]ReminderSpec{{Anchor: "start", OffsetMinutes: 525601}}) {
+		t.Fatal("invalid reminder accepted")
+	}
+}
+
+func TestUpgradeReminderAnchorConstraints(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "legacy.sqlite")
+	createCardFixture(t, filename)
+	db, err := sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`INSERT OR REPLACE INTO metadata(key,value) VALUES('schema_version','2');
+ CREATE TABLE habit_checkins(habit_id TEXT);
+ CREATE TABLE reminders(id TEXT PRIMARY KEY,card_id TEXT,anchor TEXT CHECK(anchor IN ('start','due')),
+ offset_minutes INTEGER,trigger_at TEXT,status TEXT,delivered_at TEXT,created_at TEXT,updated_at TEXT);
+ INSERT INTO reminders VALUES('legacy','root-1','start',10,'2099-02-01T09:00:00Z','pending',NULL,'a','a');
+ CREATE TABLE reminder_activity(id TEXT PRIMARY KEY,reminder_id TEXT,card_id TEXT,project_id TEXT,title TEXT,
+ anchor TEXT CHECK(anchor IN ('start','due')),scheduled_at TEXT,occurred_at TEXT,kind TEXT,read_at TEXT);
+ INSERT INTO reminder_activity VALUES('activity','legacy','root-1',NULL,'task','start','a','b','delivered',NULL);`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := OpenReadWrite(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	var count int
+	if err = repo.db.QueryRow("SELECT value FROM metadata WHERE key='schema_version'").Scan(&count); err != nil || count != workspaceSchemaVersion {
+		t.Fatalf("reminder schema version: %d %v", count, err)
+	}
+	if err = repo.db.QueryRow("SELECT COUNT(*) FROM reminders r JOIN reminder_activity a ON r.id=a.reminder_id WHERE r.id='legacy'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("lost reminder data: %d %v", count, err)
+	}
+	if _, err = repo.SaveCardReminderSettings("root-1", []ReminderSpec{{Anchor: "at", At: "2099-09-09T09:00:00.000Z"}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCompletionReminderBranchWithCompactSlots(t *testing.T) {
+	r := openSlotFixture(t, "reminder-branch")
+	check := func(e error) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	_, e := r.db.Exec(`INSERT INTO cards(id,board_id,title,created_at,updated_at) VALUES('parent','board','parent','2020','2020'),('other','board','other','2020','2020');
+ INSERT INTO cards(id,board_id,title,parent_id,created_at,updated_at) VALUES('child','board','child','parent','2020','2020');
+ UPDATE cards SET parent_id='parent' WHERE id='rule'`)
+	check(e)
+	generated, e := r.ExpandRecurrenceRule("generate-slots", "rule", 1, "2020-01-02T00:00:00Z", 3)
+	check(e)
+	if len(generated.Cards) != 3 {
+		t.Fatal("expected three instances")
+	}
+	tx, e := r.db.Begin()
+	check(e)
+	defer tx.Rollback()
+	const stamp = "2026-01-01T00:00:00Z"
+	for _, id := range []string{"child", "rule", "other"} {
+		check(writeReminderSpecs(tx, id, []ReminderSpec{{Anchor: "at", At: "2099-01-01T00:00:00.000Z"}}, stamp))
+	}
+	check(rebuildReminderRows(tx, "other", stamp))
+	for _, state := range []string{"in_progress", "done", "in_progress"} {
+		_, e = tx.Exec("UPDATE cards SET execution_status=?,status=? WHERE id='parent'", state, state)
+		check(e)
+		check(rebuildReminderRows(tx, "parent", stamp))
+		var pending, other int
+		check(tx.QueryRow("SELECT count(*),count(*) FILTER(WHERE card_id='other') FROM reminders WHERE status='pending'").Scan(&pending, &other))
+		want := 5
+		if state == "done" {
+			want = 1
+		}
+		if pending != want || other != 1 {
+			t.Fatalf("state %s pending %d other %d", state, pending, other)
+		}
+	}
+	_, e = tx.Exec("DELETE FROM card_reminder_settings WHERE card_id='rule'")
+	check(e)
+	check(rebuildReminderRows(tx, "rule", stamp))
+	var n int
+	check(tx.QueryRow("SELECT count(*) FROM reminders").Scan(&n))
+	if n != 2 {
+		t.Fatalf("expected only manual reminders, got %d", n)
 	}
 }

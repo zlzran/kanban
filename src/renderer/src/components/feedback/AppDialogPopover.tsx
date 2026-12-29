@@ -1,3 +1,4 @@
+import { trackFloatingMenu } from '../../hooks/useContextMenuPosition'
 import { formatLocalized, localize, localizeGeneratedName } from '../../contexts/LanguageContext'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { FocusAllocationTarget, Project } from '../../../../shared/types'
@@ -27,12 +28,13 @@ export interface FocusEndDialogOptions extends AppDialogOptions {
   initialTarget?: FocusAllocationTarget | null
 }
 
-export type FocusEndDialogResult = FocusAllocationTarget | 'discard' | true | false
-type AppDialogResult = boolean | string | FocusAllocationTarget | null
+type FocusSubmission = { target: FocusAllocationTarget | null; journal?: string }
+export type FocusEndDialogResult = FocusSubmission | 'discard' | false
+type AppDialogResult = boolean | string | FocusSubmission | null
 
 interface AppDialogRequest extends AppDialogOptions {
   id: number
-  kind: 'alert' | 'confirm' | 'choice' | 'focus-end'
+  kind: 'alert' | 'confirm' | 'choice' | 'focus-end' | 'project-name'
   choices?: AppDialogChoiceOptions['choices']
   mustChoose?: boolean
   anchor: { left: number; right: number; top: number; bottom: number } | null
@@ -75,19 +77,43 @@ export function showAppConfirm(options: AppDialogOptions): Promise<boolean> {
   return enqueue('confirm', options).then((result) => result === true)
 }
 
+export async function showProjectNameDialog(): Promise<string | null> {
+  const result = await enqueue('project-name', { title: localize('添加项目', 'Add project') })
+  return typeof result === 'string' ? result : null
+}
+
+function ProjectNameFields() {
+  const [name, setName] = useState('')
+  const title = name.trim()
+  return <>
+    <input className="project-name-input" maxLength={40} value={name}
+      aria-label={localize('项目名称', 'Project name')} placeholder={localize('请输入项目名称', 'Enter a project name')}
+      onChange={(event) => setName(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+        event.preventDefault()
+        if (title && !event.repeat) settleCurrent(title)
+      }} />
+    <div className="app-dialog-popover-actions">
+      <button type="button" onClick={() => settleCurrent(null)}>{localize('取消', 'Cancel')}</button>
+      <button type="button" className="confirm" disabled={!title} onClick={() => settleCurrent(title)}>{localize('确认', 'Confirm')}</button>
+    </div>
+  </>
+}
+
 export function showAppChoice(options: AppDialogChoiceOptions): Promise<string | null> {
   return enqueue('choice', options).then((result) => typeof result === 'string' ? result : null)
 }
 
 export function showFocusEndConfirm(options: FocusEndDialogOptions): Promise<FocusEndDialogResult> {
-  return enqueue('focus-end', options).then((result) => result === 'discard' || result === true || result === false ? result : result && typeof result === 'object' ? result : false)
+  return enqueue('focus-end', options).then((result) => result === 'discard' || result === false ? result : result && typeof result === 'object' ? result : false)
 }
 
 export function AppDialogPopoverHost(): React.JSX.Element | null {
   const [request, setRequest] = useState<AppDialogRequest | null>(null)
-  const [position, setPosition] = useState({ left: 8, top: 8 })
   const [verificationValue, setVerificationValue] = useState('')
   const [assignmentTargets, setAssignmentTargets] = useState<FocusAllocationTarget[]>([])
+  const [journal, setJournal] = useState('')
   const [selectedTarget, setSelectedTarget] = useState<FocusAllocationTarget | null>(null)
   const [selectedProjectId, setSelectedProjectId] = useState('')
   const [selectedBoardId, setSelectedBoardId] = useState('')
@@ -107,6 +133,7 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
   }, [])
 
   useEffect(() => {
+    setJournal('')
     setVerificationValue('')
     setAssignmentTargets(request?.initialTarget ? [request.initialTarget] : [])
     setSelectedTarget(request?.initialTarget || null)
@@ -196,9 +223,9 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
     if (!request) return
     const popover = popoverRef.current
     if (!popover) return
-    const requiredChoice = request.kind === 'choice' && request.mustChoose
-    if (requiredChoice && popover instanceof HTMLDialogElement) {
+    if (popover instanceof HTMLDialogElement) {
       popover.showModal()
+      if (request.kind === 'choice') popover.focus({ preventScroll: true })
       return () => {
         if (popover.open) popover.close()
         if (request.returnFocus) {
@@ -208,29 +235,13 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
     }
     if (!(popover instanceof HTMLDivElement)) return
     popover.showPopover()
-    const updatePosition = (): void => {
-      const rect = popover.getBoundingClientRect()
-      if (!request.anchor) {
-        setPosition({
-          left: Math.max(8, (window.innerWidth - rect.width) / 2),
-          top: Math.max(8, (window.innerHeight - rect.height) / 2)
-        })
-        return
-      }
-      const left = Math.min(window.innerWidth - rect.width - 8, Math.max(8, request.anchor.right - rect.width))
-      const below = request.anchor.bottom + 7
-      const top = below + rect.height <= window.innerHeight - 8
-        ? below
-        : Math.max(8, request.anchor.top - rect.height - 7)
-      setPosition({ left, top })
+    // Keep Enter neutral until the user explicitly picks an action.
+    if (request.kind === 'choice' || (request.kind === 'confirm' && !request.verificationText)) {
+      popover.focus({ preventScroll: true })
     }
-    updatePosition()
-    const resizeObserver = new ResizeObserver(updatePosition)
-    resizeObserver.observe(popover)
-    window.addEventListener('resize', updatePosition)
+    const stopPositioning = trackFloatingMenu(popover, request.anchor, 'end', 'below', 7)
     return () => {
-      resizeObserver.disconnect()
-      window.removeEventListener('resize', updatePosition)
+      stopPositioning()
       if (popover.matches(':popover-open')) popover.hidePopover()
       if (request.returnFocus) {
         window.setTimeout(() => request.returnFocus?.()?.focus({ preventScroll: true }), 0)
@@ -239,7 +250,7 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
   }, [request])
 
   useEffect(() => {
-    if (!request) return
+    if (!request || request.kind === 'project-name') return
     const requiredChoice = request.kind === 'choice' && request.mustChoose
     const closeOnOutsideClick = (event: PointerEvent): void => {
       if (popoverRef.current?.contains(event.target as Node)) return
@@ -268,6 +279,14 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
   }, [request])
 
   if (!request) return null
+  if (request.kind === 'project-name') {
+    return <dialog ref={(element) => { popoverRef.current = element }} className="app-dialog-popover required-choice project-name-dialog"
+      aria-label={request.title} onKeyDown={(event) => event.stopPropagation()}
+      onCancel={(event) => { event.preventDefault(); settleCurrent(null) }}>
+      <strong>{request.title}</strong>
+      <ProjectNameFields key={request.id} />
+    </dialog>
+  }
   const taskTargets = [...new Map(assignmentTargets
     .filter((target) => target.type === 'card' && target.boardId === selectedBoardId)
     .map((target) => [target.id, target])).values()]
@@ -302,7 +321,7 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
           setSelectedBoardId(event.target.value); setSelectedTarget(target)
         }}><option value="">{localize('选择看板', 'Select kanban')}</option>{request.initialTarget?.boardId === selectedBoardId
           && !assignmentTargets.some((item) => item.type === 'board' && item.id === selectedBoardId)
-          ? <option value={selectedBoardId}>{request.initialTarget.boardTitle || request.initialTarget.title}</option> : null}{assignmentTargets.filter((item) => item.type === 'board' && item.projectId === selectedProjectId).map((target) =>
+          ? <option value={selectedBoardId}>{localizeGeneratedName(request.initialTarget.boardTitle || request.initialTarget.title, false)}</option> : null}{assignmentTargets.filter((item) => item.type === 'board' && item.projectId === selectedProjectId).map((target) =>
           <option key={target.id} value={target.id}>{localizeGeneratedName(target.title, target.titleAutoGenerated)}</option>)}</select></label>
         <div className="focus-end-assignment-field"><span>{localize('卡片', 'Card')}</span><div className="focus-end-task-select">
           <button type="button" role="combobox" aria-label={localize('选择卡片', 'Select card')}
@@ -332,17 +351,22 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
           </div>}
         </div></div>
       </div>
+      <label className="focus-end-assignment-field">
+        <span>{localize('日志', 'Log')}</span>
+        <textarea rows={2} value={journal} onChange={(event) => setJournal(event.target.value)}
+          placeholder={localize('选填，记录这次推进的进展', 'Optional progress notes')} />
+      </label>
       {selectedTarget && <small>{formatLocalized('已选择：{target}', 'Selected: {target}', { target: localizeGeneratedName(selectedTarget.title, selectedTarget.titleAutoGenerated) })}</small>}
     </div>}
     <div className="app-dialog-popover-actions">
-      {(request.kind === 'confirm' || request.kind === 'focus-end') && <button autoFocus={!request.verificationText} onClick={() => settleCurrent(false)}>{request.cancelLabel || localize('取消', 'Cancel')}</button>}
+      {(request.kind === 'confirm' || request.kind === 'focus-end') && <button onClick={() => settleCurrent(false)}>{request.cancelLabel || localize('取消', 'Cancel')}</button>}
       {request.kind === 'focus-end' && <button onClick={() => settleCurrent('discard')}>{localize('放弃本次', 'Discard session')}</button>}
-      {request.kind === 'choice' && request.choices?.map((choice, index) => <button key={choice.value}
-        autoFocus={index === 0} className={choice.primary ? 'confirm' : undefined}
+      {request.kind === 'choice' && request.choices?.map(choice => <button key={choice.value}
+        className={choice.primary ? 'confirm' : undefined}
         onClick={() => settleCurrent(choice.value)}>{choice.label}</button>)}
       {request.kind !== 'choice' && <button autoFocus={request.kind === 'alert'} className={request.danger ? 'danger' : 'confirm'}
         disabled={Boolean(request.verificationText && verificationValue.trim() !== request.verificationText)}
-        onClick={() => settleCurrent(request.kind === 'focus-end' ? selectedTarget || true : true)}>
+        onClick={() => settleCurrent(request.kind === 'focus-end' ? { target: selectedTarget, journal: journal.trim() || undefined } : true)}>
         {request.confirmLabel || (request.kind === 'alert' ? localize('知道了', 'OK') : localize('确认', 'Confirm'))}
       </button>}
     </div>
@@ -353,7 +377,7 @@ export function AppDialogPopoverHost(): React.JSX.Element | null {
       onCancel={(event) => event.preventDefault()}
       onPointerDown={(event) => event.stopPropagation()}>{dialogContent}</dialog>
   }
-  return <div ref={(element) => { popoverRef.current = element }} popover="manual" className={`app-dialog-popover${request.danger ? ' danger' : ''}`}
-    style={position} role={request.kind === 'alert' ? 'alertdialog' : 'dialog'} aria-modal="false" aria-label={request.title}
+  return <div ref={(element) => { popoverRef.current = element }} popover="manual" tabIndex={-1} className={`app-dialog-popover${request.danger ? ' danger' : ''}`}
+    role={request.kind === 'alert' ? 'alertdialog' : 'dialog'} aria-modal="false" aria-label={request.title}
     onPointerDown={(event) => event.stopPropagation()}>{dialogContent}</div>
 }

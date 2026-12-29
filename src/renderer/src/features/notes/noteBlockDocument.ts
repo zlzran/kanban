@@ -137,6 +137,32 @@ function editorBlocks(node: EditorJsonNode): NoteBlock[] {
   }]
 }
 
+// Run only on parsed Markdown imports, never on an existing editor document.
+export function restoreMarkdownReferences(root: EditorJsonNode): void {
+  function reference(node: EditorJsonNode, embed: boolean): EditorJsonNode | undefined {
+    const href = node.marks?.find(mark => mark.type === 'link')?.attrs?.href
+    if (node.type !== 'text' || typeof href !== 'string') return
+    const parts = /^yishankanban-(ref|embed):\/\/(note_block|note|card)\/([^/?#\s]+)$/.exec(href)
+    if (!parts || (parts[1] === 'embed') !== embed) return
+    let targetId: string
+    try { targetId = decodeURIComponent(parts[3]) } catch { return }
+    if (!targetId.trim() || /[\u0000-\u001f\u007f]/.test(targetId)) return
+    return { type: embed ? 'entityReferenceEmbed' : 'entityReference',
+      attrs: { targetType: parts[2], targetId, label: node.text || targetId } }
+  }
+  if (!root.content) return
+  root.content = root.content.map(child => {
+    if (child.type === 'paragraph' && child.content?.length === 1) {
+      const embedded = reference(child.content[0], true)
+      if (embedded) return embedded
+    }
+    const inline = reference(child, false)
+    if (inline) return inline
+    restoreMarkdownReferences(child)
+    return child
+  })
+}
+
 export function editorJsonToBlockDocument(noteId: string, json: EditorJsonNode): NoteBlockDocument {
   return {
     version: 1,

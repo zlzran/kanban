@@ -46,23 +46,14 @@ if (appIcon.subarray(0, 8).toString('hex') !== pngSignature) {
     failures.push('AppIcon.png must not contain an alpha channel')
   }
 }
-for (const dormantCapability of [
-  '<string>remote-notification</string>',
-  '<key>aps-environment</key>',
-  'iCloud.com.seanran.yishankanban.sync',
-  '<string>CloudKit</string>'
-]) {
+for (const dormantCapability of ['<string>remote-notification</string>', '<key>aps-environment</key>']) {
   if (plist.includes(dormantCapability) || entitlements.includes(dormantCapability)) {
-    failures.push(`Disabled iCloud sync capability is still declared: ${dormantCapability}`)
+    failures.push(`Disabled background notification capability is still declared: ${dormantCapability}`)
   }
 }
 if (project.includes('APS_ENVIRONMENT')) {
   failures.push('Xcode project still declares the disabled APNs environment setting')
 }
-for (const source of ['YishanKanbanCloudKitStore.swift in Sources', 'YishanKanbanICloudSync.swift in Sources']) {
-  if (project.includes(source)) failures.push(`Disabled iCloud source is still compiled: ${source}`)
-}
-
 const product = purchase.match(/PRO_PRODUCT_ID\s*=\s*'([^']+)'/)?.[1]
 if (!product) failures.push('shared Pro product identifier is missing')
 else requireText(app, `"${product}"`, 'iOS Pro product identifier')

@@ -19,11 +19,8 @@ export interface InboxViewProps {
   dragCardId: string | null
   dragCardTargetId: string | null
   dragCardTargetBoardId: string | null
-  inlineEditingCardId: string | null
-  inlineEditingCardField: 'title' | 'content'
   childDisplaySelections: Record<string, ChildDisplay>
   onInboxSettingsChange: (inboxSettings: BoardState['inboxSettings']) => void
-  onAutoEditCardComplete: () => void
   onSetChildDisplay: (cardId: string, value: ChildDisplay) => void
   onAssignCard: (card: BoardCard, targetBoardId: string) => void
   onAddCard: (boardId: string, parentId?: string | null) => void
@@ -47,8 +44,8 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
   const {
     state, displayedInboxBoard, inboxVisibleCount, activeProjects, activeProjectIds,
     activeTags, collapsed, allCards, dragCardId, dragCardTargetId,
-    dragCardTargetBoardId, inlineEditingCardId, inlineEditingCardField,
-    childDisplaySelections, onInboxSettingsChange, onAutoEditCardComplete,
+    dragCardTargetBoardId,
+    childDisplaySelections, onInboxSettingsChange,
     onSetChildDisplay, onAssignCard, onAddCard, onEditCard, onUpdateCard,
     onCycleStatus, onToggleCollapse, onDropCard, onStartFocus, addInboxCard, hasMoreCards, onLoadMoreCards
   } = props
@@ -63,7 +60,6 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
         <button className="add-card inbox-add-card" onClick={addInboxCard}>{localize("＋ 添加卡片", "+ Add card")}</button>
         {displayedInboxBoard ? <CardList board={displayedInboxBoard} tags={activeTags} showTypeBadges collapsed={collapsed} focus={state.focus} dragCardId={dragCardId} startBlockers={execution.blockers} executionChecks={execution.checks}
           dragCardTargetId={dragCardTargetId} dragCardTargetBoardId={dragCardTargetBoardId}
-          autoEditCardId={inlineEditingCardId} autoEditCardField={inlineEditingCardField} onAutoEditComplete={onAutoEditCardComplete}
           childDisplaySelections={childDisplaySelections} onSetChildDisplay={onSetChildDisplay}
           assignmentProjects={activeProjects} assignmentBoards={state.boards.filter((board) => board.id !== INBOX_BOARD_ID && board.status === 'active' && activeProjectIds.has(board.projectId))}
           assignmentMode="project"

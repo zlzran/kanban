@@ -14,6 +14,7 @@ function verify(cwd) {
   for (const task of ['check:architecture', 'check:i18n', 'typecheck', 'test:contracts', 'check:kernel-contracts']) {
     run(cwd, 'npm', 'run', task)
   }
+  run(cwd, 'npm', 'run', 'build:kernel')
   run(cwd, './node_modules/.bin/electron-vite', 'build')
   run(cwd, 'git', 'diff', '--check')
 }

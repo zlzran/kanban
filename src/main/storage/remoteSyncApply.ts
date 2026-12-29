@@ -1,3 +1,9 @@
+import { tagParentIssue } from './tagHierarchy'
+import { sharedPageFields } from './sharedPreferences'
+import { refreshHomeLabel } from './noteHome'
+import { isDeepStrictEqual } from 'node:util'
+import { refreshNoteProjection } from './noteProjection'
+import { storedRecurrencePolicy } from '../../shared/utils/datetime'
 import { createHash, randomUUID } from 'node:crypto'
 import { sharesPreference } from './sharedPreferences'
 import type { DatabaseSync } from 'node:sqlite'
@@ -5,6 +11,7 @@ import type { SyncEntityChange, SyncEntityType, SyncOperationType } from '../../
 import { buildNoteBlockDocumentFromRows, indexNoteBlockDocument, parseNoteBlockDocument, projectNoteBlockDocument } from '../../shared/utils/noteBlocks'
 import type { NoteBlock } from '../../shared/types'
 import { enqueueSyncChange, recordSyncFieldRevisions, syncPayloadFieldPaths, splitHabitCheckinId } from './syncOutbox'
+import { normalizeCardReminderSpecs } from '../../shared/types'
 import { rebuildCardRemindersFromSettings } from './reminders'
 
 type JsonObject = Record<string, unknown>
@@ -91,7 +98,7 @@ const FIELD_MAP: Record<SyncEntityType, Record<string, string>> = {
     statusChangedAt: 'status_changed_at', flagged: 'flagged', dueAt: 'due_at', triggerAt: 'trigger_at',
     availableAt: 'available_at', startedAt: 'started_at', repeatEnabled: 'repeat_enabled', repeatPaused: 'repeat_paused',
     repeatPausedAt: 'repeat_paused_at', repeatInstance: 'repeat_instance', isDirectory: 'is_directory',
-    repeatInterval: 'repeat_interval', repeatUnit: 'repeat_unit', repeatStart: 'repeat_start',
+    repeatInterval: 'repeat_interval', repeatUnit: 'repeat_unit', repeatStart: 'repeat_start', repeatPolicy: 'repeat_policy',
     repeatWeekdays: 'repeat_weekdays', repeatMonthDays: 'repeat_month_days',
     repeatAutoAbandonEnabled: 'repeat_auto_abandon_enabled', repeatAutoAbandonAfter: 'repeat_auto_abandon_after',
     repeatDueEnabled: 'repeat_due_enabled', repeatDueInterval: 'repeat_due_interval', repeatDueUnit: 'repeat_due_unit',
@@ -116,10 +123,10 @@ const FIELD_MAP: Record<SyncEntityType, Record<string, string>> = {
   app_state: { updatedAt: 'updated_at' },
   focus_record: {
     targetType: 'target_type', targetId: 'target_id', projectId: 'project_id', completedAt: 'completed_at',
-    minutes: 'minutes', pomodoros: 'pomodoros'
+    minutes: 'minutes', pomodoros: 'pomodoros', journal: 'journal'
   },
   habit: { title: 'title', kind: 'kind', targetValue: 'target_value', unit: 'unit', color: 'color', weekdays: 'weekdays_json', monthDays: 'month_days_json', startDate: 'start_date', endDate: 'end_date', projectId: 'project_id', archivedAt: 'archived_at', deletedAt: 'deleted_at', createdAt: 'created_at', updatedAt: 'updated_at' },
-  habit_checkin: { value: 'value', completed: 'completed', note: 'note', completedAt: 'completed_at', updatedAt: 'updated_at' }
+  habit_checkin: { targetAtCheckin: 'target_at_checkin', value: 'value', completed: 'completed', note: 'note', completedAt: 'completed_at', updatedAt: 'updated_at' }
 }
 
 function objectFromJson(value: string): JsonObject {
@@ -207,6 +214,10 @@ function conflictFieldPath(field: string): string[] {
 }
 
 function sqlValue(key: string, value: unknown): string | number | null {
+  if (key === 'repeatPolicy' && value !== null) {
+    if (typeof value !== 'string') throw new TypeError('Invalid recurrence policy')
+    storedRecurrencePolicy(value)
+  }
   if (value === null) return null
   if (key === 'document' || key === 'block') return JSON.stringify(value)
   if (key === 'repeatWeekdays' || key === 'repeatMonthDays' || key === 'weekdays' || key === 'monthDays') return JSON.stringify(Array.isArray(value) ? value : [])
@@ -406,8 +417,7 @@ function rebuildRemoteNoteIndexes(target: DatabaseSync, noteId: string): void {
     (source_type, source_id, source_note_id, target_type, target_id, reference_kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
   for (const reference of indexed.references) insertReference.run(reference.sourceType, reference.sourceId, noteId,
     reference.targetType, reference.targetId, reference.kind, row.updated_at)
-  target.prepare('UPDATE cards SET content=?, updated_at=MAX(updated_at, ?), record_version=record_version + 1 WHERE id=?')
-    .run(row.markdown_projection, row.updated_at, noteId)
+  refreshNoteProjection(target, noteId, row.markdown_projection, row.updated_at)
 }
 
 function rebuildRemoteNoteFromBlocks(target: DatabaseSync, noteId: string, changedAt: string): void {
@@ -487,10 +497,55 @@ function taskBindingSlotConflict(target: DatabaseSync, entityId: string, payload
   } : null
 }
 
+function validFocusQueue(value: unknown): boolean {
+  if (value === null) return true
+  if (!value || typeof value !== 'object') return false
+  const head = value as import('./types').StoredFocus
+  if (head.pausedSessions !== undefined && !Array.isArray(head.pausedSessions)) return false
+  const queue = [head, ...head.pausedSessions || []]
+  const seen = new Set<string>()
+  return queue.length <= 60 && queue.every((item, index) => {
+    if (!item || typeof item.cardId !== 'string' || !item.cardId || typeof item.running !== 'boolean'
+      || (item.targetType !== undefined && !['card','board','global','project'].includes(item.targetType))
+      || (item.sessionId !== undefined && typeof item.sessionId !== 'string')
+      || (index > 0 && (item.running || item.pausedSessions !== undefined))
+      || ![item.startedAt,item.endsAt,item.durationMs,item.remainingMs].every(Number.isFinite)
+      || (item.elapsedMs != null && (!Number.isFinite(item.elapsedMs) || item.elapsedMs < 0))
+      || (item.untimed && (item.targetType !== 'card' || item.running || item.durationMs !== 0 || item.remainingMs !== 0
+        || item.startedAt !== item.endsAt || item.elapsedMs != null))) return false
+    const key = (item.targetType || 'card') + ':' + item.cardId
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 function applyOne(target: DatabaseSync, row: InboxRow, resolving = false): { conflict: boolean } {
   const descriptor = ENTITY[row.entity_type]
   if (!descriptor) throw new TypeError('Unsupported remote entity type')
   const payload = objectFromJson(row.payload_json)
+  if (row.entity_type === 'app_state' && row.entity_id === 'focus') {
+    if (!('value' in payload) || 'patch' in payload || !validFocusQueue(payload.value)) throw new TypeError('Invalid focus queue')
+  }
+  if (row.entity_type === 'app_state' && row.entity_id === 'page_filter_settings') {
+    const patch = { ...sharedPageFields(payload.value), ...sharedPageFields(payload.patch) }
+    if (!Object.keys(patch).length) return { conflict: false }
+    delete payload.value
+    payload.patch = patch
+  }
+  if (row.entity_type === 'board' && 'height' in payload) {
+    delete payload.height
+    if (row.operation === 'patch' && Object.keys(payload).every(key => key === 'updatedAt')) return { conflict: false }
+  }
+  const choices = row.entity_type === 'note_block' ? payload.resolvedNoteFields : undefined
+  if (row.entity_type === 'note_block') delete payload.resolvedNoteFields
+  const resolvedFields = new Map<string, number>()
+  if (choices && typeof choices === 'object' && !Array.isArray(choices)) {
+    for (const [key, revision] of Object.entries(choices)) {
+      if (Number.isSafeInteger(revision) && revision > 0 && revision <= row.revision
+        && Object.hasOwn(payload, key)) resolvedFields.set(key, revision)
+    }
+  }
   const pending = localPending(target, row.entity_type, row.entity_id)
   const pendingKeys = new Set(Object.keys(pending).filter((key) => key !== 'updatedAt'))
   const remoteKeys = Object.keys(payload).filter((key) => key !== 'updatedAt')
@@ -499,13 +554,29 @@ function applyOne(target: DatabaseSync, row: InboxRow, resolving = false): { con
     ? ['__delete__']
     : remoteKeys.filter((key) => pendingKeys.has(key))
   // Explicit resolution has already selected the fields and removed their pending edits.
-  const changedAfterBase = resolving ? [] : target.prepare(`SELECT field_path FROM sync_field_revisions
+  const changedAfterBase = resolving ? [] : target.prepare(`SELECT field_path,revision,device_id FROM sync_field_revisions
     WHERE entity_type=? AND entity_id=? AND revision>?`).all(row.entity_type, row.entity_id,
-      Math.max(0, Number(row.base_revision) || 0)) as Array<{ field_path: string }>
-  const changedFieldPaths = new Set(changedAfterBase.map((item) => item.field_path))
+      Math.max(0, Number(row.base_revision) || 0)) as Array<{ field_path: string; revision: number; device_id: string | null }>
+  const continuation = (row.entity_type === 'note_block' && row.operation !== 'delete')
+    || (row.operation === 'patch' && ['project', 'board', 'card'].includes(row.entity_type))
+  const changedFieldPaths = new Set(changedAfterBase.filter(item =>
+    item.revision > (resolvedFields.get(item.field_path) ?? 0)
+    && !(continuation && row.device_id
+      && row.device_id === item.device_id && row.revision > item.revision)).map(item => item.field_path))
   if (row.operation === 'delete' && changedFieldPaths.size) conflicting.push('__delete__')
   else conflicting.push(...remoteFieldPaths.filter((key) => changedFieldPaths.has(key)))
   conflicting = [...new Set(conflicting)].filter(key => key !== 'focusMinutesDelta' && key !== 'pomodoroCountDelta')
+  if (row.entity_type === 'note_block' && conflicting.includes('block')) {
+    const current = target.prepare('SELECT block_json FROM note_block_sync WHERE block_id=?').get(row.entity_id)
+    if (current && isDeepStrictEqual(JSON.parse(String(current.block_json)), payload.block)) {
+      conflicting = conflicting.filter(key => key !== 'block')
+    }
+  }
+  if (row.entity_type === 'note_document' && conflicting.length) {
+    const current = target.prepare('SELECT format, schema_version FROM note_documents WHERE note_id=?').get(row.entity_id)
+    conflicting = conflicting.filter(key => !(key === 'format' && current?.format === payload.format
+      || key === 'schemaVersion' && current?.schema_version === payload.schemaVersion))
+  }
   if (row.entity_type === 'app_state' && payload.patch && typeof payload.patch === 'object' && !Array.isArray(payload.patch)) {
     const localPatch = pending.patch && typeof pending.patch === 'object' && !Array.isArray(pending.patch)
       ? pending.patch as JsonObject : {}
@@ -580,6 +651,16 @@ function applyOne(target: DatabaseSync, row: InboxRow, resolving = false): { con
     return { conflict: Boolean(conflicting.length) }
   }
 
+  if (row.entity_type === 'tag' && 'parentId' in payload && !conflicting.includes('parentId')) {
+    const parentId = target.prepare('SELECT parent_id FROM tags WHERE id=?').get(row.entity_id)?.parent_id ?? null
+    const issue = parentId === payload.parentId ? null : tagParentIssue(target, row.entity_id, payload.parentId, true)
+    if (issue === 'missing') throw new RemoteDependencyError('Remote tag parent has not arrived yet')
+    if (issue) {
+      recordConflict(target, row, ['parentId'], { parentId }, payload)
+      return { conflict: true }
+    }
+  }
+
   if (row.entity_type === 'card' && typeof payload.parentId === 'string'
     && payload.parentId && !conflicting.includes('parentId')
     && !target.prepare('SELECT 1 FROM cards WHERE id=?').get(payload.parentId)) {
@@ -625,6 +706,8 @@ function applyOne(target: DatabaseSync, row: InboxRow, resolving = false): { con
   }
   if (row.entity_type === 'reminder_settings' && 'specs' in payload && !conflicting.includes('specs')) {
     assignments.push('specs_json = ?')
+    const specs = normalizeCardReminderSpecs(payload.specs)
+    if (specs.some((spec) => spec.anchor === 'at') && target.prepare('SELECT card_type FROM cards WHERE id=?').get(row.entity_id)?.card_type !== 'task') throw new TypeError('Fixed reminder requires a task')
     values.push(JSON.stringify(payload.specs))
   }
   if (row.entity_type === 'app_state' && payload.patch && typeof payload.patch === 'object' && !Array.isArray(payload.patch)) {
@@ -660,11 +743,25 @@ function applyOne(target: DatabaseSync, row: InboxRow, resolving = false): { con
     target.prepare(`UPDATE habit_checkins SET ${assignments.join(', ')} WHERE habit_id=? AND date=?`).run(...values, ...parts)
   } else target.prepare(`UPDATE ${descriptor.table} SET ${assignments.join(', ')} WHERE ${descriptor.key} = ?`)
     .run(...values, row.entity_id)
+  if ((row.entity_type === 'board' || row.entity_type === 'card') && 'title' in payload) {
+    refreshHomeLabel(target, row.entity_type, row.entity_id)
+  }
   if (row.entity_type === 'card') normalizeSyncedCardHierarchy(target, row.entity_id, row.changed_at)
   if (row.entity_type === 'note_document' && !conflicting.includes('document')) rebuildRemoteNoteIndexes(target, row.entity_id)
   if (row.entity_type === 'note_block') {
     const note = target.prepare('SELECT note_id FROM note_block_sync WHERE block_id=?').get(row.entity_id) as { note_id?: string } | undefined
     if (note?.note_id) rebuildRemoteNoteFromBlocks(target, note.note_id, row.changed_at)
+    // A successful descendant patch supersedes only conflicts covered by its
+    // base revision and by the fields actually accepted on this replica.
+    if (!resolving && resolvedFields.size) {
+      for (const field of conflicting) resolvedFields.delete(field)
+      target.prepare(`UPDATE sync_conflicts SET resolved_at=?
+        WHERE entity_type='note_block' AND entity_id=? AND resolved_at IS NULL
+        AND EXISTS (SELECT 1 FROM sync_inbox i WHERE i.change_id=sync_conflicts.change_id
+          AND NOT EXISTS (SELECT 1 FROM json_each(conflicting_fields_json) f
+            WHERE NOT EXISTS (SELECT 1 FROM json_each(?) r WHERE r.key=f.value AND r.value>=i.revision)))`)
+        .run(new Date().toISOString(), row.entity_id, JSON.stringify(Object.fromEntries(resolvedFields)))
+    }
   }
   if (row.entity_type === 'card_relation') {
     const relation = target.prepare(`SELECT source_card_id,target_type,target_id,relation_kind,deleted_at,created_at
@@ -683,9 +780,6 @@ function applyOne(target: DatabaseSync, row: InboxRow, resolving = false): { con
       target.prepare(`UPDATE cards SET reference_count=(SELECT COUNT(*) FROM entity_references
         WHERE source_type='card' AND source_id=?) WHERE id=?`).run(relation.source_card_id, relation.source_card_id)
     }
-  }
-  if (row.entity_type === 'reminder_settings') {
-    rebuildCardRemindersFromSettings(target, row.entity_id, row.changed_at)
   }
 
   if (row.entity_type === 'card' && Array.isArray(payload.tagIds) && !conflicting.includes('tagIds')) {
@@ -711,6 +805,11 @@ function applyOne(target: DatabaseSync, row: InboxRow, resolving = false): { con
       execution_status=CASE WHEN execution_status='paused' AND status_before_delete='abandoned' THEN 'paused'
         WHEN status='deleted' THEN COALESCE(status_before_delete, 'in_progress') ELSE execution_status END,
       status_before_delete=NULL, status_changed_at=NULL WHERE id=?`).run(row.entity_id)
+  }
+  if (row.entity_type === 'reminder_settings' || (row.entity_type === 'card'
+    && ['availableAt', 'dueAt', 'triggerAt', 'status', 'executionStatus', 'lifecycleStatus', 'cardType', 'parentId',
+      'boardId', 'generatedByRuleId', 'deletedAt', 'restoredAt'].some((field) => field in payload && !conflicting.includes(field)))) {
+    rebuildCardRemindersFromSettings(target, row.entity_id, row.changed_at)
   }
   if (conflicting.length) recordConflict(target, row, conflicting, pending, payload)
   recordSyncFieldRevisions(target, row.entity_type, row.entity_id,
@@ -806,7 +905,7 @@ export function applyStagedRemoteChanges(target: DatabaseSync, limit: number): {
           .run(...(retryable
             ? [error.message, row.change_id]
             : [new Date().toISOString(), error instanceof Error ? error.message : 'Remote change failed', row.change_id]))
-        conflicts += 1
+        if (!retryable) conflicts += 1
       } finally {
         target.exec('RELEASE remote_entity')
       }
@@ -820,24 +919,42 @@ export function applyStagedRemoteChanges(target: DatabaseSync, limit: number): {
   return { applied, conflicts, changes, remaining }
 }
 
-export function resolveRemoteConflict(target: DatabaseSync, conflictId: string, resolution: 'keep_local' | 'use_remote'): SyncEntityChange | null {
-  const conflict = target.prepare(`SELECT c.change_id, c.entity_type, c.entity_id, c.conflicting_fields_json,
-      c.local_payload_json, c.remote_payload_json, i.revision, i.operation, i.device_id, i.changed_at, i.base_revision, i.entity_version
-    FROM sync_conflicts c JOIN sync_inbox i ON i.change_id=c.change_id
-    WHERE c.id=? AND c.resolved_at IS NULL`).get(conflictId) as (InboxRow & {
-      conflicting_fields_json: string; local_payload_json: string; remote_payload_json: string
-    }) | undefined
-  if (!conflict) return null
-  const now = new Date().toISOString()
-  if (resolution === 'keep_local') {
-    target.prepare('UPDATE sync_conflicts SET resolved_at=? WHERE id=?').run(now, conflictId)
-    return null
+function publishNoteChoice(target: DatabaseSync, id: string, fields: string[], now: string): void {
+  const row = target.prepare(`SELECT note_id AS noteId,parent_block_id AS parentBlockId,block_type AS blockType,
+    sort,block_json AS block,deleted_at AS deletedAt,sync_revision FROM note_block_sync WHERE block_id=?`).get(id)
+  if (!row) throw new Error('Missing note block')
+  const patch: JsonObject = { updatedAt: now, resolvedNoteFields: Object.fromEntries(fields.map(key => [key, row.sync_revision])) }
+  for (const field of fields) {
+    if (field === 'sync_revision' || !Object.hasOwn(row, field)) throw new Error('Invalid note block field')
+    patch[field] = field === 'block' ? JSON.parse(String(row.block)) : row[field]
   }
-  const fields = JSON.parse(conflict.conflicting_fields_json) as unknown
-  if (!Array.isArray(fields) || fields.some((field) => typeof field !== 'string')) throw new TypeError('Invalid conflict fields')
-  const remote = objectFromJson(conflict.remote_payload_json)
+  enqueueSyncChange(target, 'note_block', id, 'patch', patch)
+}
+
+export function resolveRemoteConflict(target: DatabaseSync, conflictId: string, resolution: 'keep_local' | 'use_remote'): SyncEntityChange | null {
   target.exec('BEGIN IMMEDIATE')
   try {
+    const conflict = target.prepare(`SELECT c.change_id, c.entity_type, c.entity_id, c.conflicting_fields_json,
+        c.local_payload_json, c.remote_payload_json, i.revision, i.operation, i.device_id, i.changed_at, i.base_revision, i.entity_version
+      FROM sync_conflicts c JOIN sync_inbox i ON i.change_id=c.change_id
+      WHERE c.id=? AND c.resolved_at IS NULL`).get(conflictId) as (InboxRow & {
+        conflicting_fields_json: string; local_payload_json: string; remote_payload_json: string
+      }) | undefined
+    if (!conflict) {
+      target.exec('COMMIT')
+      return null
+    }
+    const now = new Date().toISOString()
+    const fields = JSON.parse(conflict.conflicting_fields_json) as unknown
+    if (!Array.isArray(fields) || fields.some((field) => typeof field !== 'string')) throw new TypeError('Invalid conflict fields')
+    const remote = objectFromJson(conflict.remote_payload_json)
+    const publish = conflict.entity_type === 'note_block' && !fields.includes('__delete__')
+    if (resolution === 'keep_local') {
+      if (publish) publishNoteChoice(target, conflict.entity_id, fields, now)
+      target.prepare('UPDATE sync_conflicts SET resolved_at=? WHERE id=?').run(now, conflictId)
+      target.exec('COMMIT')
+      return null
+    }
     const pendingRow = target.prepare(`SELECT operation_id, payload_json FROM sync_outbox
       WHERE entity_type=? AND entity_id=? AND synced_at IS NULL ORDER BY coalesce_key IS NULL LIMIT 1`).get(conflict.entity_type, conflict.entity_id) as {
         operation_id: string; payload_json: string
@@ -889,6 +1006,7 @@ export function resolveRemoteConflict(target: DatabaseSync, conflictId: string, 
     }
     const context = entityChangeContext(target, row, payload)
     if (applyOne(target, row, true).conflict) throw new Error('Remote conflict could not be resolved')
+    if (publish) publishNoteChoice(target, conflict.entity_id, fields, now)
     target.prepare('UPDATE sync_conflicts SET resolved_at=? WHERE id=?').run(now, conflictId)
     target.exec('COMMIT')
     return context

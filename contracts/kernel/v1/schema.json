@@ -4,10 +4,24 @@
   "title": "YishanKanban Kernel protocol v1",
   "type": "object",
   "x-protocol-version": 1,
-  "x-workspace-version": 2,
+  "x-workspace-version": 6,
   "x-shared-preferences": [
-    "inbox_settings", "important_settings", "focus_settings", "schedule_settings",
-    "note_task_destination", "assignment_destinations", "page_filter_settings", "tag_view_settings"
+    "inbox_settings", "important_settings", "focus", "tag_preferences", "focus_settings", "schedule_settings",
+    "note_task_destination", "assignment_destinations", "page_filter_settings", "tag_view_settings", "project_privacy_access"
+  ],
+  "x-local-page-fields": ["pageFocusTargets", "collapsedCardIds", "childDisplaySettings", "nowBoardOrder", "nowBoardHeights", "settingsLocation", "selectedTagId", "sidebarOrder", "sidebarPinned", "search", "scheduleTab", "calendarView", "habitView", "habitStatisticsRange", "projectFocusEnabled", "projectFocusIds", "focusedProjectFilters", "calendarProjectIds", "scheduleProjectIds", "overdueProjectIds", "statisticsProjectIds", "habitProjectIds", "importantProjectIds", "tagProjectIds", "calendarFilter", "scheduleFilter", "overdueFilter", "tagFilter", "calendarFlaggedOnly", "scheduleFlaggedOnly", "overdueFlaggedOnly", "overdueRange", "mergeRepeats"],
+  "x-embedded-operations": [
+    { "id": "calendarPreviews", "mobile": "calendar.previews" },
+    { "id": "focusHistory", "mobile": "focus.history" },
+    { "id": "focusChoices", "mobile": "focus.choices" },
+    { "id": "focusStateGet", "mobile": "focus.state.get" },
+    { "id": "inboxCardsList", "mobile": "inbox.cards.list" },
+    { "id": "remindersActivityClear", "mobile": "reminders.activity.clear" },
+    { "id": "remindersActivityList", "mobile": "reminders.activity.list" },
+    { "id": "remindersActivityRead", "mobile": "reminders.activity.read" },
+    { "id": "remindersActivityRecord", "mobile": "reminders.activity.record" },
+    { "id": "remindersPendingList", "mobile": "reminders.pending.list" },
+    { "id": "syncAdoptReplica", "mobile": "sync.adopt-replica" }
   ],
   "x-operations": [
     { "id": "health", "method": "GET", "path": "/v1/health", "mobile": "health" },
@@ -35,11 +49,14 @@
     { "id": "cardHierarchyStatistics", "method": "POST", "path": "/v1/cards/hierarchy-statistics/query", "mobile": "cards.hierarchy.statistics" },
     { "id": "kanbanStatistics", "method": "POST", "path": "/v1/kanbans/statistics/query", "mobile": "kanbans.statistics" },
     { "id": "hasActiveProjectNotes", "method": "GET", "path": "/v1/projects/{projectId}/has-active-notes", "mobile": "projects.has-active-notes" },
+    { "id": "delayReminder", "method": "POST", "path": "/v1/reminders/delay", "mobile": "reminders.delay" },
+    { "id": "noteTaskGroups", "method": "POST", "path": "/v1/notes/task-groups", "mobile": "notes.task-groups" },
+    { "id": "workspaceCatalog", "method": "GET", "path": "/v1/workspace/catalog", "mobile": "workspace.catalog" },
     { "id": "workspaceSummary", "method": "GET", "path": "/v1/workspace/summary", "mobile": "workspace.summary" },
-    { "id": "projectQuotaCardCount", "method": "GET", "path": "/v1/projects/{projectId}/quota-card-count", "mobile": "projects.quota-card-count" },
     { "id": "deletionImpact", "method": "POST", "path": "/v1/data-management/deletion-impact/query", "mobile": "data-management.deletion-impact" },
     { "id": "dataManagementPage", "method": "POST", "path": "/v1/data-management/query", "mobile": "data-management.list" },
     { "id": "cardEntities", "method": "POST", "path": "/v1/cards/entities/query", "mobile": "cards.entities.list" },
+    { "id": "projectCardPath", "method": "GET", "path": "/v1/cards/{cardId}/project-path", "mobile": "cards.project-path" },
     { "id": "cardContext", "method": "GET", "path": "/v1/cards/{cardId}/context", "mobile": "cards.context.get" },
     { "id": "cardExecutionContext", "method": "GET", "path": "/v1/cards/{cardId}/execution-context", "mobile": "cards.execution-context.get" },
     { "id": "cardExecutionContexts", "method": "POST", "path": "/v1/cards/execution-contexts/query", "mobile": "cards.execution-contexts.list" },
@@ -51,26 +68,39 @@
     { "id": "listCardReferences", "method": "GET", "path": "/v1/cards/{cardId}/references", "mobile": "references.card.list" },
     { "id": "resolveReference", "method": "POST", "path": "/v1/references/resolve", "mobile": "references.resolve" },
     { "id": "setCardReference", "method": "POST", "path": "/v1/cards/{cardId}/references", "mobile": "references.card.set" },
+    { "id": "privacyAccess", "method": "POST", "path": "/v1/privacy/access", "mobile": "privacy.access" },
     { "id": "loadAppState", "method": "GET", "path": "/v1/app-state/{key}", "mobile": "app-state.get" },
     { "id": "patchAppState", "method": "PATCH", "path": "/v1/app-state/{key}", "mobile": "app-state.patch" },
     { "id": "createCards", "method": "POST", "path": "/v1/cards/batch", "mobile": "cards.create" },
+    { "id": "noteSnapshots", "method": "POST", "path": "/v1/notes/metadata", "mobile": "notes.metadata" },
+    { "id": "mutateWorkspace", "method": "POST", "path": "/v1/workspace/mutations", "mobile": "workspace.mutate" },
+    { "id": "mutateCards", "method": "POST", "path": "/v1/cards/mutations", "mobile": "cards.mutate" },
     { "id": "patchCard", "method": "PATCH", "path": "/v1/cards/{cardId}", "mobile": "cards.patch" },
     { "id": "deleteCard", "method": "DELETE", "path": "/v1/cards/{cardId}", "mobile": "cards.delete" },
     { "id": "restoreCard", "method": "POST", "path": "/v1/cards/{cardId}/restore", "mobile": "cards.restore" },
     { "id": "reorderCards", "method": "POST", "path": "/v1/cards/reorder", "mobile": "cards.reorder" },
     { "id": "expandRecurrence", "method": "POST", "path": "/v1/cards/{cardId}/expand-recurrence", "mobile": "cards.expand-recurrence" },
-    { "id": "listDueRecurrence", "method": "GET", "path": "/v1/recurrence/due" },
+    { "id": "listDueRecurrence", "method": "GET", "path": "/v1/recurrence/due", "mobile": "recurrence.due" },
     { "id": "createTag", "method": "POST", "path": "/v1/tags", "mobile": "tags.create" },
     { "id": "patchTag", "method": "PATCH", "path": "/v1/tags/{tagId}", "mobile": "tags.patch" },
     { "id": "deleteTag", "method": "DELETE", "path": "/v1/tags/{tagId}", "mobile": "tags.delete" },
-    { "id": "taskStatistics", "method": "POST", "path": "/v1/statistics/tasks/query" },
-    { "id": "focusStatistics", "method": "POST", "path": "/v1/statistics/focus/query" },
-    { "id": "recordFocus", "method": "POST", "path": "/v1/focus-records" },
-    { "id": "saveFocusState", "method": "POST", "path": "/v1/focus-state" },
-    { "id": "completeFocus", "method": "POST", "path": "/v1/focus-sessions/complete" },
-    { "id": "listEvents", "method": "GET", "path": "/v1/events" },
-    { "id": "eventCursor", "method": "GET", "path": "/v1/events/cursor" }
+    { "id": "taskStatistics", "method": "POST", "path": "/v1/statistics/tasks/query", "mobile": "statistics.tasks" },
+    { "id": "focusStatistics", "method": "POST", "path": "/v1/statistics/focus/query", "mobile": "statistics.focus" },
+    { "id": "assignFocus", "method": "POST", "path": "/v1/focus-records/assign", "mobile": "focus.assign" },
+    { "id": "planTagMove", "method": "POST", "path": "/v1/tags/move/plan", "mobile": "tags.move.plan" },
+    { "id": "planReminders", "method": "POST", "path": "/v1/reminders/plan", "mobile": "reminders.plan" },
+    { "id": "recordFocus", "method": "POST", "path": "/v1/focus-records", "mobile": "focus.record" },
+    { "id": "saveFocusState", "method": "POST", "path": "/v1/focus-state", "mobile": "focus.state.save" },
+    { "id": "completeFocus", "method": "POST", "path": "/v1/focus-sessions/complete", "mobile": "focus.complete" },
+    { "id": "listEvents", "method": "GET", "path": "/v1/events", "mobile": "events.list" },
+    { "id": "eventCursor", "method": "GET", "path": "/v1/events/cursor", "mobile": "events.cursor" }
     ,{ "id": "syncIdentity", "method": "GET", "path": "/v1/sync/identity", "mobile": "sync.identity" }
+    ,{ "id": "seedSyncBaseline", "method": "POST", "path": "/v1/sync/baseline", "mobile": "sync.baseline" }
+    ,{ "id": "validateSyncImage", "method": "POST", "path": "/v1/sync/image", "mobile": "sync.image.validate" }
+    ,{ "id": "syncCheckpointPage", "method": "POST", "path": "/v1/sync/checkpoint", "mobile": "sync.checkpoint" }
+    ,{ "id": "noteHistory", "method": "POST", "path": "/v1/notes/history", "mobile": "notes.history" }
+    ,{ "id": "exchangeSyncV2", "method": "POST", "path": "/v1/sync/v2/exchange", "mobile": "sync.v2.exchange" }
+    ,{ "id": "claimSyncOperations", "method": "POST", "path": "/v1/sync/claim", "mobile": "sync.claim" }
     ,{ "id": "syncOutbox", "method": "GET", "path": "/v1/sync/outbox", "mobile": "sync.outbox" }
     ,{ "id": "ackSyncOutbox", "method": "POST", "path": "/v1/sync/outbox/{operationId}/ack", "mobile": "sync.ack" }
     ,{ "id": "deferSyncOutbox", "method": "POST", "path": "/v1/sync/outbox/{operationId}/defer", "mobile": "sync.defer" }
@@ -79,6 +109,9 @@
     ,{ "id": "applyCoreSyncInbox", "method": "POST", "path": "/v1/sync/inbox/apply-core", "mobile": "sync.apply-core" }
     ,{ "id": "syncRuntimeStatus", "method": "POST", "path": "/v1/sync/runtime-status", "mobile": "sync.runtime-status" }
     ,{ "id": "listHabits", "method": "GET", "path": "/v1/habits", "mobile": "habits.list" }
+    ,{ "id": "habitStatistics", "method": "POST", "path": "/v1/statistics/habits/query", "mobile": "statistics.habits" }
+    ,{ "id": "getCardReminders", "method": "GET", "path": "/v1/cards/{cardId}/reminders", "mobile": "reminders.card.get" }
+    ,{ "id": "saveCardReminders", "method": "PUT", "path": "/v1/cards/{cardId}/reminders", "mobile": "reminders.card.save" }
     ,{ "id": "createHabit", "method": "POST", "path": "/v1/habits", "mobile": "habits.create" }
     ,{ "id": "updateHabit", "method": "PUT", "path": "/v1/habits/{habitId}", "mobile": "habits.update" }
     ,{ "id": "setHabitLifecycle", "method": "POST", "path": "/v1/habits/{habitId}/lifecycle", "mobile": "habits.lifecycle" }
@@ -109,7 +142,7 @@
     },
     "NoteDocumentMutationResult": {
       "type": "object", "additionalProperties": false, "required": ["document", "event"],
-      "properties": { "document": { "$ref": "#/$defs/NoteDocument" }, "event": { "anyOf": [{ "$ref": "#/$defs/KernelChangeEvent" }, { "type": "null" }] } }
+      "properties": { "updatedBoundTasks": { "type": "array", "items": {"$ref":"#/$defs/BoardCard"} }, "deletedBoundTasks": { "type": "array", "items": {"$ref":"#/$defs/BoardCard"} }, "document": { "$ref": "#/$defs/NoteDocument" }, "event": { "anyOf": [{ "$ref": "#/$defs/KernelChangeEvent" }, { "type": "null" }] } }
     },
     "HabitInput": {
       "type": "object", "additionalProperties": false,
@@ -142,13 +175,13 @@
       }
     },
     "HabitCheckin": {
-      "type": "object", "required": ["habitId", "date", "value", "completed", "note", "completedAt", "updatedAt", "recordVersion", "syncRevision"],
-      "properties": { "habitId": { "type": "string" }, "date": { "type": "string" }, "value": { "type": "number" }, "completed": { "type": "boolean" }, "note": { "type": "string" }, "completedAt": { "type": ["string", "null"] }, "updatedAt": { "type": "string" }, "recordVersion": { "type": "integer" }, "syncRevision": { "type": "integer" } }
+      "type": "object", "required": ["habitId", "date", "value", "targetAtCheckin", "completed", "note", "completedAt", "updatedAt", "recordVersion", "syncRevision"],
+      "properties": { "habitId": { "type": "string" }, "date": { "type": "string" }, "value": { "type": "number" }, "targetAtCheckin": { "type": ["number", "null"] }, "completed": { "type": "boolean" }, "note": { "type": "string" }, "completedAt": { "type": ["string", "null"] }, "updatedAt": { "type": "string" }, "recordVersion": { "type": "integer" }, "syncRevision": { "type": "integer" } }
     },
     "HabitPage": { "type": "object", "required": ["habits", "checkins"], "properties": { "habits": { "type": "array", "items": { "$ref": "#/$defs/HabitWithStats" } }, "checkins": { "type": "array", "items": { "$ref": "#/$defs/HabitCheckin" } } } },
     "HabitMutationResult": { "type": "object", "required": ["habit", "event"], "properties": { "habit": { "$ref": "#/$defs/Habit" }, "event": { "anyOf": [{ "$ref": "#/$defs/KernelChangeEvent" }, { "type": "null" }] } } },
     "HabitCheckinMutationResult": { "type": "object", "required": ["checkin", "event"], "properties": { "checkin": { "$ref": "#/$defs/HabitCheckin" }, "event": { "anyOf": [{ "$ref": "#/$defs/KernelChangeEvent" }, { "type": "null" }] } } },
-    "SyncIdentity": { "type": "object", "required": ["workspaceId", "replicaId"], "properties": { "workspaceId": { "type": "string" }, "replicaId": { "type": "string" }, "workspaceName": { "type": ["string", "null"] } } },
+    "SyncIdentity": { "type": "object", "required": ["workspaceId", "replicaId"], "properties": { "workspaceId": { "type": "string" }, "replicaId": { "type": "string" }, "workspaceName": { "type": ["string", "null"] }, "v2Generation": { "type": ["string", "null"] } } },
     "SyncOperation": { "type": "object", "required": ["operationId", "entityType", "entityId", "operation", "payload", "baseRevision", "entityVersion", "deviceId", "retryCount"], "properties": {
       "operationId": { "type": "string" }, "entityType": { "type": "string" }, "entityId": { "type": "string" }, "operation": { "type": "string" }, "payload": { "type": "object" },
       "baseRevision": { "type": "integer" }, "entityVersion": { "type": "integer" }, "deviceId": { "type": "string" }, "retryCount": { "type": "integer" }
@@ -250,7 +283,8 @@
         "noteArchivedAt": { "type": ["string", "null"] }, "status": { "$ref": "#/$defs/CardStatus" }, "flagged": { "type": "boolean" },
         "dueAt": { "type": ["string", "null"] }, "triggerAt": { "type": ["string", "null"] }, "availableAt": { "type": ["string", "null"] }, "startedAt": { "type": ["string", "null"] },
         "repeatEnabled": { "type": "boolean" }, "repeatPaused": { "type": "boolean" }, "repeatPausedAt": { "type": ["string", "null"] }, "repeatInstance": { "type": "boolean" },
-        "isDirectory": { "type": "boolean" }, "repeatInterval": { "type": "integer" }, "repeatUnit": { "$ref": "#/$defs/RepeatUnit" }, "repeatStart": { "type": ["string", "null"] },
+        "instanceOverrides": { "type": "array", "items": { "type": "string" }, "x-swift-default-nil": true },
+        "isDirectory": { "type": "boolean" }, "repeatInterval": { "type": "integer" }, "repeatUnit": { "$ref": "#/$defs/RepeatUnit" }, "repeatStart": { "type": ["string", "null"] }, "repeatPolicy": { "type": ["string", "null"] },
         "repeatWeekdays": { "type": "array", "items": { "type": "integer" } }, "repeatMonthDays": { "type": "array", "items": { "type": "integer" } },
         "repeatAutoAbandonEnabled": { "type": "boolean" }, "repeatAutoAbandonAfter": { "type": "integer" }, "repeatDueEnabled": { "type": "boolean" },
         "repeatDueInterval": { "type": "integer" }, "repeatDueUnit": { "$ref": "#/$defs/RepeatDueUnit" }, "repeatCycleInterval": { "type": ["integer", "null"] },
@@ -277,8 +311,15 @@
         "total": { "type": "integer" },
         "nextCursor": { "anyOf": [{ "$ref": "#/$defs/GlobalCardPageCursor" }, { "type": "null" }] },
         "statusCounts": { "$ref": "#/$defs/StatusCounts" },
+        "tagSetCounts": { "type": "array", "items": { "$ref": "#/$defs/TagSetCount" } },
+        "calendarTriggerRuns": { "type": "object", "additionalProperties": { "type": "string" } },
+        "calendarSlotCounts": { "type": "object", "additionalProperties": { "type": "integer" } },
         "calendarDayCounts": { "type": "object", "additionalProperties": { "type": "integer" } }
       }
+    },
+    "TagSetCount": {
+      "type": "object", "required": ["tagIds", "count"],
+      "properties": { "tagIds": { "type": "array", "items": { "type": "string" } }, "count": { "type": "integer" } }
     },
     "StatusCounts": {
       "type": "object", "required": ["waiting", "staged", "in_progress", "done", "abandoned"],
@@ -293,7 +334,8 @@
         "projectIds": { "type": "array", "items": { "type": "string" } },
         "statuses": { "type": "array", "items": { "type": "string", "enum": ["waiting", "staged", "in_progress", "done", "abandoned"] } },
         "flaggedOnly": { "type": "boolean" }, "now": { "type": "string" },
-        "rangeStart": { "type": "string" }, "rangeEnd": { "type": "string" },
+        "unscheduled": { "type": "boolean" }, "backlogSearch": { "type": "string" }, "excludeRepeats": { "type": "boolean" },
+        "slotMode": { "type": "string" }, "slotLimit": { "type": "integer" }, "detailSlot": { "type": "string" }, "rangeStart": { "type": "string" }, "rangeEnd": { "type": "string" },
         "cursor": { "anyOf": [{ "$ref": "#/$defs/GlobalCardPageCursor" }, { "type": "null" }] },
         "limit": { "type": "integer" }
       }
@@ -313,6 +355,7 @@
         "projectIds": { "type": "array", "items": { "type": "string" } },
         "statuses": { "type": "array", "items": { "type": "string", "enum": ["waiting", "staged", "in_progress", "done", "abandoned"] } },
         "flaggedOnly": { "type": "boolean" }, "mergeRepeats": { "type": "boolean" }, "now": { "type": "string" },
+        "dueFrom": { "type": "string" }, "dueThrough": { "type": "string" },
         "cursor": { "anyOf": [{ "$ref": "#/$defs/GlobalCardPageCursor" }, { "type": "null" }] }, "limit": { "type": "integer" }
       }
     },
@@ -325,6 +368,10 @@
         "cursor": { "anyOf": [{ "$ref": "#/$defs/GlobalCardPageCursor" }, { "type": "null" }] }, "limit": { "type": "integer" }
       }
     },
+    "NowAction": {
+      "type": "object", "required": ["kind", "cardId"],
+      "properties": { "kind": { "type": "string", "enum": ["skip","undo","reset"] }, "cardId": { "type": "string" } }
+    },
     "NowCardQuery": {
       "type": "object", "required": ["projectIds", "now", "todayCardIds", "limit"],
       "properties": {
@@ -332,6 +379,9 @@
         "now": { "type": "string" }, "focusCardId": { "type": ["string", "null"] },
         "todayCardIds": { "type": "array", "items": { "type": "string" } },
         "skippedCardIds": { "type": "array", "items": { "type": "string" } },
+        "smartVisible": { "type": "boolean" },
+        "rotate": { "type": "boolean" },
+        "batchAction": { "$ref": "#/$defs/NowAction" },
         "limit": { "type": "integer" }
       }
     },
@@ -339,14 +389,16 @@
       "type": "object", "required": ["cardId", "queue", "signals", "unblocksTaskCount", "recentlyFocusedAt"],
       "properties": {
         "cardId": { "type": "string" },
-        "queue": { "type": "string", "enum": ["focused_unfinished", "quadrant_1", "quadrant_2", "quadrant_3", "backlog"] },
-        "signals": { "type": "array", "items": { "type": "string", "enum": ["overdue", "due_24h", "due_3d", "flagged", "focused", "recent_focus", "in_progress", "unblocks_tasks", "backlog", "ready"] } },
+        "queue": { "type": "string", "enum": ["smart", "focused_unfinished", "quadrant_1", "quadrant_2", "quadrant_3", "backlog"] },
+        "signals": { "type": "array", "items": { "type": "string", "enum": ["overdue", "due_24h", "due_3d", "stale_important", "flagged", "focused", "recent_focus", "in_progress", "unblocks_tasks", "backlog", "ready"] } },
         "unblocksTaskCount": { "type": "integer" }, "recentlyFocusedAt": { "type": ["string", "null"] }
       }
     },
     "NowCardPage": {
       "type": "object", "required": ["cards", "boards", "candidates", "recentNoteIds", "total", "nextCursor"],
       "properties": {
+        "smartIds": { "type": "array", "items": { "type": "string" } },
+        "hasBatchSkips": { "type": "boolean" },
         "cards": { "type": "array", "items": { "$ref": "#/$defs/BoardCard" } },
         "boards": { "type": "array", "items": { "$ref": "#/$defs/KanbanShell" } },
         "candidates": { "type": "array", "items": { "$ref": "#/$defs/NowCandidate" } },
@@ -360,6 +412,9 @@
       "properties": {
         "tagIds": { "type": "array", "items": { "type": "string" } }, "projectIds": { "type": "array", "items": { "type": "string" } },
         "tagGroups": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
+        "includeTagSetCounts": { "type": "boolean" },
+        "taggedOnly": { "type": "boolean" },
+        "untagged": { "type": "boolean" },
         "excludedTagGroups": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
         "statuses": { "type": "array", "items": { "type": "string", "enum": ["waiting", "staged", "in_progress", "done", "abandoned"] } },
         "matchAll": { "type": "boolean" },
@@ -370,6 +425,7 @@
       "type": "object", "required": ["projectId", "now", "mergeWaitingRepeats", "cursor", "limit"],
       "properties": {
         "projectId": { "type": "string" }, "now": { "type": "string" }, "mergeWaitingRepeats": { "type": "boolean" },
+        "includeTagSetCounts": { "type": "boolean" },
         "statuses": { "type": "array", "items": { "type": "string", "enum": ["waiting", "staged", "in_progress", "done", "abandoned"] } },
         "cardTypes": { "type": "array", "items": { "type": "string", "enum": ["task", "directory", "recurrence_rule"] } },
         "cursor": { "anyOf": [{ "$ref": "#/$defs/GlobalCardPageCursor" }, { "type": "null" }] }, "limit": { "type": "integer" }
@@ -378,6 +434,16 @@
     "SearchFilters": {
       "type": "object", "required": ["resultTypes", "lifecycles", "cardStatuses", "flaggedOnly", "mergeRepeats", "projectId"],
       "properties": {
+        "cardScope": { "type": "string" },
+        "sortBy": { "type": "string" },
+        "dateField": { "type": "string" },
+        "dateFrom": { "type": "string" },
+        "dateUntil": { "type": "string" },
+        "tagIds": { "type": "array", "items": { "type": "string" } },
+        "kanbanId": { "type": "string" },
+        "folderId": { "type": "string" },
+        "noteTag": { "type": "string" },
+        "projectIds": { "type": "array", "items": { "type": "string" } },
         "resultTypes": { "type": "array", "items": { "type": "string", "enum": ["project", "board", "card"] } },
         "lifecycles": { "type": "array", "items": { "type": "string", "enum": ["active", "archived", "deleted"] } },
         "cardStatuses": { "type": "array", "items": { "type": "string", "enum": ["waiting", "in_progress", "staged", "done", "abandoned"] } },
@@ -403,6 +469,9 @@
     "SearchResult": {
       "type": "object", "required": ["id", "type", "title", "content", "lifecycle", "projectId", "boardId", "cardStatus", "cardKind", "updatedAt", "navigable"],
       "properties": {
+        "locationPath": { "type": "string" },
+        "blockIds": { "type": "array", "items": { "type": "string" } },
+        "blockExcerpts": { "type": "array", "items": { "type": "string" } },
         "id": { "type": "string" }, "type": { "type": "string", "enum": ["project", "board", "card"] },
         "title": { "type": "string" }, "titleAutoGenerated": { "type": "boolean" }, "content": { "type": "string" },
         "lifecycle": { "type": "string", "enum": ["active", "archived", "deleted"] },
@@ -412,9 +481,17 @@
         "updatedAt": { "type": ["string", "null"] }, "navigable": { "type": "boolean" }
       }
     },
+    "SearchFacet": {
+      "type": "object", "required": ["kind","id","title","projectId","boardId"],
+      "properties": {
+        "kind": { "type": "string" }, "id": { "type": "string" }, "title": { "type": "string" },
+        "projectId": { "type": "string" }, "boardId": { "type": "string" }
+      }
+    },
     "SearchPage": {
       "type": "object", "required": ["results", "total", "nextCursor"],
       "properties": {
+        "facets": { "type": "array", "items": { "$ref": "#/$defs/SearchFacet" } },
         "results": { "type": "array", "items": { "$ref": "#/$defs/SearchResult" } }, "total": { "type": "integer" },
         "nextCursor": { "anyOf": [{ "$ref": "#/$defs/SearchPageCursor" }, { "type": "null" }] }
       }
@@ -432,7 +509,7 @@
       "projectCount": { "type": "integer" }, "boardCount": { "type": "integer" }, "cardCount": { "type": "integer" }
     } },
     "DeletionImpact": { "type": "object", "required": ["boardCount", "boardNames", "totalCardCount", "uniqueCardCount"], "properties": {
-      "boardCount": { "type": "integer" }, "boardNames": { "type": "array", "items": { "type": "string" } }, "totalCardCount": { "type": "integer" }, "uniqueCardCount": { "type": "integer" }
+      "boardCount": { "type": "integer" }, "boardNames": { "type": "array", "items": { "type": "string" } }, "totalCardCount": { "type": "integer" }, "uniqueCardCount": { "type": "integer" }, "mergeConflictCount": { "type": "integer" }, "mergeApproval": { "type": "string" }
     } },
     "DataManagementRecord": { "type": "object", "required": ["id", "type", "title", "titleAutoGenerated", "lifecycle", "changedAt", "recordVersion", "projectId", "projectName", "projectNameAutoGenerated", "projectLifecycle", "boardId", "boardName", "boardNameAutoGenerated", "boardLifecycle", "parentTitle", "parentDeleted"], "properties": {
       "id": { "type": "string" }, "type": { "type": "string", "enum": ["project", "board", "card", "habit", "tag"] }, "title": { "type": "string" }, "titleAutoGenerated": { "type": "boolean" }, "lifecycle": { "type": "string", "enum": ["archived", "deleted"] }, "changedAt": { "type": "string" }, "recordVersion": { "type": "integer" }, "projectId": { "type": ["string", "null"] }, "projectName": { "type": "string" }, "projectNameAutoGenerated": { "type": "boolean" }, "projectLifecycle": { "type": "string", "enum": ["active", "archived", "deleted"] }, "boardId": { "type": ["string", "null"] }, "boardName": { "type": "string" }, "boardNameAutoGenerated": { "type": "boolean" }, "boardLifecycle": { "type": "string", "enum": ["active", "archived", "deleted"] }, "parentTitle": { "type": "string" }, "parentDeleted": { "type": "boolean" }
@@ -441,7 +518,7 @@
       "records": { "type": "array", "items": { "$ref": "#/$defs/DataManagementRecord" } }, "total": { "type": "integer" }, "located": { "anyOf": [{ "$ref": "#/$defs/DataManagementRecord" }, { "type": "null" }] }
     } },
     "ReferenceTarget": { "type": "object", "required": ["targetType", "targetId", "noteId", "title", "preview"], "properties": {
-      "targetType": { "type": "string", "enum": ["note", "note_block", "card"] }, "targetId": { "type": "string" }, "noteId": { "type": ["string", "null"] }, "title": { "type": "string" }, "preview": { "type": "string" }
+      "targetType": { "type": "string", "enum": ["note", "note_block", "card"] }, "targetId": { "type": "string" }, "noteId": { "type": ["string", "null"] }, "title": { "type": "string" }, "path": { "type": "string" }, "preview": { "type": "string" }
     } },
     "CardReference": { "type": "object", "required": ["targetType", "targetId", "noteId", "title", "preview", "cardId", "kind"], "properties": {
       "targetType": { "type": "string", "enum": ["note", "note_block", "card"] }, "targetId": { "type": "string" }, "noteId": { "type": ["string", "null"] }, "title": { "type": "string" }, "preview": { "type": "string" }, "cardId": { "type": "string" }, "kind": { "type": "string", "enum": ["inline", "embed", "task_binding", "supporting_note", "outcome_note", "related"] }
@@ -457,13 +534,17 @@
       "type": "object", "required": ["commandId", "payload"],
       "properties": { "commandId": { "type": "string" }, "payload": { "type": "array", "items": { "$ref": "#/$defs/BoardCard" } } }
     },
+    "RecurrenceExpansionRequest": {
+      "type": "object", "required": ["commandId", "cardId", "at", "expectedRecordVersion"],
+      "properties": { "commandId": { "type": "string" }, "cardId": { "type": "string" }, "at": { "type": "string" }, "expectedRecordVersion": { "type": "integer" }, "maxChanges": { "type": "integer", "minimum": 0, "maximum": 500, "description": "Optional mutation budget. Missing or zero uses the default slice." } }
+    },
     "CardBatchMutationResult": {
       "type": "object", "required": ["cards", "events"],
-      "properties": { "cards": { "type": "array", "items": { "$ref": "#/$defs/BoardCard" } }, "events": { "type": "array", "items": { "$ref": "#/$defs/KernelChangeEvent" } } }
+      "properties": { "hasMore": { "type": "boolean", "description": "True when recurrence needs another transaction, including index-only progress. Missing means false." }, "cards": { "type": "array", "items": { "$ref": "#/$defs/BoardCard" } }, "events": { "type": "array", "items": { "$ref": "#/$defs/KernelChangeEvent" } } }
     },
     "CardMutationResult": {
       "type": "object", "required": ["status", "card", "event"],
-      "properties": { "status": { "type": "string" }, "card": { "$ref": "#/$defs/BoardCard" }, "event": { "anyOf": [{ "$ref": "#/$defs/KernelChangeEvent" }, { "type": "null" }] } }
+      "properties": { "sourceNoteRevision": {"type":"integer"}, "status": { "type": "string" }, "card": { "$ref": "#/$defs/BoardCard" }, "event": { "anyOf": [{ "$ref": "#/$defs/KernelChangeEvent" }, { "type": "null" }] } }
     },
     "CardPosition": {
       "type": "object", "required": ["id", "boardId", "parentId", "sort"],
@@ -476,6 +557,15 @@
     "CardLifecycleMutationResult": {
       "type": "object", "required": ["status", "events"],
       "properties": { "status": { "type": "string" }, "events": { "type": "array", "items": { "$ref": "#/$defs/KernelChangeEvent" } } }
+    },
+    "ProjectCardPath": {
+      "type": "object",
+      "required": ["projectId", "projectTitle", "boardId", "boardTitle", "cardId", "titles"],
+      "properties": {
+        "projectId": { "type": "string" }, "projectTitle": { "type": "string" },
+        "boardId": { "type": "string" }, "boardTitle": { "type": "string" },
+        "cardId": { "type": "string" }, "titles": { "type": "array", "items": { "type": "string" } }
+      }
     },
     "Tag": {
       "type": "object", "required": ["id", "title", "titleAutoGenerated", "parentId", "sort", "createdAt", "updatedAt", "deletedAt", "recordVersion", "syncRevision"],
@@ -493,6 +583,7 @@
     "CardPageRequest": {
       "type": "object", "required": ["kanbanId", "cursor", "limit", "statuses", "cardTypes", "now"],
       "properties": {
+        "independentChildren": { "type": "boolean", "description": "Count direct children across active execution states for independent child filters. Defaults to false." },
         "kanbanId": { "type": "string" }, "cursor": { "anyOf": [{ "$ref": "#/$defs/CardPageCursor" }, { "type": "null" }] }, "limit": { "type": "integer" },
         "statuses": { "type": "array", "items": { "type": "string", "enum": ["waiting", "staged", "in_progress", "done", "abandoned"] } },
         "cardTypes": { "type": "array", "items": { "type": "string", "enum": ["task", "note", "directory", "recurrence_rule"] } }, "now": { "type": "string" }

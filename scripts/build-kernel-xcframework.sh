@@ -20,8 +20,16 @@ if [ ! -x "$GOMOBILE" ]; then
 fi
 
 mkdir -p "$OUTPUT_DIR"
+cd "$ROOT_DIR"
+node scripts/generate-kernel-contracts.mjs --check
+INPUTS=$(node scripts/ios-kernel-inputs.mjs)
 cd "$ROOT_DIR/kernel"
 "$GOMOBILE" bind -target=ios -iosversion=16.0 -o "$NEXT_OUTPUT" ./mobilebridge
+if [ "$INPUTS" != "$(node "$ROOT_DIR/scripts/ios-kernel-inputs.mjs")" ]; then
+  echo "Kernel inputs changed during compilation. Rebuild from the current checkout." >&2
+  exit 1
+fi
+printf '%s\n' "$INPUTS" > "$NEXT_OUTPUT/kernel-inputs.sha256"
 rm -rf "$OUTPUT_DIR/Mobilebridge.xcframework"
 mv "$NEXT_OUTPUT" "$OUTPUT_DIR/Mobilebridge.xcframework"
 echo "Built $OUTPUT_DIR/Mobilebridge.xcframework"

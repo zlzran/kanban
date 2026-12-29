@@ -5,12 +5,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"yishankanban/kernel/internal/dispatch"
 	"yishankanban/kernel/internal/protocol"
 	"yishankanban/kernel/internal/workspace"
 )
@@ -21,84 +23,35 @@ type Config struct {
 	Workspace     WorkspaceReader
 }
 
-type WorkspaceReader interface {
-	Writable() bool
-	ListProjects(cursor *workspace.ProjectCursor, limit int, includeArchived bool) (workspace.ProjectPage, error)
-	ListKanbanShells(projectID string) ([]workspace.KanbanShell, error)
-	ListRootCards(request workspace.CardPageRequest) (workspace.CardPage, error)
-	LoadCalendarCards(request workspace.CalendarCardQuery) (workspace.GlobalCardPage, error)
-	LoadScheduleCards(request workspace.ScheduleCardQuery) (workspace.GlobalCardPage, error)
-	LoadOverdueCards(request workspace.OverdueCardQuery) (workspace.GlobalCardPage, error)
-	LoadImportantCards(request workspace.ImportantCardQuery) (workspace.GlobalCardPage, error)
-	LoadNowCards(request workspace.NowCardQuery) (workspace.NowCardPage, error)
-	LoadTagCards(request workspace.TagCardQuery) (workspace.GlobalCardPage, error)
-	CountTagCards(request workspace.TagCardQuery) (int64, error)
-	ListTags() ([]workspace.Tag, error)
-	LoadProjectStatusCards(request workspace.ProjectStatusCardQuery) (workspace.GlobalCardPage, error)
-	SearchWorkspace(request workspace.SearchRequest) (workspace.SearchPage, error)
-	ListChildCards(parentID string, cursor *workspace.CardCursor, limit int, query *workspace.CardPageQuery) (workspace.CardPage, error)
-	LoadHierarchySummary(cardID string) (workspace.HierarchySummary, error)
-	LoadHierarchyStatistics(cardIDs []string, now string) (map[string]workspace.HierarchyStatistics, error)
-	LoadKanbanStatistics(kanbanIDs []string) (map[string]workspace.KanbanStatistics, error)
-	HasActiveProjectNotes(projectID string) (bool, error)
-	LoadWorkspaceSummary() (workspace.WorkspaceSummary, error)
-	CountProjectQuotaCards(projectID string) (int64, error)
-	LoadDeletionImpact(entityType, id string) (workspace.DeletionImpact, error)
-	LoadDataManagementPage(lifecycle string, limit int, locateType, locateID string) (workspace.DataManagementPage, error)
-	LoadCardEntities(ids []string) ([]workspace.Card, error)
-	LoadCardContext(cardID string) (*workspace.CardLoadContext, error)
-	LoadCardExecutionContext(cardID string, includeHierarchy bool) (*workspace.CardExecutionContext, error)
-	LoadCardExecutionContexts(ids []string) (map[string]workspace.CardExecutionContext, error)
-	LoadSyncConflicts(limit int) (workspace.SyncConflictPage, error)
-	LoadSyncStatus() (workspace.SyncStatusSummary, error)
-	ResolveSyncConflict(id, resolution string) (*workspace.SyncEntityChange, error)
-	SearchReferenceTargets(query string, limit int) ([]workspace.ReferenceTarget, error)
-	LoadBacklinks(targetType, targetID string) ([]workspace.EntityBacklink, error)
-	LoadCardReferences(cardID string) ([]workspace.CardReference, error)
-	ResolveReferenceTarget(targetType, targetID string) (*workspace.ReferenceLocation, error)
-	SetCardReference(cardID, targetType, targetID string, add bool) (bool, error)
-	LoadAppState(key string) (map[string]any, error)
-	PatchAppState(key string, patch map[string]any) (bool, error)
-	ListDueRecurrenceRules(at, afterID string, limit int) ([]workspace.DueRecurrenceRule, error)
-	LoadTaskStatistics(request workspace.TaskStatisticsRequest) (workspace.TaskStatisticsSummary, error)
-	LoadFocusStatistics(request workspace.FocusStatisticsRequest) (workspace.FocusStatisticsSummary, error)
-	RecordFocusCredit(commandID string, record workspace.FocusRecord) (workspace.FocusCreditResult, error)
-	SaveFocusState(commandID string, focus *workspace.FocusState) (workspace.FocusStateResult, error)
-	CompleteFocusSession(commandID string, completion workspace.FocusCompletion) (workspace.FocusCreditResult, error)
-	SyncIdentity() (workspace.SyncIdentity, error)
-	PendingSyncOperations(limit int) ([]workspace.SyncOperation, error)
-	AcknowledgeSyncOperation(operationID string, revision int64) error
-	DeferSyncOperation(operationID, message string) error
-	SyncCursor() (*string, error)
-	StageRemoteSyncBatch(batch workspace.SyncPullBatch) error
-	ApplyStagedCoreSync(limit int) (workspace.SyncApplyResult, error)
-	RecordSyncRuntimeStatus(message *string) error
-	LoadHabitPage(start, end, statisticsRange, statisticsEnd string) (workspace.HabitPage, error)
-	CreateHabit(commandID string, input workspace.HabitInput) (workspace.HabitMutationResult, error)
-	UpdateHabit(commandID, id string, expectedVersion int64, input workspace.HabitInput) (workspace.HabitMutationResult, error)
-	SetHabitLifecycle(commandID, id string, expectedVersion int64, archived bool) (workspace.HabitMutationResult, error)
-	RestoreHabit(commandID, id string, expectedVersion int64) (workspace.HabitMutationResult, error)
-	PermanentlyDeleteHabit(commandID, id string, expectedVersion int64) (workspace.HabitMutationResult, error)
-	SetHabitCheckin(commandID, habitID, date string, value float64, note string) (workspace.HabitCheckinMutationResult, error)
-	LoadNoteDocument(noteID string) (workspace.NoteDocument, error)
-	SaveNoteDocument(commandID, noteID string, expectedRevision int64, document map[string]any) (workspace.NoteDocumentMutationResult, error)
-	CreateTag(commandID string, tag workspace.Tag) (workspace.TagMutationResult, error)
-	PatchTag(commandID, id string, expectedVersion int64, patch map[string]any) (workspace.TagMutationResult, error)
-	PermanentlyDeleteTag(commandID, id string, expectedVersion int64) (workspace.TagMutationResult, error)
-	CreateProject(commandID string, project workspace.Project) (workspace.ProjectMutationResult, error)
-	PatchProject(commandID, id string, expectedVersion int64, patch map[string]any) (workspace.ProjectMutationResult, error)
-	PermanentlyDeleteProject(commandID, id string, expectedVersion int64) (workspace.ProjectMutationResult, error)
-	CreateKanban(commandID string, kanban workspace.KanbanShell) (workspace.KanbanMutationResult, error)
-	PatchKanban(commandID, id string, expectedVersion int64, patch map[string]any) (workspace.KanbanMutationResult, error)
-	PermanentlyDeleteKanban(commandID, id string, expectedVersion int64) (workspace.KanbanMutationResult, error)
-	CreateTaskCards(commandID string, cards []workspace.Card) (workspace.CardBatchMutationResult, error)
-	PatchTaskCard(commandID, id string, expectedVersion int64, patch map[string]any) (workspace.CardMutationResult, error)
-	ExpandRecurrenceRule(commandID, id string, expectedVersion int64, at string) (workspace.CardBatchMutationResult, error)
-	ReorderTaskCards(commandID string, positions []workspace.CardPosition) (workspace.CardPositionMutationResult, error)
-	RestoreTaskCard(commandID, id string, expectedVersion int64) (workspace.CardLifecycleMutationResult, error)
-	PermanentlyDeleteTaskCard(commandID, id string, expectedVersion int64) (workspace.CardLifecycleMutationResult, error)
-	ListEvents(after int64, limit int) ([]workspace.ChangeEvent, error)
-	CurrentEventSequence() (int64, error)
+type WorkspaceReader = dispatch.Repository
+
+// Each route explicitly selects an operation and access mode. Never allow
+// request data to select an embedded-only command.
+func command(config Config, operation string, limit int64, writable bool, pathKey string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if writable && (config.Workspace == nil || !config.Workspace.Writable()) {
+			writeFailure(w, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
+			return
+		}
+		if config.Workspace == nil && operation != "tags.move.plan" && operation != "reminders.plan" {
+			writeFailure(w, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
+			return
+		}
+		var body io.Reader = strings.NewReader("{}")
+		if r.Method != http.MethodGet {
+			body = http.MaxBytesReader(w, r.Body, limit)
+		}
+		result, err := dispatch.CallContext(r.Context(), config.Workspace, operation, body, r.PathValue(pathKey))
+		if errors.Is(err, dispatch.ErrInvalidRequest) || errors.Is(err, dispatch.ErrUnsupported) {
+			writeFailure(w, http.StatusBadRequest, "invalid_request", "kernel.error.invalidRequest", false)
+			return
+		}
+		if err != nil {
+			writeWorkspaceError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, protocol.Success[any]{OK: true, Data: result})
+	}
 }
 
 func New(config Config) http.Handler {
@@ -137,7 +90,13 @@ func New(config Config) http.Handler {
 			writeFailure(writer, http.StatusBadRequest, "invalid_request", "kernel.error.invalidCursor", false)
 			return
 		}
-		page, err := config.Workspace.ListProjects(cursor, limit, request.URL.Query().Get("includeArchived") == "true")
+		reader, release, readErr := dispatch.Snapshot(request.Context(), config.Workspace)
+		if readErr != nil {
+			writeWorkspaceError(writer, readErr)
+			return
+		}
+		defer release()
+		page, err := reader.ListProjects(cursor, limit, request.URL.Query().Get("includeArchived") == "true")
 		if err != nil {
 			writeFailure(writer, http.StatusInternalServerError, "internal_error", "kernel.error.readFailed", true)
 			return
@@ -154,7 +113,13 @@ func New(config Config) http.Handler {
 			writeFailure(writer, http.StatusBadRequest, "invalid_request", "kernel.error.invalidRequest", false)
 			return
 		}
-		items, err := config.Workspace.ListDueRecurrenceRules(
+		reader, release, readErr := dispatch.Snapshot(request.Context(), config.Workspace)
+		if readErr != nil {
+			writeWorkspaceError(writer, readErr)
+			return
+		}
+		defer release()
+		items, err := reader.ListDueRecurrenceRules(
 			request.URL.Query().Get("at"), request.URL.Query().Get("after"), limit,
 		)
 		if err != nil {
@@ -163,701 +128,85 @@ func New(config Config) http.Handler {
 		}
 		writeJSON(writer, http.StatusOK, protocol.Success[[]workspace.DueRecurrenceRule]{OK: true, Data: items})
 	})
-	mux.HandleFunc("GET /v1/projects/{projectId}/kanbans", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		kanbans, err := config.Workspace.ListKanbanShells(request.PathValue("projectId"))
-		if err != nil {
-			writeFailure(writer, http.StatusInternalServerError, "internal_error", "kernel.error.readFailed", true)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.KanbanShells]{
-			OK: true, Data: workspace.KanbanShells{ProjectID: request.PathValue("projectId"), Kanbans: kanbans},
-		})
-	})
-	mux.HandleFunc("POST /v1/kanbans/{kanbanId}/root-cards/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		request.Body = http.MaxBytesReader(writer, request.Body, 64*1024)
-		var input struct {
-			Cursor    *workspace.CardCursor `json:"cursor"`
-			Limit     int                   `json:"limit"`
-			Statuses  []string              `json:"statuses"`
-			CardTypes []string              `json:"cardTypes"`
-			Now       string                `json:"now"`
-		}
-		decoder := json.NewDecoder(request.Body)
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&input); err != nil {
-			writeFailure(writer, http.StatusBadRequest, "invalid_request", "kernel.error.invalidRequest", false)
-			return
-		}
-		page, err := config.Workspace.ListRootCards(workspace.CardPageRequest{
-			KanbanID: request.PathValue("kanbanId"), Cursor: input.Cursor, Limit: input.Limit,
-			Query: &workspace.CardPageQuery{Statuses: input.Statuses, CardTypes: input.CardTypes, Now: input.Now},
-		})
-		if err != nil {
-			if errors.Is(err, workspace.ErrInvalidCardPage) || errors.Is(err, workspace.ErrInvalidCursor) {
-				writeFailure(writer, http.StatusBadRequest, "invalid_request", "kernel.error.invalidRequest", false)
-				return
-			}
-			writeFailure(writer, http.StatusInternalServerError, "internal_error", "kernel.error.readFailed", true)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.CardPage]{OK: true, Data: page})
-	})
-	mux.HandleFunc("POST /v1/calendar/cards/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		request.Body = http.MaxBytesReader(writer, request.Body, 128*1024)
-		var input workspace.CalendarCardQuery
-		decoder := json.NewDecoder(request.Body)
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&input); err != nil {
-			writeFailure(writer, http.StatusBadRequest, "invalid_request", "kernel.error.invalidRequest", false)
-			return
-		}
-		page, err := config.Workspace.LoadCalendarCards(input)
-		if err != nil {
-			if errors.Is(err, workspace.ErrInvalidGlobalCardQuery) || errors.Is(err, workspace.ErrInvalidCursor) {
-				writeFailure(writer, http.StatusBadRequest, "invalid_request", "kernel.error.invalidRequest", false)
-				return
-			}
-			writeFailure(writer, http.StatusInternalServerError, "internal_error", "kernel.error.readFailed", true)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.GlobalCardPage]{OK: true, Data: page})
-	})
-	mux.HandleFunc("POST /v1/schedule/cards/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input workspace.ScheduleCardQuery
-		if !decodeCommandLimit(writer, request, &input, 128*1024) {
-			return
-		}
-		page, err := config.Workspace.LoadScheduleCards(input)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.GlobalCardPage]{OK: true, Data: page})
-	})
-	mux.HandleFunc("POST /v1/overdue/cards/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input workspace.OverdueCardQuery
-		if !decodeCommandLimit(writer, request, &input, 128*1024) {
-			return
-		}
-		page, err := config.Workspace.LoadOverdueCards(input)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.GlobalCardPage]{OK: true, Data: page})
-	})
-	mux.HandleFunc("POST /v1/important/cards/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input workspace.ImportantCardQuery
-		if !decodeCommandLimit(writer, request, &input, 128*1024) {
-			return
-		}
-		page, err := config.Workspace.LoadImportantCards(input)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.GlobalCardPage]{OK: true, Data: page})
-	})
-	mux.HandleFunc("POST /v1/now/cards/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input workspace.NowCardQuery
-		if !decodeCommandLimit(writer, request, &input, 128*1024) {
-			return
-		}
-		page, err := config.Workspace.LoadNowCards(input)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.NowCardPage]{OK: true, Data: page})
-	})
-	mux.HandleFunc("POST /v1/tags/cards/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input workspace.TagCardQuery
-		if !decodeCommandLimit(writer, request, &input, 128*1024) {
-			return
-		}
-		page, err := config.Workspace.LoadTagCards(input)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.GlobalCardPage]{OK: true, Data: page})
-	})
-	mux.HandleFunc("POST /v1/tags/cards/count", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input workspace.TagCardQuery
-		if !decodeCommandLimit(writer, request, &input, 128*1024) {
-			return
-		}
-		count, err := config.Workspace.CountTagCards(input)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[map[string]int64]{OK: true, Data: map[string]int64{"count": count}})
-	})
-	mux.HandleFunc("GET /v1/tags", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		tags, err := config.Workspace.ListTags()
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[[]workspace.Tag]{OK: true, Data: tags})
-	})
-	mux.HandleFunc("POST /v1/projects/status-cards/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input workspace.ProjectStatusCardQuery
-		if !decodeCommandLimit(writer, request, &input, 128*1024) {
-			return
-		}
-		page, err := config.Workspace.LoadProjectStatusCards(input)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.GlobalCardPage]{OK: true, Data: page})
-	})
-	mux.HandleFunc("POST /v1/search/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input workspace.SearchRequest
-		if !decodeCommandLimit(writer, request, &input, 256*1024) {
-			return
-		}
-		page, err := config.Workspace.SearchWorkspace(input)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.SearchPage]{OK: true, Data: page})
-	})
-	mux.HandleFunc("POST /v1/cards/{cardId}/children/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input struct {
-			Cursor *workspace.CardCursor    `json:"cursor"`
-			Limit  int                      `json:"limit"`
-			Query  *workspace.CardPageQuery `json:"query"`
-		}
-		if !decodeCommandLimit(writer, request, &input, 128*1024) {
-			return
-		}
-		page, err := config.Workspace.ListChildCards(request.PathValue("cardId"), input.Cursor, input.Limit, input.Query)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.CardPage]{OK: true, Data: page})
-	})
-	mux.HandleFunc("GET /v1/cards/{cardId}/hierarchy-summary", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		value, err := config.Workspace.LoadHierarchySummary(request.PathValue("cardId"))
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.HierarchySummary]{OK: true, Data: value})
-	})
-	mux.HandleFunc("POST /v1/cards/hierarchy-statistics/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input struct {
-			CardIDs []string `json:"cardIds"`
-			Now     string   `json:"now"`
-		}
-		if !decodeCommandLimit(writer, request, &input, 64*1024) {
-			return
-		}
-		value, err := config.Workspace.LoadHierarchyStatistics(input.CardIDs, input.Now)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[map[string]workspace.HierarchyStatistics]{OK: true, Data: value})
-	})
-	mux.HandleFunc("POST /v1/kanbans/statistics/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input struct {
-			KanbanIDs []string `json:"boardIds"`
-		}
-		if !decodeCommandLimit(writer, request, &input, 64*1024) {
-			return
-		}
-		value, err := config.Workspace.LoadKanbanStatistics(input.KanbanIDs)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[map[string]workspace.KanbanStatistics]{OK: true, Data: value})
-	})
-	mux.HandleFunc("GET /v1/projects/{projectId}/has-active-notes", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		value, err := config.Workspace.HasActiveProjectNotes(request.PathValue("projectId"))
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[map[string]bool]{OK: true, Data: map[string]bool{"exists": value}})
-	})
-	mux.HandleFunc("GET /v1/workspace/summary", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		value, err := config.Workspace.LoadWorkspaceSummary()
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.WorkspaceSummary]{OK: true, Data: value})
-	})
-	mux.HandleFunc("GET /v1/projects/{projectId}/quota-card-count", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		count, err := config.Workspace.CountProjectQuotaCards(request.PathValue("projectId"))
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[map[string]int64]{OK: true, Data: map[string]int64{"count": count}})
-	})
-	mux.HandleFunc("POST /v1/data-management/deletion-impact/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input struct {
-			Type string `json:"type"`
-			ID   string `json:"id"`
-		}
-		if !decodeCommandLimit(writer, request, &input, 32*1024) {
-			return
-		}
-		value, err := config.Workspace.LoadDeletionImpact(input.Type, input.ID)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.DeletionImpact]{OK: true, Data: value})
-	})
-	mux.HandleFunc("POST /v1/data-management/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input struct {
-			Lifecycle  string `json:"lifecycle"`
-			Limit      int    `json:"limit"`
-			LocateType string `json:"locateType"`
-			LocateID   string `json:"locateId"`
-		}
-		if !decodeCommandLimit(writer, request, &input, 32*1024) {
-			return
-		}
-		value, err := config.Workspace.LoadDataManagementPage(input.Lifecycle, input.Limit, input.LocateType, input.LocateID)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.DataManagementPage]{OK: true, Data: value})
-	})
-	mux.HandleFunc("POST /v1/cards/entities/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input struct {
-			IDs []string `json:"cardIds"`
-		}
-		if !decodeCommandLimit(writer, request, &input, 128*1024) {
-			return
-		}
-		value, err := config.Workspace.LoadCardEntities(input.IDs)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[[]workspace.Card]{OK: true, Data: value})
-	})
-	mux.HandleFunc("GET /v1/cards/{cardId}/context", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		value, err := config.Workspace.LoadCardContext(request.PathValue("cardId"))
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[*workspace.CardLoadContext]{OK: true, Data: value})
-	})
-	mux.HandleFunc("GET /v1/cards/{cardId}/execution-context", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		value, err := config.Workspace.LoadCardExecutionContext(request.PathValue("cardId"), true)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[*workspace.CardExecutionContext]{OK: true, Data: value})
-	})
-	mux.HandleFunc("POST /v1/cards/execution-contexts/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input struct {
-			IDs []string `json:"cardIds"`
-		}
-		if !decodeCommandLimit(writer, request, &input, 64*1024) {
-			return
-		}
-		value, err := config.Workspace.LoadCardExecutionContexts(input.IDs)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[map[string]workspace.CardExecutionContext]{OK: true, Data: value})
-	})
+	mux.HandleFunc("GET /v1/projects/{projectId}/kanbans", command(config, "kanbans.list", 0, false, "projectId"))
+	mux.HandleFunc("POST /v1/kanbans/{kanbanId}/root-cards/query", command(config, "cards.root.list", 64*1024, false, "kanbanId"))
+	mux.HandleFunc("POST /v1/calendar/cards/query", command(config, "calendar.cards.list", 128*1024, false, ""))
+	mux.HandleFunc("POST /v1/schedule/cards/query", command(config, "schedule.cards.list", 128*1024, false, ""))
+	mux.HandleFunc("POST /v1/overdue/cards/query", command(config, "overdue.cards.list", 128*1024, false, ""))
+	mux.HandleFunc("POST /v1/important/cards/query", command(config, "important.cards.list", 128*1024, false, ""))
+	mux.HandleFunc("POST /v1/now/cards/query", command(config, "now.cards.list", 128*1024, false, ""))
+	mux.HandleFunc("POST /v1/tags/cards/query", command(config, "tags.cards.list", 128*1024, false, ""))
+	mux.HandleFunc("POST /v1/tags/cards/count", command(config, "tags.cards.count", 128*1024, false, ""))
+	mux.HandleFunc("GET /v1/tags", command(config, "tags.list", 0, false, ""))
+	mux.HandleFunc("POST /v1/projects/status-cards/query", command(config, "project-status.cards.list", 128*1024, false, ""))
+	mux.HandleFunc("POST /v1/search/query", command(config, "search.query", 256*1024, false, ""))
+	mux.HandleFunc("POST /v1/cards/{cardId}/children/query", command(config, "cards.children.list", 128*1024, false, "cardId"))
+	mux.HandleFunc("GET /v1/cards/{cardId}/hierarchy-summary", command(config, "cards.hierarchy.summary", 0, false, "cardId"))
+	mux.HandleFunc("POST /v1/cards/hierarchy-statistics/query", command(config, "cards.hierarchy.statistics", 64*1024, false, ""))
+	mux.HandleFunc("POST /v1/kanbans/statistics/query", command(config, "kanbans.statistics", 64*1024, false, ""))
+	mux.HandleFunc("GET /v1/projects/{projectId}/has-active-notes", command(config, "projects.has-active-notes", 0, false, "projectId"))
+	mux.HandleFunc("POST /v1/notes/task-groups", command(config, "notes.task-groups", 16384, false, ""))
+	mux.HandleFunc("GET /v1/workspace/catalog", command(config, "workspace.catalog", 0, false, ""))
+	mux.HandleFunc("GET /v1/workspace/summary", command(config, "workspace.summary", 0, false, ""))
+	mux.HandleFunc("POST /v1/data-management/deletion-impact/query", command(config, "data-management.deletion-impact", 32*1024, false, ""))
+	mux.HandleFunc("POST /v1/data-management/query", command(config, "data-management.list", 32*1024, false, ""))
+	mux.HandleFunc("POST /v1/cards/entities/query", command(config, "cards.entities.list", 128*1024, false, ""))
+	mux.HandleFunc("GET /v1/cards/{cardId}/project-path", command(config, "cards.project-path", 0, false, "cardId"))
+	mux.HandleFunc("GET /v1/cards/{cardId}/context", command(config, "cards.context.get", 0, false, "cardId"))
+	mux.HandleFunc("GET /v1/cards/{cardId}/execution-context", command(config, "cards.execution-context.get", 0, false, "cardId"))
+	mux.HandleFunc("POST /v1/cards/execution-contexts/query", command(config, "cards.execution-contexts.list", 64*1024, false, ""))
 	mux.HandleFunc("GET /v1/sync/conflicts", func(writer http.ResponseWriter, request *http.Request) {
 		if config.Workspace == nil {
 			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
 			return
 		}
 		limit, _ := strconv.Atoi(request.URL.Query().Get("limit"))
-		value, err := config.Workspace.LoadSyncConflicts(limit)
+		reader, release, readErr := dispatch.Snapshot(request.Context(), config.Workspace)
+		if readErr != nil {
+			writeWorkspaceError(writer, readErr)
+			return
+		}
+		defer release()
+		value, err := reader.LoadSyncConflicts(limit)
 		if err != nil {
 			writeWorkspaceError(writer, err)
 			return
 		}
 		writeJSON(writer, http.StatusOK, protocol.Success[workspace.SyncConflictPage]{OK: true, Data: value})
 	})
-	mux.HandleFunc("GET /v1/sync/status", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		value, err := config.Workspace.LoadSyncStatus()
+	mux.HandleFunc("GET /v1/sync/status", command(config, "sync.status", 0, false, ""))
+	mux.HandleFunc("POST /v1/sync/conflicts/{conflictId}/resolve", command(config, "sync.conflicts.resolve", 8*1024, false, "conflictId"))
+	mux.HandleFunc("POST /v1/references/targets/query", command(config, "references.targets.search", 64*1024, false, ""))
+	mux.HandleFunc("POST /v1/references/backlinks/query", command(config, "references.backlinks.list", 32*1024, false, ""))
+	mux.HandleFunc("GET /v1/cards/{cardId}/references", command(config, "references.card.list", 0, false, "cardId"))
+	mux.HandleFunc("POST /v1/references/resolve", command(config, "references.resolve", 32*1024, false, ""))
+	mux.HandleFunc("POST /v1/cards/{cardId}/references", command(config, "references.card.set", 32*1024, true, "cardId"))
+	mux.HandleFunc("POST /v1/privacy/access", command(config, "privacy.access", 16384, true, ""))
+	mux.HandleFunc("GET /v1/app-state/{key}", command(config, "app-state.get", 0, false, "key"))
+	mux.HandleFunc("PATCH /v1/app-state/{key}", command(config, "app-state.patch", 256*1024, true, "key"))
+	mux.HandleFunc("POST /v1/statistics/tasks/query", command(config, "statistics.tasks", 64*1024, false, ""))
+	mux.HandleFunc("POST /v1/statistics/focus/query", command(config, "statistics.focus", 64*1024, false, ""))
+	mux.HandleFunc("POST /v1/focus-records/assign", command(config, "focus.assign", 64*1024, true, ""))
+	mux.HandleFunc("POST /v1/tags/move/plan", command(config, "tags.move.plan", 4<<20, false, ""))
+	mux.HandleFunc("POST /v1/reminders/delay", command(config, "reminders.delay", 16384, true, ""))
+	mux.HandleFunc("POST /v1/reminders/plan", command(config, "reminders.plan", 64*1024, false, ""))
+	mux.HandleFunc("POST /v1/focus-records", command(config, "focus.record", 64*1024, true, ""))
+	mux.HandleFunc("POST /v1/focus-state", command(config, "focus.state.save", 64*1024, true, ""))
+	mux.HandleFunc("POST /v1/focus-sessions/complete", command(config, "focus.complete", 64*1024, true, ""))
+	mux.HandleFunc("GET /v1/sync/identity", command(config, "sync.identity", 0, false, ""))
+	mux.HandleFunc("POST /v1/sync/baseline", command(config, "sync.baseline", 64*1024, true, ""))
+	mux.HandleFunc("POST /v1/sync/image", func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, workspace.MaxImageSize))
 		if err != nil {
-			writeWorkspaceError(writer, err)
+			writeFailure(w, http.StatusBadRequest, "invalid_request", "kernel.error.invalidRequest", false)
 			return
 		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.SyncStatusSummary]{OK: true, Data: value})
+		writeJSON(w, http.StatusOK, protocol.Success[bool]{OK: true, Data: workspace.ValidSyncImage(r.URL.Query().Get("name"), data)})
 	})
-	mux.HandleFunc("POST /v1/sync/conflicts/{conflictId}/resolve", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input struct {
-			Resolution string `json:"resolution"`
-		}
-		if !decodeCommandLimit(writer, request, &input, 8*1024) {
-			return
-		}
-		value, err := config.Workspace.ResolveSyncConflict(request.PathValue("conflictId"), input.Resolution)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[*workspace.SyncEntityChange]{OK: true, Data: value})
-	})
-	mux.HandleFunc("POST /v1/references/targets/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input struct {
-			Query string `json:"query"`
-			Limit int    `json:"limit"`
-		}
-		if !decodeCommandLimit(writer, request, &input, 64*1024) {
-			return
-		}
-		value, err := config.Workspace.SearchReferenceTargets(input.Query, input.Limit)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[[]workspace.ReferenceTarget]{OK: true, Data: value})
-	})
-	mux.HandleFunc("POST /v1/references/backlinks/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input struct {
-			TargetType string `json:"targetType"`
-			TargetID   string `json:"targetId"`
-		}
-		if !decodeCommandLimit(writer, request, &input, 32*1024) {
-			return
-		}
-		value, err := config.Workspace.LoadBacklinks(input.TargetType, input.TargetID)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[[]workspace.EntityBacklink]{OK: true, Data: value})
-	})
-	mux.HandleFunc("GET /v1/cards/{cardId}/references", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		value, err := config.Workspace.LoadCardReferences(request.PathValue("cardId"))
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[[]workspace.CardReference]{OK: true, Data: value})
-	})
-	mux.HandleFunc("POST /v1/references/resolve", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		var input struct {
-			TargetType string `json:"targetType"`
-			TargetID   string `json:"targetId"`
-		}
-		if !decodeCommandLimit(writer, request, &input, 32*1024) {
-			return
-		}
-		value, err := config.Workspace.ResolveReferenceTarget(input.TargetType, input.TargetID)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[*workspace.ReferenceLocation]{OK: true, Data: value})
-	})
-	mux.HandleFunc("POST /v1/cards/{cardId}/references", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			TargetType string `json:"targetType"`
-			TargetID   string `json:"targetId"`
-			Add        bool   `json:"add"`
-		}
-		if !decodeCommandLimit(writer, request, &input, 32*1024) {
-			return
-		}
-		value, err := config.Workspace.SetCardReference(request.PathValue("cardId"), input.TargetType, input.TargetID, input.Add)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[map[string]bool]{OK: true, Data: map[string]bool{"applied": value}})
-	})
-	mux.HandleFunc("GET /v1/app-state/{key}", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		value, err := config.Workspace.LoadAppState(request.PathValue("key"))
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[map[string]any]{OK: true, Data: value})
-	})
-	mux.HandleFunc("PATCH /v1/app-state/{key}", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			Patch map[string]any `json:"patch"`
-		}
-		if !decodeCommandLimit(writer, request, &input, 256*1024) {
-			return
-		}
-		value, err := config.Workspace.PatchAppState(request.PathValue("key"), input.Patch)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[map[string]bool]{OK: true, Data: map[string]bool{"applied": value}})
-	})
-	mux.HandleFunc("POST /v1/statistics/tasks/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		request.Body = http.MaxBytesReader(writer, request.Body, 64*1024)
-		var input workspace.TaskStatisticsRequest
-		decoder := json.NewDecoder(request.Body)
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&input); err != nil {
-			writeFailure(writer, http.StatusBadRequest, "invalid_request", "kernel.error.invalidRequest", false)
-			return
-		}
-		result, err := config.Workspace.LoadTaskStatistics(input)
-		if err != nil {
-			if errors.Is(err, workspace.ErrInvalidTaskCard) {
-				writeFailure(writer, http.StatusBadRequest, "invalid_request", "kernel.error.invalidRequest", false)
-				return
-			}
-			writeFailure(writer, http.StatusInternalServerError, "internal_error", "kernel.error.readFailed", true)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.TaskStatisticsSummary]{OK: true, Data: result})
-	})
-	mux.HandleFunc("POST /v1/statistics/focus/query", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		request.Body = http.MaxBytesReader(writer, request.Body, 64*1024)
-		var input workspace.FocusStatisticsRequest
-		decoder := json.NewDecoder(request.Body)
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&input); err != nil {
-			writeFailure(writer, http.StatusBadRequest, "invalid_request", "kernel.error.invalidRequest", false)
-			return
-		}
-		result, err := config.Workspace.LoadFocusStatistics(input)
-		if err != nil {
-			if errors.Is(err, workspace.ErrInvalidTaskCard) {
-				writeFailure(writer, http.StatusBadRequest, "invalid_request", "kernel.error.invalidRequest", false)
-				return
-			}
-			writeFailure(writer, http.StatusInternalServerError, "internal_error", "kernel.error.readFailed", true)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.FocusStatisticsSummary]{OK: true, Data: result})
-	})
-	mux.HandleFunc("POST /v1/focus-records", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID string                `json:"commandId"`
-			Payload   workspace.FocusRecord `json:"payload"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.RecordFocusCredit(input.CommandID, input.Payload)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.FocusCreditResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("POST /v1/focus-state", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID string                `json:"commandId"`
-			Payload   *workspace.FocusState `json:"payload"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.SaveFocusState(input.CommandID, input.Payload)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.FocusStateResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("POST /v1/focus-sessions/complete", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID string                    `json:"commandId"`
-			Payload   workspace.FocusCompletion `json:"payload"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.CompleteFocusSession(input.CommandID, input.Payload)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.FocusCreditResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("GET /v1/sync/identity", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		result, err := config.Workspace.SyncIdentity()
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.SyncIdentity]{OK: true, Data: result})
-	})
+	mux.HandleFunc("POST /v1/sync/checkpoint", command(config, "sync.checkpoint", 64*1024, false, ""))
+	mux.HandleFunc("POST /v1/notes/history", command(config, "notes.history", 64*1024, false, ""))
+	mux.HandleFunc("POST /v1/sync/v2/exchange", command(config, "sync.v2.exchange", 32<<20, false, ""))
+	mux.HandleFunc("POST /v1/sync/claim", command(config, "sync.claim", 64*1024, false, ""))
 	mux.HandleFunc("GET /v1/sync/outbox", func(writer http.ResponseWriter, request *http.Request) {
 		if config.Workspace == nil {
 			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
@@ -868,551 +217,93 @@ func New(config Config) http.Handler {
 			writeFailure(writer, http.StatusBadRequest, "invalid_request", "kernel.error.invalidRequest", false)
 			return
 		}
-		result, err := config.Workspace.PendingSyncOperations(limit)
+		reader, release, readErr := dispatch.Snapshot(request.Context(), config.Workspace)
+		if readErr != nil {
+			writeWorkspaceError(writer, readErr)
+			return
+		}
+		defer release()
+		result, err := reader.PendingSyncOperations(limit)
 		if err != nil {
 			writeWorkspaceError(writer, err)
 			return
 		}
 		writeJSON(writer, http.StatusOK, protocol.Success[[]workspace.SyncOperation]{OK: true, Data: result})
 	})
-	mux.HandleFunc("POST /v1/sync/outbox/{operationId}/ack", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			Revision int64 `json:"revision"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		if err := config.Workspace.AcknowledgeSyncOperation(request.PathValue("operationId"), input.Revision); err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[map[string]bool]{OK: true, Data: map[string]bool{"applied": true}})
-	})
-	mux.HandleFunc("POST /v1/sync/outbox/{operationId}/defer", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			Message string `json:"message"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		if err := config.Workspace.DeferSyncOperation(request.PathValue("operationId"), input.Message); err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[map[string]bool]{OK: true, Data: map[string]bool{"applied": true}})
-	})
-	mux.HandleFunc("GET /v1/sync/cursor", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		result, err := config.Workspace.SyncCursor()
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[map[string]*string]{OK: true, Data: map[string]*string{"cursor": result}})
-	})
-	mux.HandleFunc("POST /v1/sync/inbox/stage", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input workspace.SyncPullBatch
-		if !decodeCommandLimit(writer, request, &input, 8*1024*1024) {
-			return
-		}
-		if err := config.Workspace.StageRemoteSyncBatch(input); err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[map[string]bool]{OK: true, Data: map[string]bool{"applied": true}})
-	})
-	mux.HandleFunc("POST /v1/sync/inbox/apply-core", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			Limit int `json:"limit"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.ApplyStagedCoreSync(input.Limit)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.SyncApplyResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("POST /v1/sync/runtime-status", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			Message *string `json:"message"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		if err := config.Workspace.RecordSyncRuntimeStatus(input.Message); err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[map[string]bool]{OK: true, Data: map[string]bool{"applied": true}})
-	})
+	mux.HandleFunc("POST /v1/sync/outbox/{operationId}/ack", command(config, "sync.ack", 64*1024, true, "operationId"))
+	mux.HandleFunc("POST /v1/sync/outbox/{operationId}/defer", command(config, "sync.defer", 64*1024, true, "operationId"))
+	mux.HandleFunc("GET /v1/sync/cursor", command(config, "sync.cursor", 0, false, ""))
+	mux.HandleFunc("POST /v1/sync/inbox/stage", command(config, "sync.stage", 8*1024*1024, true, ""))
+	mux.HandleFunc("POST /v1/sync/inbox/apply-core", command(config, "sync.apply-core", 64*1024, true, ""))
+	mux.HandleFunc("POST /v1/sync/runtime-status", command(config, "sync.runtime-status", 64*1024, true, ""))
+	mux.HandleFunc("GET /v1/cards/{cardId}/reminders", command(config, "reminders.card.get", 0, false, "cardId"))
+	mux.HandleFunc("PUT /v1/cards/{cardId}/reminders", command(config, "reminders.card.save", 32*1024, true, "cardId"))
+	mux.HandleFunc("POST /v1/statistics/habits/query", command(config, "statistics.habits", 256*1024, false, ""))
 	mux.HandleFunc("GET /v1/habits", func(writer http.ResponseWriter, request *http.Request) {
 		if config.Workspace == nil {
 			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
 			return
 		}
-		result, err := config.Workspace.LoadHabitPage(request.URL.Query().Get("start"), request.URL.Query().Get("end"), request.URL.Query().Get("statisticsRange"), request.URL.Query().Get("statisticsEnd"))
+		q := request.URL.Query()
+		reader, release, readErr := dispatch.Snapshot(request.Context(), config.Workspace)
+		if readErr != nil {
+			writeWorkspaceError(writer, readErr)
+			return
+		}
+		defer release()
+		result, err := reader.ScopedHabitPage(q.Get("start"), q.Get("end"), q.Get("statisticsRange"), q.Get("statisticsEnd"), workspace.HabitScope{HabitID: q.Get("habitId"), ProjectIDs: q["projectId"], IncludeUnassigned: q.Get("includeUnassigned") == "true"})
 		if err != nil {
 			writeWorkspaceError(writer, err)
 			return
 		}
 		writeJSON(writer, http.StatusOK, protocol.Success[workspace.HabitPage]{OK: true, Data: result})
 	})
-	mux.HandleFunc("POST /v1/habits", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID string               `json:"commandId"`
-			Payload   workspace.HabitInput `json:"payload"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.CreateHabit(input.CommandID, input.Payload)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.HabitMutationResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("PUT /v1/habits/{habitId}", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID             string               `json:"commandId"`
-			ExpectedRecordVersion int64                `json:"expectedRecordVersion"`
-			Payload               workspace.HabitInput `json:"payload"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.UpdateHabit(input.CommandID, request.PathValue("habitId"), input.ExpectedRecordVersion, input.Payload)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.HabitMutationResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("POST /v1/habits/{habitId}/lifecycle", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID             string `json:"commandId"`
-			ExpectedRecordVersion int64  `json:"expectedRecordVersion"`
-			Archived              bool   `json:"archived"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.SetHabitLifecycle(input.CommandID, request.PathValue("habitId"), input.ExpectedRecordVersion, input.Archived)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.HabitMutationResult]{OK: true, Data: result})
-	})
-	habitDataHandler := func(restore bool) http.HandlerFunc {
-		return func(writer http.ResponseWriter, request *http.Request) {
-			if config.Workspace == nil || !config.Workspace.Writable() {
-				writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-				return
-			}
-			var input struct {
-				CommandID             string `json:"commandId"`
-				ExpectedRecordVersion int64  `json:"expectedRecordVersion"`
-			}
-			if !decodeCommand(writer, request, &input) {
-				return
-			}
-			var result workspace.HabitMutationResult
-			var err error
-			if restore {
-				result, err = config.Workspace.RestoreHabit(input.CommandID, request.PathValue("habitId"), input.ExpectedRecordVersion)
-			} else {
-				result, err = config.Workspace.PermanentlyDeleteHabit(input.CommandID, request.PathValue("habitId"), input.ExpectedRecordVersion)
-			}
-			if err != nil {
-				writeWorkspaceError(writer, err)
-				return
-			}
-			writeJSON(writer, http.StatusOK, protocol.Success[workspace.HabitMutationResult]{OK: true, Data: result})
-		}
-	}
-	mux.HandleFunc("POST /v1/habits/{habitId}/restore", habitDataHandler(true))
-	mux.HandleFunc("DELETE /v1/habits/{habitId}", habitDataHandler(false))
+	mux.HandleFunc("POST /v1/habits", command(config, "habits.create", 64*1024, true, ""))
+	mux.HandleFunc("PUT /v1/habits/{habitId}", command(config, "habits.update", 64*1024, true, "habitId"))
+	mux.HandleFunc("POST /v1/habits/{habitId}/lifecycle", command(config, "habits.lifecycle", 64*1024, true, "habitId"))
+	mux.HandleFunc("POST /v1/habits/{habitId}/restore", command(config, "habits.restore", 64*1024, true, "habitId"))
+	mux.HandleFunc("DELETE /v1/habits/{habitId}", command(config, "habits.delete", 64*1024, true, "habitId"))
 	mux.HandleFunc("PUT /v1/habits/{habitId}/checkins/{date}", func(writer http.ResponseWriter, request *http.Request) {
 		if config.Workspace == nil || !config.Workspace.Writable() {
 			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
 			return
 		}
 		var input struct {
-			CommandID string  `json:"commandId"`
-			Value     float64 `json:"value"`
-			Note      string  `json:"note"`
+			Expected  *workspace.HabitCheckinExpectation `json:"expected"`
+			CommandID string                             `json:"commandId"`
+			Value     float64                            `json:"value"`
+			Note      string                             `json:"note"`
 		}
 		if !decodeCommand(writer, request, &input) {
 			return
 		}
-		result, err := config.Workspace.SetHabitCheckin(input.CommandID, request.PathValue("habitId"), request.PathValue("date"), input.Value, input.Note)
+		result, err := config.Workspace.SetHabitCheckinChecked(input.CommandID, request.PathValue("habitId"), request.PathValue("date"), input.Value, input.Note, input.Expected)
 		if err != nil {
 			writeWorkspaceError(writer, err)
 			return
 		}
 		writeJSON(writer, http.StatusOK, protocol.Success[workspace.HabitCheckinMutationResult]{OK: true, Data: result})
 	})
-	mux.HandleFunc("GET /v1/notes/{noteId}/document", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil {
-			writeFailure(writer, http.StatusConflict, "workspace_not_open", "kernel.error.workspaceNotOpen", false)
-			return
-		}
-		result, err := config.Workspace.LoadNoteDocument(request.PathValue("noteId"))
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.NoteDocument]{OK: true, Data: result})
-	})
-	mux.HandleFunc("PUT /v1/notes/{noteId}/document", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID        string         `json:"commandId"`
-			ExpectedRevision int64          `json:"expectedRevision"`
-			Document         map[string]any `json:"document"`
-		}
-		if !decodeCommandLimit(writer, request, &input, 8*1024*1024) {
-			return
-		}
-		result, err := config.Workspace.SaveNoteDocument(input.CommandID, request.PathValue("noteId"), input.ExpectedRevision, input.Document)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.NoteDocumentMutationResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("POST /v1/tags", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID string        `json:"commandId"`
-			Payload   workspace.Tag `json:"payload"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.CreateTag(input.CommandID, input.Payload)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.TagMutationResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("POST /v1/projects", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID string            `json:"commandId"`
-			Payload   workspace.Project `json:"payload"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.CreateProject(input.CommandID, input.Payload)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.ProjectMutationResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("PATCH /v1/projects/{projectId}", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID             string         `json:"commandId"`
-			ExpectedRecordVersion int64          `json:"expectedRecordVersion"`
-			Payload               map[string]any `json:"payload"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.PatchProject(input.CommandID, request.PathValue("projectId"), input.ExpectedRecordVersion, input.Payload)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.ProjectMutationResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("DELETE /v1/projects/{projectId}", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID             string `json:"commandId"`
-			ExpectedRecordVersion int64  `json:"expectedRecordVersion"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.PermanentlyDeleteProject(input.CommandID, request.PathValue("projectId"), input.ExpectedRecordVersion)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.ProjectMutationResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("POST /v1/kanbans", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID string                `json:"commandId"`
-			Payload   workspace.KanbanShell `json:"payload"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.CreateKanban(input.CommandID, input.Payload)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.KanbanMutationResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("PATCH /v1/kanbans/{kanbanId}", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID             string         `json:"commandId"`
-			ExpectedRecordVersion int64          `json:"expectedRecordVersion"`
-			Payload               map[string]any `json:"payload"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.PatchKanban(input.CommandID, request.PathValue("kanbanId"), input.ExpectedRecordVersion, input.Payload)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.KanbanMutationResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("DELETE /v1/kanbans/{kanbanId}", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID             string `json:"commandId"`
-			ExpectedRecordVersion int64  `json:"expectedRecordVersion"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.PermanentlyDeleteKanban(input.CommandID, request.PathValue("kanbanId"), input.ExpectedRecordVersion)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.KanbanMutationResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("POST /v1/cards/batch", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID string           `json:"commandId"`
-			Payload   []workspace.Card `json:"payload"`
-		}
-		if !decodeCommandLimit(writer, request, &input, 4*1024*1024) {
-			return
-		}
-		result, err := config.Workspace.CreateTaskCards(input.CommandID, input.Payload)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.CardBatchMutationResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("PATCH /v1/cards/{cardId}", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID             string         `json:"commandId"`
-			ExpectedRecordVersion int64          `json:"expectedRecordVersion"`
-			Payload               map[string]any `json:"payload"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.PatchTaskCard(input.CommandID, request.PathValue("cardId"), input.ExpectedRecordVersion, input.Payload)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.CardMutationResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("POST /v1/cards/{cardId}/expand-recurrence", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID             string `json:"commandId"`
-			ExpectedRecordVersion int64  `json:"expectedRecordVersion"`
-			At                    string `json:"at"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.ExpandRecurrenceRule(input.CommandID, request.PathValue("cardId"), input.ExpectedRecordVersion, input.At)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.CardBatchMutationResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("POST /v1/cards/reorder", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID string                   `json:"commandId"`
-			Payload   []workspace.CardPosition `json:"payload"`
-		}
-		if !decodeCommandLimit(writer, request, &input, 16*1024*1024) {
-			return
-		}
-		result, err := config.Workspace.ReorderTaskCards(input.CommandID, input.Payload)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.CardPositionMutationResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("POST /v1/cards/{cardId}/restore", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID             string `json:"commandId"`
-			ExpectedRecordVersion int64  `json:"expectedRecordVersion"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.RestoreTaskCard(input.CommandID, request.PathValue("cardId"), input.ExpectedRecordVersion)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.CardLifecycleMutationResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("DELETE /v1/cards/{cardId}", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID             string `json:"commandId"`
-			ExpectedRecordVersion int64  `json:"expectedRecordVersion"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.PermanentlyDeleteTaskCard(input.CommandID, request.PathValue("cardId"), input.ExpectedRecordVersion)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.CardLifecycleMutationResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("PATCH /v1/tags/{tagId}", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID             string         `json:"commandId"`
-			ExpectedRecordVersion int64          `json:"expectedRecordVersion"`
-			Payload               map[string]any `json:"payload"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.PatchTag(input.CommandID, request.PathValue("tagId"), input.ExpectedRecordVersion, input.Payload)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.TagMutationResult]{OK: true, Data: result})
-	})
-	mux.HandleFunc("DELETE /v1/tags/{tagId}", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		var input struct {
-			CommandID             string `json:"commandId"`
-			ExpectedRecordVersion int64  `json:"expectedRecordVersion"`
-		}
-		if !decodeCommand(writer, request, &input) {
-			return
-		}
-		result, err := config.Workspace.PermanentlyDeleteTag(input.CommandID, request.PathValue("tagId"), input.ExpectedRecordVersion)
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[workspace.TagMutationResult]{OK: true, Data: result})
-	})
+	mux.HandleFunc("GET /v1/notes/{noteId}/document", command(config, "notes.document.get", 0, false, "noteId"))
+	mux.HandleFunc("PUT /v1/notes/{noteId}/document", command(config, "notes.document.save", 8*1024*1024, true, "noteId"))
+	mux.HandleFunc("POST /v1/tags", command(config, "tags.create", 64*1024, true, ""))
+	mux.HandleFunc("POST /v1/projects", command(config, "projects.create", 64*1024, true, ""))
+	mux.HandleFunc("PATCH /v1/projects/{projectId}", command(config, "projects.patch", 64*1024, true, "projectId"))
+	mux.HandleFunc("DELETE /v1/projects/{projectId}", command(config, "projects.delete", 64*1024, true, "projectId"))
+	mux.HandleFunc("POST /v1/kanbans", command(config, "kanbans.create", 64*1024, true, ""))
+	mux.HandleFunc("PATCH /v1/kanbans/{kanbanId}", command(config, "kanbans.patch", 64*1024, true, "kanbanId"))
+	mux.HandleFunc("DELETE /v1/kanbans/{kanbanId}", command(config, "kanbans.delete", 64*1024, true, "kanbanId"))
+	mux.HandleFunc("POST /v1/notes/metadata", command(config, "notes.metadata", 128<<10, false, ""))
+	mux.HandleFunc("POST /v1/workspace/mutations", command(config, "workspace.mutate", 32<<20, true, ""))
+	mux.HandleFunc("POST /v1/cards/mutations", command(config, "cards.mutate", 4*1024*1024, true, ""))
+	mux.HandleFunc("POST /v1/cards/batch", command(config, "cards.create", 4*1024*1024, true, ""))
+	mux.HandleFunc("PATCH /v1/cards/{cardId}", command(config, "cards.patch", 64*1024, true, "cardId"))
+	mux.HandleFunc("POST /v1/cards/{cardId}/expand-recurrence", command(config, "cards.expand-recurrence", 64*1024, true, "cardId"))
+	mux.HandleFunc("POST /v1/cards/reorder", command(config, "cards.reorder", 16*1024*1024, true, ""))
+	mux.HandleFunc("POST /v1/cards/{cardId}/restore", command(config, "cards.restore", 64*1024, true, "cardId"))
+	mux.HandleFunc("DELETE /v1/cards/{cardId}", command(config, "cards.delete", 64*1024, true, "cardId"))
+	mux.HandleFunc("PATCH /v1/tags/{tagId}", command(config, "tags.patch", 64*1024, true, "tagId"))
+	mux.HandleFunc("DELETE /v1/tags/{tagId}", command(config, "tags.delete", 64*1024, true, "tagId"))
 	mux.HandleFunc("GET /v1/events", func(writer http.ResponseWriter, request *http.Request) {
 		if config.Workspace == nil || !config.Workspace.Writable() {
 			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
@@ -1446,7 +337,14 @@ func New(config Config) http.Handler {
 		deadline := time.Now().Add(time.Duration(waitMs) * time.Millisecond)
 		var events []workspace.ChangeEvent
 		for {
-			events, err = config.Workspace.ListEvents(after, limit)
+			reader, release, readErr := dispatch.Snapshot(request.Context(), config.Workspace)
+			if readErr != nil {
+				writeWorkspaceError(writer, readErr)
+				return
+			}
+
+			events, err = reader.ListEvents(after, limit)
+			release()
 			if err != nil {
 				writeWorkspaceError(writer, err)
 				return
@@ -1464,18 +362,7 @@ func New(config Config) http.Handler {
 		}
 		writeJSON(writer, http.StatusOK, protocol.Success[[]workspace.ChangeEvent]{OK: true, Data: events})
 	})
-	mux.HandleFunc("GET /v1/events/cursor", func(writer http.ResponseWriter, request *http.Request) {
-		if config.Workspace == nil || !config.Workspace.Writable() {
-			writeFailure(writer, http.StatusForbidden, "validation_failed", "kernel.error.readOnly", false)
-			return
-		}
-		sequence, err := config.Workspace.CurrentEventSequence()
-		if err != nil {
-			writeWorkspaceError(writer, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, protocol.Success[map[string]int64]{OK: true, Data: map[string]int64{"sequence": sequence}})
-	})
+	mux.HandleFunc("GET /v1/events/cursor", command(config, "events.cursor", 0, true, ""))
 	return securityHeaders(authenticate(config.Token, mux))
 }
 
@@ -1545,7 +432,15 @@ func decodeCommandLimit(writer http.ResponseWriter, request *http.Request, targe
 }
 func writeWorkspaceError(writer http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, workspace.ErrConflict):
+	case errors.Is(err, workspace.ErrKanbanLimit):
+		writeFailure(writer, http.StatusBadRequest, "validation_failed", "kernel.error.kanbanLimit", false)
+	case errors.Is(err, workspace.ErrHabitLimit):
+		writeFailure(writer, http.StatusBadRequest, "validation_failed", "kernel.error.habitLimit", false)
+	case errors.Is(err, workspace.ErrProjectLimit):
+		writeFailure(writer, http.StatusBadRequest, "validation_failed", "kernel.error.projectLimit", false)
+	case errors.Is(err, workspace.ErrEarlyCompletionLimit):
+		writeFailure(writer, http.StatusBadRequest, "validation_failed", "kernel.error.earlyCompletionLimit", false)
+	case errors.Is(err, workspace.ErrConflict), workspace.IsRetiredCommand(err):
 		writeFailure(writer, http.StatusConflict, "conflict", "kernel.error.conflict", false)
 	case errors.Is(err, workspace.ErrNotFound):
 		writeFailure(writer, http.StatusNotFound, "not_found", "kernel.error.notFound", false)

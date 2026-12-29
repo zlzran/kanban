@@ -22,8 +22,8 @@ export function isChildPageScrollBoundary(
 
 export function shouldContinueChildPageScan(
   hasMore: boolean,
-  visibleChildCount: number,
+  visibleChildCount: number | undefined,
   targetVisibleCount: number
 ): boolean {
-  return hasMore && visibleChildCount < targetVisibleCount
+  return hasMore && visibleChildCount !== undefined && visibleChildCount < targetVisibleCount
 }

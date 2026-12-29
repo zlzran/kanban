@@ -13,13 +13,13 @@ import (
 var ErrInvalidCardPage = errors.New("invalid card page query")
 
 const activeCardPredicate = `%s.deleted_at IS NULL AND %s.lifecycle_status = 'normal'
-	AND %s.status <> 'deleted' AND %s.note_archived_at IS NULL`
+	AND %s.status <> 'deleted' AND %s.note_archived_at IS NULL AND %[1]s.id NOT GLOB 'ys-home-v1:*'`
 
 const cardColumns = `id, board_id, parent_id, title, title_auto_generated, content, reference_count,
 	kind, card_type, content_mode, execution_status, lifecycle_status, generated_by_rule_id, source_note_id, source_note_block_id, source_note_missing,
 	note_archived_at, status, status_before_delete, status_changed_at, flagged, due_at, trigger_at,
 	available_at, started_at, repeat_enabled, repeat_paused, repeat_paused_at, repeat_instance,
-	is_directory, repeat_interval, repeat_unit, repeat_start, repeat_weekdays, repeat_month_days,
+	is_directory, repeat_interval, repeat_unit, repeat_start, repeat_policy, repeat_weekdays, repeat_month_days,
 	repeat_auto_abandon_enabled, repeat_auto_abandon_after, repeat_due_enabled, repeat_due_interval,
 	repeat_due_unit, repeat_cycle_interval, repeat_cycle_unit, child_mode, sort, focus_minutes,
 	pomodoro_count, record_version, sync_revision, created_at, updated_at`
@@ -35,12 +35,16 @@ func (repository *Repository) ListRootCards(request CardPageRequest) (CardPage, 
 	if limit > 100 {
 		limit = 100
 	}
-	qualification, parameters, err := cardQualification(request.Query, "c", "b")
+	qualification, parameters, err := repository.cardQualification(request.Query, "c", "b")
 	if err != nil {
 		return CardPage{}, err
 	}
 	predicate := fmt.Sprintf(activeCardPredicate, "c", "c", "c", "c")
-	query := `SELECT c.id, c.sort FROM cards c JOIN boards b ON b.id = c.board_id
+	items, err := itemMetadataTable(repository.db)
+	if err != nil {
+		return CardPage{}, err
+	}
+	query := `SELECT c.id, c.sort FROM ` + items + ` c JOIN boards b ON b.id = c.board_id
 		WHERE c.board_id = ? AND c.parent_id IS NULL AND ` + predicate + qualification
 	arguments := []any{request.KanbanID}
 	arguments = append(arguments, parameters...)
@@ -73,12 +77,19 @@ func (repository *Repository) ListRootCards(request CardPageRequest) (CardPage, 
 	if err := rows.Close(); err != nil {
 		return CardPage{}, fmt.Errorf("list root cards: %w", err)
 	}
+	if err := rows.Err(); err != nil {
+		return CardPage{}, fmt.Errorf("iterate root cards: %w", err)
+	}
 
-	countQuery := `SELECT COUNT(*) FROM cards c JOIN boards b ON b.id = c.board_id
-		WHERE c.board_id = ? AND c.parent_id IS NULL AND ` + predicate + qualification
-	var rootCount int64
-	if err := repository.db.QueryRow(countQuery, append([]any{request.KanbanID}, parameters...)...).Scan(&rootCount); err != nil {
-		return CardPage{}, fmt.Errorf("count root cards: %w", err)
+	// A first page without the lookahead row already contains every matching
+	// root. Avoid evaluating the status and dependency filters a second time.
+	rootCount := int64(len(roots))
+	if request.Cursor != nil || len(roots) > limit {
+		countQuery := `SELECT COUNT(*) FROM ` + items + ` c JOIN boards b ON b.id = c.board_id
+			WHERE c.board_id = ? AND c.parent_id IS NULL AND ` + predicate + qualification
+		if err := repository.db.QueryRow(countQuery, append([]any{request.KanbanID}, parameters...)...).Scan(&rootCount); err != nil {
+			return CardPage{}, fmt.Errorf("count root cards: %w", err)
+		}
 	}
 	page := CardPage{KanbanID: request.KanbanID, Cards: []Card{}, RootCount: rootCount}
 	hasMore := len(roots) > limit
@@ -105,6 +116,23 @@ func (repository *Repository) ListRootCards(request CardPageRequest) (CardPage, 
 }
 
 func (repository *Repository) loadCards(ids []string, query *CardPageQuery) ([]Card, error) {
+	return repository.loadCardRows(ids, query, true)
+}
+
+func (repository *Repository) loadCardRows(ids []string, query *CardPageQuery, withCounts bool) ([]Card, error) {
+	// Context reads can span a whole subtree. Bound SQL variables for
+	// payloads, tags and child counts independently of subtree size.
+	if len(ids) > 500 {
+		result := make([]Card, 0, len(ids))
+		for batch := range slices.Chunk(ids, 500) {
+			part, err := repository.loadCardRows(batch, query, withCounts)
+			if err != nil {
+				return nil, err
+			}
+			result = append(result, part...)
+		}
+		return result, nil
+	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
 	rows, err := repository.db.Query(`SELECT `+cardColumns+` FROM cards WHERE id IN (`+placeholders+`) ORDER BY sort, id`, stringsToAny(ids)...)
 	if err != nil {
@@ -138,13 +166,24 @@ func (repository *Repository) loadCards(ids []string, query *CardPageQuery) ([]C
 	if err != nil {
 		return nil, err
 	}
-	childCounts, err := repository.loadDirectChildCounts(ids, query)
-	if err != nil {
-		return nil, err
+	// A parent can expose statuses hidden at its own level. Keep the disclosure
+	// control available even if none of its children match the column filter.
+	countQuery := query
+	if query != nil && query.IndependentChildren {
+		children := *query
+		children.Statuses = []string{"waiting", "staged", "in_progress", "done", "abandoned"}
+		countQuery = &children
 	}
-	reminderCounts, err := repository.loadReminderCounts(ids)
-	if err != nil {
-		return nil, err
+	var childCounts, reminderCounts map[string]int64
+	if withCounts {
+		childCounts, err = repository.loadDirectChildCounts(ids, countQuery)
+		if err != nil {
+			return nil, err
+		}
+		reminderCounts, err = repository.loadReminderCounts(ids)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for index := range cards {
 		cards[index].TagIDs = tags[cards[index].ID]
@@ -153,6 +192,9 @@ func (repository *Repository) loadCards(ids []string, query *CardPageQuery) ([]C
 		}
 		cards[index].DirectChildCount = childCounts[cards[index].ID]
 		cards[index].ReminderCount = reminderCounts[cards[index].ID]
+	}
+	if err := loadInstanceOverrides(repository.db, cards); err != nil {
+		return nil, err
 	}
 	return cards, nil
 }
@@ -180,7 +222,7 @@ func (repository *Repository) loadReminderCounts(ids []string) (map[string]int64
 		if err := rows.Scan(&id, &count); err != nil {
 			return nil, fmt.Errorf("count card reminders: %w", err)
 		}
-		result[id] = count
+		result[id] += count
 	}
 	return result, rows.Err()
 }
@@ -204,7 +246,7 @@ func (repository *Repository) loadCardTags(ids []string) (map[string][]string, e
 }
 
 func (repository *Repository) loadDirectChildCounts(ids []string, query *CardPageQuery) (map[string]int64, error) {
-	qualification, parameters, err := cardQualification(query, "child", "b")
+	qualification, parameters, err := repository.cardQualification(query, "child", "b")
 	if err != nil {
 		return nil, err
 	}
@@ -212,30 +254,74 @@ func (repository *Repository) loadDirectChildCounts(ids []string, query *CardPag
 	predicate := fmt.Sprintf(activeCardPredicate, "child", "child", "child", "child")
 	arguments := stringsToAny(ids)
 	arguments = append(arguments, parameters...)
-	rows, err := repository.db.Query(`SELECT child.parent_id, COUNT(*) FROM cards child
+	source, items, err := repository.planningSources()
+	if err != nil {
+		return nil, err
+	}
+	result := map[string]int64{}
+	if source != items {
+		leaves, e := repository.leafCounts(ids, "")
+		if e != nil {
+			return nil, e
+		}
+		fallback := false
+		for rule, t := range leaves {
+			var serial bool
+			if query != nil && slices.Contains(query.Statuses, "waiting") != slices.Contains(query.Statuses, "in_progress") {
+				if e = repository.db.QueryRow("SELECT EXISTS(SELECT 1 FROM task_cards WHERE id=? AND child_mode='serial')", rule).Scan(&serial); e != nil {
+					return nil, e
+				}
+			}
+			filter, e := repository.selectChildSlots(rule, query, serial)
+			if e != nil {
+				return nil, e
+			}
+			if filter.fallback {
+				fallback = true
+				break
+			}
+			if filter.all {
+				result[rule] = t.count - int64(len(filter.exceptions))
+			} else {
+				result[rule] = int64(len(filter.exceptions))
+			}
+		}
+		if !fallback {
+			source = items
+		} else {
+			clear(result)
+		}
+	}
+	rows, err := repository.db.Query(`SELECT child.parent_id, COUNT(*) FROM `+source+` child
 		JOIN boards b ON b.id = child.board_id WHERE child.parent_id IN (`+placeholders+`)
 		AND `+predicate+qualification+` GROUP BY child.parent_id`, arguments...)
 	if err != nil {
 		return nil, fmt.Errorf("count card children: %w", err)
 	}
 	defer rows.Close()
-	result := map[string]int64{}
+
 	for rows.Next() {
 		var id string
 		var count int64
 		if err := rows.Scan(&id, &count); err != nil {
 			return nil, fmt.Errorf("count card children: %w", err)
 		}
-		result[id] = count
+		result[id] += count
 	}
 	return result, rows.Err()
 }
 
-func cardQualification(query *CardPageQuery, cardAlias, boardAlias string) (string, []any, error) {
+func (repository *Repository) cardQualification(query *CardPageQuery, cardAlias, boardAlias string) (string, []any, error) {
+	return repository.qualifyPage(query, cardAlias, boardAlias, true)
+}
+
+// At the first compact sort key, only persisted siblings can precede it.
+func (repository *Repository) qualifyPage(query *CardPageQuery, cardAlias, boardAlias string, compactPredecessors bool) (string, []any, error) {
 	if query == nil {
 		return "", nil, nil
 	}
-	if _, err := time.Parse(time.RFC3339, query.Now); err != nil {
+	now, valid := parseGlobalTime(query.Now)
+	if !valid {
 		return "", nil, ErrInvalidCardPage
 	}
 	allowedStatuses := []string{"waiting", "staged", "in_progress", "done", "abandoned"}
@@ -245,31 +331,11 @@ func cardQualification(query *CardPageQuery, cardAlias, boardAlias string) (stri
 	if len(statuses) == 0 || len(types) == 0 {
 		return " AND 0", nil, nil
 	}
-	waiting := `(` + cardAlias + `.card_type='task' AND (` + cardAlias + `.available_at IS NOT NULL AND ` + cardAlias + `.available_at > ?
-		OR EXISTS (WITH RECURSIVE parents(id,parent_id,status,available_at,path) AS (
-			SELECT parent.id,parent.parent_id,parent.status,parent.available_at,','||` + cardAlias + `.id||','||parent.id||','
-			FROM cards parent WHERE parent.id=` + cardAlias + `.parent_id AND parent.card_type IN ('task','recurrence_rule') UNION ALL
-			SELECT parent.id,parent.parent_id,parent.status,parent.available_at,parents.path||parent.id||','
-			FROM parents JOIN cards parent ON parent.id=parents.parent_id
-			WHERE parent.card_type IN ('task','recurrence_rule') AND instr(parents.path,','||parent.id||',')=0)
-			SELECT 1 FROM parents WHERE status IN ('staged','done','abandoned','deleted')
-			OR (available_at IS NOT NULL AND available_at > ?) LIMIT 1)
-		OR (` + cardAlias + `.parent_id IS NULL AND ` + boardAlias + `.execution_mode='serial' AND EXISTS (
-			SELECT 1 FROM cards preceding WHERE preceding.board_id=` + cardAlias + `.board_id AND preceding.parent_id IS NULL
-			AND preceding.card_type='task'
-			AND preceding.deleted_at IS NULL AND preceding.lifecycle_status='normal' AND preceding.note_archived_at IS NULL
-			AND preceding.status NOT IN ('staged','done','abandoned','deleted')
-			AND (preceding.sort<` + cardAlias + `.sort OR (preceding.sort=` + cardAlias + `.sort AND preceding.created_at<` + cardAlias + `.created_at))))
-		OR (` + cardAlias + `.parent_id IS NOT NULL AND EXISTS (SELECT 1 FROM cards parent WHERE parent.id=` + cardAlias + `.parent_id
-			AND parent.card_type IN ('task','recurrence_rule') AND parent.child_mode='serial' AND EXISTS (SELECT 1 FROM cards preceding WHERE preceding.parent_id=` + cardAlias + `.parent_id
-			AND preceding.card_type='task'
-			AND preceding.deleted_at IS NULL AND preceding.lifecycle_status='normal' AND preceding.note_archived_at IS NULL
-			AND preceding.status NOT IN ('staged','done','abandoned','deleted')
-			AND (preceding.sort<` + cardAlias + `.sort OR (preceding.sort=` + cardAlias + `.sort AND preceding.created_at<` + cardAlias + `.created_at)))))
-		OR EXISTS (SELECT 1 FROM card_dependencies dependency JOIN cards prerequisite ON prerequisite.id=dependency.prerequisite_card_id
-			WHERE dependency.card_id=` + cardAlias + `.id AND prerequisite.card_type='task'
-			AND prerequisite.lifecycle_status='normal' AND prerequisite.deleted_at IS NULL
-			AND prerequisite.note_archived_at IS NULL AND prerequisite.status NOT IN ('done','deleted'))))`
+	source, items, err := repository.planningSources()
+	if err != nil {
+		return "", nil, err
+	}
+	waiting := waitingSQL(cardAlias, boardAlias, items, compactPredecessors && source != items, kanbanWaiting)
 	clauses := []string{}
 	parameters := []any{}
 	for _, status := range statuses {
@@ -282,10 +348,10 @@ func cardQualification(query *CardPageQuery, cardAlias, boardAlias string) (stri
 		clauses = append(clauses, cardAlias+`.status='in_progress'`)
 	} else if hasWaiting {
 		clauses = append(clauses, `(`+cardAlias+`.status='in_progress' AND `+waiting+`)`)
-		parameters = append(parameters, query.Now, query.Now)
+		parameters = append(parameters, now.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano))
 	} else if hasProgress {
 		clauses = append(clauses, `(`+cardAlias+`.status='in_progress' AND NOT `+waiting+`)`)
-		parameters = append(parameters, query.Now, query.Now)
+		parameters = append(parameters, now.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano))
 	}
 	typePlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(types)), ",")
 	return ` AND ` + cardAlias + `.card_type IN (` + typePlaceholders + `) AND (` + strings.Join(clauses, " OR ") + `)`, append(stringsToAny(types), parameters...), nil
@@ -320,7 +386,7 @@ func scanCard(row rowScanner) (Card, error) {
 	err := row.Scan(&card.ID, &card.BoardID, &parentID, &card.Title, &titleAuto, &card.Content, &card.ReferenceCount,
 		&card.Kind, &card.CardType, &card.ContentMode, &card.ExecutionStatus, &card.LifecycleStatus, &generatedID, &sourceNoteID, &sourceNoteBlockID, &sourceNoteMissing, &noteArchivedAt,
 		&card.Status, &statusBefore, &statusChanged, &flagged, &dueAt, &triggerAt, &availableAt, &startedAt, &repeatEnabled,
-		&repeatPaused, &pausedAt, &repeatInstance, &directory, &card.RepeatInterval, &card.RepeatUnit, &repeatStart, &weekdaysJSON,
+		&repeatPaused, &pausedAt, &repeatInstance, &directory, &card.RepeatInterval, &card.RepeatUnit, &repeatStart, &card.RepeatPolicy, &weekdaysJSON,
 		&monthDaysJSON, &autoAbandon, &card.RepeatAutoAbandonAfter, &dueEnabled, &card.RepeatDueInterval, &card.RepeatDueUnit,
 		&cycleInterval, &cycleUnit, &card.ChildMode, &card.Sort, &card.FocusMinutes, &card.PomodoroCount, &card.RecordVersion,
 		&card.SyncRevision, &card.CreatedAt, &card.UpdatedAt)
@@ -404,7 +470,9 @@ func scanCard(row rowScanner) (Card, error) {
 	if card.TriggerAt == nil && card.RepeatInstance {
 		card.TriggerAt = card.DueAt
 	}
-	if card.StartedAt == nil && card.Status == "in_progress" {
+	if card.CardType == "note" || card.Kind == "note" {
+		card.StartedAt, card.DueAt, card.AvailableAt = nil, nil, nil
+	} else if card.StartedAt == nil && card.Status == "in_progress" {
 		value := card.CreatedAt
 		card.StartedAt = &value
 	}
@@ -445,4 +513,22 @@ func parseNumberArray(value string, minimum, maximum int) []int {
 	}
 	slices.Sort(result)
 	return result
+}
+
+// Home documents share note transport, but do not appear as standalone cards.
+const visibleCardCountSQL = `COALESCE(m.active_card_count,0) - (SELECT COUNT(*) FROM cards home
+ WHERE home.id GLOB 'ys-home-v1:*' AND home.board_id=b.id AND home.deleted_at IS NULL
+ AND home.lifecycle_status='normal' AND home.status<>'deleted' AND home.note_archived_at IS NULL)`
+const visibleRootCountSQL = `COALESCE(m.active_root_count,0) - EXISTS(SELECT 1 FROM cards home
+ WHERE home.id='ys-home-v1:kanban:'||b.id AND home.parent_id IS NULL AND home.deleted_at IS NULL
+ AND home.lifecycle_status='normal' AND home.status<>'deleted' AND home.note_archived_at IS NULL)`
+
+// The owner is the only authority for home labels, including after a remote rename.
+func refreshHomeLabel(tx *sql.Tx, entityType, id string) error {
+	table, key := "cards", "ys-home-v1:directory:"+id
+	if entityType == "board" {
+		table, key = "boards", "ys-home-v1:kanban:"+id
+	}
+	_, err := tx.Exec(`UPDATE cards SET title=(SELECT title FROM `+table+` WHERE id=?) WHERE id=? AND card_type='note'`, id, key)
+	return err
 }

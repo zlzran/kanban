@@ -1,5 +1,9 @@
 # Go Kernel migration
 
+当前运行边界与验收记录见[共享内核路线图](shared-kernel-roadmap.md)。下文保留各阶段迁移记录。M5 已移除内核开关、影子读取以及已迁移操作在调用失败后改用桌面实现的行为。
+
+跨实体批处理、软删除和笔记元数据由共享 Go 分发层处理。桌面存储模块保留测试对照实现，这些入口不再通过桌面存储层导出。
+
 ## Target architecture
 
 YishanKanban keeps its macOS Electron + React client and adds a native SwiftUI iOS client. Both clients consume the same Go Kernel business API. The iOS note editor is the deliberate exception: it embeds the existing web block editor in `WKWebView` while the surrounding UI remains native SwiftUI.
@@ -80,7 +84,7 @@ Every migrated slice must pass:
 
 ### Mac release audit
 
-The packaged Mac build uses Electron SQLite storage. The Kernel capabilities below describe the optional Mac development runtime and the iOS bridge. This release has no iOS distribution step.
+Mac desktop builds now default to the Go Kernel for migrated operations. Unmigrated operations still use Electron SQLite. The following milestones record the rollout history.
 
 | Area | Verified behavior | Remaining boundary |
 | --- | --- | --- |
@@ -102,11 +106,11 @@ Run `npm run check:cross-platform` before packaging. See `TESTING.md` for the de
 - Root-card stable-cursor pages now reproduce type/status filters, derived waiting state, serial/dependency blockers, tags, filtered child counts, and legacy-field normalization.
 - A shared temporary SQLite fixture is now read through both the production Electron reader and the real loopback Go process. Kanban shells, first/next card pages, cursors, filters, tags, and child counts pass field-for-field comparison (with the explicit protocol `kanbanId` to legacy `boardId` adapter mapping).
 - The runtime advertises `workspace.read` plus the migrated project, kanban, Tag, ordinary-card, habit, event, synchronization, and block-note capabilities when explicitly launched writable. Production UI remains on the Electron presentation layer while migrated writes use the Kernel behind the typed main-process adapter.
-- The macOS main process now has a typed HTTP client, authenticated child-process lifecycle manager, and opt-in post-first-paint shadow check (`YISHANKANBAN_KERNEL_SHADOW_READ=1`). Shadow mode reads both implementations once, reports only diagnostics, and always stops the kernel without changing the renderer data source.
+- Desktop and mobile use the shared Go dispatcher. The desktop adapter supplies authenticated, bounded HTTP requests.
 - Tag create/patch commands are implemented behind the explicit `--allow-writes` launch gate. They use durable command-id replay, expected record versions, atomic entity/outbox/event transactions, and stable conflict errors.
-- Tag writes now pass Electron/Go copy-on-write compatibility checks for final entity fields, record versions, coalesced sync-outbox semantics, command replay, and ordered change events. Normal app startup still opens the kernel read-only and renderer writes still use the Electron repository.
+- Tag writes now pass Electron/Go copy-on-write compatibility checks for final entity fields, record versions, coalesced sync-outbox semantics, command replay, and ordered change events.
 - Event delivery now uses bounded long polling over the authenticated loopback channel. Consumers send the last applied sequence, receive only later events, abort immediately on shutdown, and retry transient failures from the same cursor. Compatibility tests cover a request waiting before a mutation, immediate delivery after commit, and reconnect/resume from the prior sequence.
-- A development-only main-process mutation adapter now provides UI-to-Kernel writes for projects and Tags. `YISHANKANBAN_KERNEL_WRITES=1` enables lazy Kernel startup, durable-command retry, authoritative record-version checks, and automatic rebinding after a workspace switch. Packaged builds and normal development continue using the legacy writer. Integration coverage writes through the adapter against a live SQLite connection and verifies workspace isolation after rebinding.
+- Project and tag writes use lazy Kernel startup, durable-command retry, record-version checks and workspace rebinding.
 - Project commands preserve the legacy create/patch and sync-outbox semantics, emit project-scoped ordered events, and cover title, generated-name state, color, order, focus totals, lifecycle state, and optimistic record versions.
 - Kanban create/patch commands now cover display metadata, status, execution mode, height, filters, version conflicts, sync outbox coalescing, and project/kanban-scoped events. Project inbox identifiers are validated and their fixed fields cannot be changed through the Kernel; layout height and filters remain configurable.
 - The development runtime now snapshots the current durable event sequence before subscribing, then translates later Kernel events into the renderer's existing entity-scoped refresh messages. Migrated IPC handlers no longer emit a second synthetic notification, preventing duplicate refreshes while preserving the legacy path when the feature flag is off.
@@ -152,4 +156,26 @@ Run `npm run check:cross-platform` before packaging. See `TESTING.md` for the de
 - Card reminder settings are now an independently versioned synchronized entity rather than device-local delivery rows. Both Electron and Go writers persist the complete configuration even when its start/due endpoint is absent, historical workspaces invalidate their completed baseline once when the compatibility table is introduced, remote apply rebuilds only the affected card's runtime reminder rows, and iOS reconciles only that card's local notifications without requesting authorization from background sync.
 - Shared app-state settings now have a bounded Kernel read operation in addition to their synchronized patch path. iOS reads the authoritative workspace `schedule_settings`, edits ordinary-card and recurrence defaults in native Settings, and uses the same values when constructing new cards instead of maintaining device-only defaults.
 
-Run `npm run dev:kernel-writes` to exercise migrated writes from the macOS UI. The command builds the current Kernel first; `npm run dev` deliberately keeps the legacy writer.
+`npm run dev` builds the desktop Kernel. Development and packaged builds both require the Kernel.
+
+### Optional focus journal
+
+A shared focus_record owns one optional plain-text journal. SQLite uses nullable
+focus_records.journal TEXT, TypeScript uses journal?: string | null, Go uses
+*string and Swift uses String?. Missing, null and blank input mean no entry.
+The record id remains the stable identity for replay, assignment and deletion.
+SQLite bootstrap copies the column. Baseline and incremental sync use the same
+journal field and normal field revisions for conflicts. Assignment preserves
+the log and there are no attachment references. Timer state and unsaved drafts
+stay on the device. A countdown can complete without any journal interaction.
+
+### Stopwatch and countdown accounting
+
+The device-local SQLite app_state.focus JSON has an optional elapsedMs field
+(number in TypeScript, *float64 in Go, Double? in Swift). Missing or null means
+countdown. Zero or greater selects a stopwatch, holding accumulated active
+milliseconds before the running interval anchored at startedAt. endsAt stays
+an identity marker, never a stopwatch deadline. Timer state is excluded from
+sync. Only saved records and their normal credits sync. Countdowns require
+active milliseconds times three to reach the original durationMs. Stopwatches
+have no minimum and no time cap. Paused time does not accrue.

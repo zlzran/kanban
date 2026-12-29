@@ -31,7 +31,13 @@ type DataManagementPage struct {
 	Located *DataManagementRecord  `json:"located"`
 }
 
-func (repository *Repository) LoadDataManagementPage(lifecycle string, limit int, locateType, locateID string) (DataManagementPage, error) {
+type DataManagementCursor struct {
+	ChangedAt string `json:"changedAt"`
+	ID        string `json:"id"`
+	Type      string `json:"type"`
+}
+
+func (repository *Repository) LoadDataManagementPage(lifecycle string, limit int, locateType, locateID string, after *DataManagementCursor) (DataManagementPage, error) {
 	if lifecycle != "archived" && lifecycle != "deleted" {
 		return DataManagementPage{}, ErrInvalidScopedRead
 	}
@@ -45,9 +51,12 @@ func (repository *Repository) LoadDataManagementPage(lifecycle string, limit int
 	if lifecycle == "deleted" {
 		types = append([]string{"tag"}, types...)
 	}
+	if after != nil && (after.ID == "" || after.ChangedAt == "" || !globalContainsString(types, after.Type)) {
+		return DataManagementPage{}, ErrInvalidScopedRead
+	}
 	page := DataManagementPage{Records: []DataManagementRecord{}}
 	for _, kind := range types {
-		items, total, err := repository.loadManagementType(lifecycle, kind, limit, "")
+		items, total, err := repository.loadManagementType(lifecycle, kind, limit, "", after)
 		if err != nil {
 			return DataManagementPage{}, err
 		}
@@ -58,7 +67,10 @@ func (repository *Repository) LoadDataManagementPage(lifecycle string, limit int
 		if page.Records[i].ChangedAt != page.Records[j].ChangedAt {
 			return page.Records[i].ChangedAt > page.Records[j].ChangedAt
 		}
-		return page.Records[i].ID < page.Records[j].ID
+		if page.Records[i].ID != page.Records[j].ID {
+			return page.Records[i].ID < page.Records[j].ID
+		}
+		return page.Records[i].Type < page.Records[j].Type
 	})
 	if len(page.Records) > limit {
 		page.Records = page.Records[:limit]
@@ -72,9 +84,21 @@ func (repository *Repository) LoadDataManagementPage(lifecycle string, limit int
 			}
 		}
 		if page.Located == nil {
-			items, _, err := repository.loadManagementType(lifecycle, locateType, 1, locateID)
+			items, _, err := repository.loadManagementType(lifecycle, locateType, 1, locateID, nil)
 			if err != nil {
 				return DataManagementPage{}, err
+			}
+			if len(items) == 0 && (locateType == "card" || locateType == "board") {
+				kind, id, err := repository.inheritedManagementTarget(locateType, locateID, lifecycle)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return DataManagementPage{}, err
+				}
+				if id != "" {
+					items, _, err = repository.loadManagementType(lifecycle, kind, 1, id, nil)
+					if err != nil {
+						return DataManagementPage{}, err
+					}
+				}
 			}
 			if len(items) > 0 {
 				page.Located = &items[0]
@@ -84,7 +108,16 @@ func (repository *Repository) LoadDataManagementPage(lifecycle string, limit int
 	return page, nil
 }
 
-func (repository *Repository) loadManagementType(lifecycle, kind string, limit int, exact string) ([]DataManagementRecord, int64, error) {
+func (repository *Repository) loadManagementType(lifecycle, kind string, limit int, exact string, after *DataManagementCursor) ([]DataManagementRecord, int64, error) {
+	// Each source seeks using the same ordering as the merged result. The type
+	// breaks ties when different tables contain an identical ID and timestamp.
+	seek := func(changed, id string, args []any) (string, []any) {
+		if after == nil {
+			return "", args
+		}
+		return " AND (" + changed + " < ? OR (" + changed + " = ? AND (" + id + ", ?) > (?, ?)))",
+			append(args, after.ChangedAt, after.ChangedAt, kind, after.ID, after.Type)
+	}
 	exactSQL := ""
 	args := []any{}
 	if exact != "" {
@@ -93,7 +126,6 @@ func (repository *Repository) loadManagementType(lifecycle, kind string, limit i
 	}
 	var count int64
 	items := []DataManagementRecord{}
-	query := ""
 	switch kind {
 	case "project":
 		field := "archived_at"
@@ -104,7 +136,8 @@ func (repository *Repository) loadManagementType(lifecycle, kind string, limit i
 		if err := repository.db.QueryRow(`SELECT COUNT(*)`+base, args...).Scan(&count); err != nil {
 			return nil, 0, err
 		}
-		query = `SELECT entity_id,title,title_auto_generated,changed_at,record_version FROM (SELECT id entity_id,title,title_auto_generated,COALESCE(` + field + `,updated_at,created_at) changed_at,record_version FROM projects WHERE ` + field + ` IS NOT NULL) WHERE 1=1` + exactSQL + ` ORDER BY changed_at DESC,entity_id LIMIT ?`
+		filter, args := seek("changed_at", "entity_id", args)
+		query := `SELECT entity_id,title,title_auto_generated,changed_at,record_version` + base + filter + ` ORDER BY changed_at DESC,entity_id LIMIT ?`
 		rows, err := repository.db.Query(query, append(args, limit)...)
 		if err != nil {
 			return nil, 0, err
@@ -126,6 +159,9 @@ func (repository *Repository) loadManagementType(lifecycle, kind string, limit i
 			value.KanbanLifecycle = "active"
 			items = append(items, value)
 		}
+		if err := rows.Err(); err != nil {
+			return nil, 0, err
+		}
 	case "board":
 		base := ` FROM boards b LEFT JOIN projects p ON p.id=b.project_id WHERE b.status=? AND b.id<>'__yishankanban_inbox__'`
 		countArgs := []any{lifecycle}
@@ -136,6 +172,8 @@ func (repository *Repository) loadManagementType(lifecycle, kind string, limit i
 		if err := repository.db.QueryRow(`SELECT COUNT(*)`+base, countArgs...).Scan(&count); err != nil {
 			return nil, 0, err
 		}
+		filter, countArgs := seek("COALESCE(b.deleted_at,b.status_changed_at,b.updated_at,b.created_at)", "b.id", countArgs)
+		base += filter
 		rows, err := repository.db.Query(`SELECT b.id,b.title,b.title_auto_generated,COALESCE(b.deleted_at,b.status_changed_at,b.updated_at,b.created_at),b.record_version,b.project_id,COALESCE(p.title,''),COALESCE(p.title_auto_generated,0),CASE WHEN p.deleted_at IS NOT NULL THEN 'deleted' WHEN p.archived_at IS NOT NULL THEN 'archived' ELSE 'active' END`+base+` ORDER BY 4 DESC,b.id LIMIT ?`, append(countArgs, limit)...)
 		if err != nil {
 			return nil, 0, err
@@ -156,6 +194,9 @@ func (repository *Repository) loadManagementType(lifecycle, kind string, limit i
 			value.KanbanLifecycle = lifecycle
 			items = append(items, value)
 		}
+		if err := rows.Err(); err != nil {
+			return nil, 0, err
+		}
 	case "card":
 		predicate := "c.lifecycle_status='archived' OR c.note_archived_at IS NOT NULL"
 		changed := "COALESCE(c.note_archived_at,c.status_changed_at,c.updated_at,c.created_at)"
@@ -163,7 +204,12 @@ func (repository *Repository) loadManagementType(lifecycle, kind string, limit i
 			predicate = "c.lifecycle_status='deleted' OR c.status='deleted' OR c.deleted_at IS NOT NULL"
 			changed = "COALESCE(c.deleted_at,c.status_changed_at,c.updated_at,c.created_at)"
 		}
-		base := ` FROM cards c JOIN boards b ON b.id=c.board_id LEFT JOIN projects p ON p.id=b.project_id WHERE (` + predicate + `)`
+		metadata, err := itemMetadataTable(repository.db)
+		if err != nil {
+			return nil, 0, err
+		}
+		// Compact occurrences have no independent archived or deleted lifecycle.
+		base := ` FROM ` + metadata + ` c JOIN boards b ON b.id=c.board_id LEFT JOIN projects p ON p.id=b.project_id WHERE (` + predicate + `)`
 		countArgs := []any{}
 		if exact != "" {
 			base += ` AND c.id=?`
@@ -172,7 +218,10 @@ func (repository *Repository) loadManagementType(lifecycle, kind string, limit i
 		if err := repository.db.QueryRow(`SELECT COUNT(*)`+base, countArgs...).Scan(&count); err != nil {
 			return nil, 0, err
 		}
-		rows, err := repository.db.Query(`SELECT c.id,c.title,c.title_auto_generated,`+changed+`,c.record_version,b.project_id,COALESCE(p.title,''),COALESCE(p.title_auto_generated,0),CASE WHEN p.deleted_at IS NOT NULL THEN 'deleted' WHEN p.archived_at IS NOT NULL THEN 'archived' ELSE 'active' END,b.id,b.title,b.title_auto_generated,CASE WHEN b.status='deleted' THEN 'deleted' WHEN b.status='archived' THEN 'archived' ELSE 'active' END,c.parent_id`+base+` ORDER BY 4 DESC,c.id LIMIT ?`, append(countArgs, limit)...)
+		filter, countArgs := seek(changed, "c.id", countArgs)
+		base += filter
+		rows, err := repository.db.Query(`WITH page AS MATERIALIZED (SELECT c.id,`+changed+` AS stamp`+base+` ORDER BY 2 DESC,c.id LIMIT ?), payload AS MATERIALIZED (SELECT id,title,title_auto_generated FROM cards WHERE id IN (SELECT id FROM page)) SELECT c.id,v.title,v.title_auto_generated,page.stamp,c.record_version,b.project_id,COALESCE(p.title,''),COALESCE(p.title_auto_generated,0),CASE WHEN p.deleted_at IS NOT NULL THEN 'deleted' WHEN p.archived_at IS NOT NULL THEN 'archived' ELSE 'active' END,b.id,b.title,b.title_auto_generated,CASE WHEN b.status='deleted' THEN 'deleted' WHEN b.status='archived' THEN 'archived' ELSE 'active' END,c.parent_id
+            FROM page JOIN payload v ON v.id=page.id JOIN `+metadata+` c ON c.id=page.id JOIN boards b ON b.id=c.board_id LEFT JOIN projects p ON p.id=b.project_id ORDER BY 4 DESC,c.id`, append(countArgs, limit)...)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -192,6 +241,9 @@ func (repository *Repository) loadManagementType(lifecycle, kind string, limit i
 			}
 			items = append(items, value)
 		}
+		if err := rows.Err(); err != nil {
+			return nil, 0, err
+		}
 		if err = rows.Close(); err != nil {
 			return nil, 0, err
 		}
@@ -200,12 +252,12 @@ func (repository *Repository) loadManagementType(lifecycle, kind string, limit i
 			if parentID == "" {
 				continue
 			}
-			err = repository.db.QueryRow(`WITH RECURSIVE parents(id,parent_id,title,is_deleted,path) AS (
-				SELECT id,parent_id,title,status='deleted' OR lifecycle_status='deleted' OR deleted_at IS NOT NULL,','||id||',' FROM cards WHERE id=?
+			err = repository.db.QueryRow(`WITH RECURSIVE parents(id,parent_id,is_deleted,path) AS (
+				SELECT id,parent_id,status='deleted' OR lifecycle_status='deleted' OR deleted_at IS NOT NULL,','||id||',' FROM `+metadata+` WHERE id=?
 				UNION ALL
-				SELECT c.id,c.parent_id,c.title,c.status='deleted' OR c.lifecycle_status='deleted' OR c.deleted_at IS NOT NULL,p.path||c.id||','
-				FROM parents p JOIN cards c ON c.id=p.parent_id WHERE instr(p.path,','||c.id||',')=0
-			) SELECT title FROM parents WHERE is_deleted ORDER BY length(path) LIMIT 1`, parentID).Scan(&items[index].ParentTitle)
+				SELECT c.id,c.parent_id,c.status='deleted' OR c.lifecycle_status='deleted' OR c.deleted_at IS NOT NULL,p.path||c.id||','
+				FROM parents p CROSS JOIN `+metadata+` c ON c.id=p.parent_id WHERE instr(p.path,','||c.id||',')=0
+			) SELECT title FROM cards WHERE id IN (SELECT id FROM parents WHERE is_deleted ORDER BY length(path) LIMIT 1)`, parentID).Scan(&items[index].ParentTitle)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return nil, 0, err
 			}
@@ -228,6 +280,8 @@ func (repository *Repository) loadManagementType(lifecycle, kind string, limit i
 		if err := repository.db.QueryRow(`SELECT COUNT(*)`+base, args...).Scan(&count); err != nil {
 			return nil, 0, err
 		}
+		filter, args := seek("COALESCE("+field+",h.updated_at,h.created_at)", "h.id", args)
+		base += filter
 		rows, err := repository.db.Query(`SELECT h.id,h.title,COALESCE(`+field+`,h.updated_at,h.created_at),h.record_version,h.project_id,COALESCE(p.title,''),COALESCE(p.title_auto_generated,0),CASE WHEN p.deleted_at IS NOT NULL THEN 'deleted' WHEN p.archived_at IS NOT NULL THEN 'archived' ELSE 'active' END`+base+` ORDER BY 3 DESC,h.id LIMIT ?`, append(args, limit)...)
 		if err != nil {
 			return nil, 0, err
@@ -245,6 +299,9 @@ func (repository *Repository) loadManagementType(lifecycle, kind string, limit i
 			value.KanbanLifecycle = "active"
 			items = append(items, value)
 		}
+		if err := rows.Err(); err != nil {
+			return nil, 0, err
+		}
 	case "tag":
 		if lifecycle != "deleted" {
 			return items, 0, nil
@@ -259,6 +316,8 @@ func (repository *Repository) loadManagementType(lifecycle, kind string, limit i
 		if err := repository.db.QueryRow(`SELECT COUNT(*)`+base, args...).Scan(&count); err != nil {
 			return nil, 0, err
 		}
+		filter, args := seek("COALESCE(t.deleted_at,t.updated_at,t.created_at)", "t.id", args)
+		base += filter
 		rows, err := repository.db.Query(`SELECT t.id,t.title,t.title_auto_generated,COALESCE(t.deleted_at,t.updated_at,t.created_at),t.record_version,COALESCE(parent.title,''),COALESCE(parent.deleted_at IS NOT NULL,0)`+base+` ORDER BY 4 DESC,t.id LIMIT ?`, append(args, limit)...)
 		if err != nil {
 			return nil, 0, err
@@ -275,8 +334,51 @@ func (repository *Repository) loadManagementType(lifecycle, kind string, limit i
 			value.KanbanLifecycle = "active"
 			items = append(items, value)
 		}
+		if err := rows.Err(); err != nil {
+			return nil, 0, err
+		}
 	default:
 		return nil, 0, errors.New("invalid management type")
 	}
 	return items, count, nil
+}
+
+// A search hit can inherit its lifecycle. Walk upward only after an exact
+// lookup misses, keeping independent deletions on the original record.
+func (r *Repository) inheritedManagementTarget(kind, id, lifecycle string) (string, string, error) {
+	seen := map[string]bool{}
+	for kind == "card" && !seen[id] {
+		seen[id] = true
+		var board string
+		var parent sql.NullString
+		var removed, archived bool
+		err := r.db.QueryRow(`SELECT board_id,parent_id,lifecycle_status='deleted' OR deleted_at IS NOT NULL OR status='deleted',
+ lifecycle_status='archived' OR note_archived_at IS NOT NULL FROM cards WHERE id=?`, id).Scan(&board, &parent, &removed, &archived)
+		if err != nil {
+			return "", "", err
+		}
+		if (removed && lifecycle == "deleted") || (archived && lifecycle == "archived") {
+			return kind, id, nil
+		}
+		if parent.Valid && parent.String != "" {
+			id = parent.String
+		} else {
+			kind, id = "board", board
+		}
+	}
+	if kind == "board" {
+		var project sql.NullString
+		var deleted, archived bool
+		err := r.db.QueryRow("SELECT project_id,status='deleted' OR deleted_at IS NOT NULL,status='archived' FROM boards WHERE id=?", id).Scan(&project, &deleted, &archived)
+		if err != nil {
+			return "", "", err
+		}
+		if (deleted && lifecycle == "deleted") || (archived && lifecycle == "archived") {
+			return kind, id, nil
+		}
+		if project.Valid {
+			return "project", project.String, nil
+		}
+	}
+	return "", "", nil
 }

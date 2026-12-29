@@ -21,16 +21,9 @@ certificates, including their private keys, in the login keychain:
 - The Mac App Store installer certificate shown by electron-builder 26 as
   `3rd Party Mac Developer Installer` for the uploadable `.pkg`.
 
-The App ID must also enable **iCloud / CloudKit** and include the container
-`iCloud.com.seanran.yishankanban.sync`. After enabling it, regenerate both profiles;
-an older profile without this container cannot sign the current app. The Mac
-build loads CloudKit through `build/native/cloudkit-sync.node`, so the request
-runs inside the entitled app process rather than an independently signed child
-executable.
-
 The readiness check decodes the selected provisioning profile and verifies its
-App ID and CloudKit entitlements. Merely renaming an older profile is not
-enough; regenerate and download it after changing App ID capabilities.
+App ID. Merely renaming an unrelated profile is not enough; regenerate and
+download it after changing App ID capabilities.
 
 The main MAS entitlement also enables outgoing network connections. This is
 required for user-configured S3 synchronization and other client-side network
@@ -53,8 +46,8 @@ the local `mas-dev` command continues to build only the current architecture
 for faster sandbox testing.
 
 Electron 44 requires macOS 13 or later. The package metadata declares
-`minimumSystemVersion: 13.0`, matching the native StoreKit and CloudKit module
-deployment target, and both N-API bridges compile as C++20.
+`minimumSystemVersion: 13.0`, matching the native StoreKit module deployment
+target, and the N-API bridge compiles as C++20.
 
 Run `npm run check:mas -- --development` or
 `npm run check:mas -- --distribution` before packaging. Then use
@@ -75,35 +68,33 @@ Create one **Non-Consumable** in-app purchase in App Store Connect with the
 exact product ID `com.seanran.yishankanban.pro`. This is the lifetime Pro unlock.
 The first in-app purchase must be submitted together with an app version.
 
-The free edition allows two workspaces, three non-deleted projects in each
-workspace, and 100 non-deleted user-created cards in each project. Generated
-recurring instances and Inbox cards do not consume a project card allowance.
-Existing imported data is never deleted when it exceeds an allowance.
-Workspace allowances use a separate registry of workspace IDs. Moving a
-workspace folder outside the application directory does not release its slot,
-and moving the same folder back does not consume a second slot. Existing
-workspaces discovered during an upgrade are added to the registry without
-deleting or hiding them. On macOS the registry is encrypted with the system
-safe-storage service. A slot is released only through the confirmed “Delete
-workspace” action in Settings; deleting a workspace permanently removes its
-projects, boards, cards, and attachments, and at least one workspace must
-always remain.
+Use `package.json#macAppStorePricing` as the local release plan. Keep the
+Mac download free. Set the mainland China price of the Mac-only
+non-consumable to CNY 168 with a 30-day CNY 128 launch price in App Store Connect.
+See `build/storefronts.json` for target storefront prices in [regular, launch] order. This file does not configure the store. Display the localized price
+returned by StoreKit. No subscription is required.
+
+Free users can keep two workspaces with three non-deleted projects each,
+five non-deleted user kanbans per project and three active habits per workspace.
+Cards and notes are unlimited. Cloud sync and new private projects require Pro.
+Keep access to existing over-limit data. When full, a confirmed import can
+replace the current reference after success. Preserve all original files.
 
 The MAS build includes a universal (Apple silicon + Intel) StoreKit 2 native
 module. It verifies `Transaction.currentEntitlements` at launch, after a
 purchase or restore, and when the application returns to the foreground. A
-verified entitlement unlocks Pro. If Apple stops returning a previously
-verified entitlement, YishanKanban keeps the last state for a 24-hour grace period
-and then returns to the free limits. An explicit “Restore purchases” check does
-not use this grace period. A refund or revocation never deletes existing data;
-it only prevents creating items beyond the free limits.
+verified Mac non-consumable unlocks Pro after the encrypted cache is saved.
+Purchase and restore events only request verification. Offline checks, timeouts
+and unverified results preserve prior access. When online, missing entitlements
+have a 24-hour grace period except for explicit restore. A verified revocation
+immediately returns to free limits while keeping existing data.
+
+Check the signed .app as well as the .pkg. The .app check verifies the ASAR
+header against Info.plist and reads Electron fuses for each architecture.
 
 `npm run build` creates `build/native/storekit-entitlement.node` automatically.
 The artifact checker verifies that this module is present, signed, and contains
 both `arm64` and `x86_64` architectures.
-
-The same checks are applied to the universal CloudKit native module, and to the
-CloudKit container/service entitlements embedded in the signed application.
 
 Do not put certificate passwords, `.p12` files, or provisioning profiles in
 `package.json` or source control.

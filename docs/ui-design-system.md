@@ -117,3 +117,37 @@ status indicators. Use `--control-transition` for fields and honor reduced motio
   states without borrowing the destructive palette.
 - Danger color is reserved for destructive actions, missed/error states, and
   validation failures. Keep the confirmation surface neutral and highlight the destructive action and irreversible warning.
+
+## Device-local theme editor
+
+The Mac theme is stored in the existing SQLite app_state entry `theme_settings`.
+The optional `ThemePalette.appearance` is device-local JSON. It adds no schema,
+S3, Go Kernel or Swift field. Display density, font size, kanban dimensions and
+navigation remain separate. A palette without appearance keeps the existing
+color and three brightness values. Conversion derives equivalent workspace,
+panel and card colors when editing the new options. Opening a preview never
+writes a workspace setting. Save commits the normalized palette and selection.
+Cancel, reload and workspace changes discard the preview.
+
+The resolver in `domain/appearance.ts` takes the palette and system mode as
+inputs. Inherit by removing a key from `overrides`. Navigation feeds the sidebar,
+top and bottom bars. Workspace feeds kanbans, fields, documents and floating
+surfaces. General panels share the kanban layer, which supplies the background under the card fill.
+Use the nearest region's ink, muted and accent variables on text. Keep danger,
+warning, status and entity colors independent. The editor adjusts generated
+ink against each resolved background with a contrast target of 4.5 to 1.
+
+| Setting | Meaning and fallback |
+| --- | --- |
+| mode, base, tint | Light by default, optional dark or system. Base #f8f9fa with no accent tint. |
+| contrast, divider | Relative surface contrast 50 and separator strength 35 on a 0–100 scale. |
+| radius, shadow, shade | Radius scale 6px (0–12), elevation intensity 30, backdrop opacity 19% (0–50). |
+| adjustments | Device-local theme JSON keyed by region. Optional hue in degrees (0–359, inherited when absent). Signed lightness, saturation and text contrast offsets from −100 to 100, default zero. Applied after legacy blending. No shared schema or sync fields. |
+| kanbanOpacity (legacy) | Device-local theme JSON. Blend the kanban background over the workspace, 0–100%, default 100%. Text and controls stay opaque. |
+| cardStyle, cardOpacity | List 0%, soft 58% for automatic light cards and 48% otherwise, solid 100%. Explicit opacity overrides the style until a style is selected. |
+| doneFade, strike, dateStyle | Completed text fade 50% (0–80), strike enabled, dates in plain text. |
+| fieldBorder, buttonStyle, kanbanMark | Field edge 14%, soft secondary buttons and a kanban color dot. |
+| overrides | Empty by default. Only named six-digit hex region colors are accepted. |
+
+Portable theme files contain `format` (yishan-theme-1), `title` and `palette`.
+Import is a draft operation. Limit input to 64 KiB and normalize before preview.

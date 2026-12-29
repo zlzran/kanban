@@ -12,6 +12,9 @@ const { cardFixture } = require('../.contract-test-dist/tests/contracts/cardFixt
 const { workspaceRepository, resetWorkspaceWriteCache } = require('../.contract-test-dist/src/renderer/src/platform/electronWorkspaceRepository')
 const writer = require('../.contract-test-dist/src/main/storage/writer')
 const { execFileSync } = require('node:child_process')
+function catalog(path) {
+  return JSON.parse(execFileSync(join(__dirname, '../build/native/yishankanban-kernel'), ['--workspace',path,'--catalog'],{maxBuffer:64*1024*1024}))
+}
 const samples = 30
 async function measure(fn) {
   const ms = []
@@ -83,10 +86,11 @@ async function run(size) {
       markdownProjection:'- [ ] Bound task',plainTextProjection:'Bound task',expectedRevision:0,
       createdBoundTasks:[fixture('bound',{sourceNoteId:'note',sourceNoteBlockId:'todo'})]
     })
-    const initial = reader.loadInitialBoardState()
+    const owners = catalog(join(dir,"test.sqlite"))
+    const initial = reader.loadInitialBoardState(owners)
     results.initialRows = initial.boards.reduce((n,b) => n + b.cards.length,0)
     assert.ok(results.initialRows > 0 && results.initialRows <= 150)
-    results.initialQuery = await measure(() => reader.loadInitialBoardState())
+    results.initialQuery = await measure(() => reader.loadInitialBoardState(owners))
     const cold = []
     for (let i=0; i<3; i++) {
       const start = performance.now()
@@ -110,6 +114,6 @@ async function run(size) {
 if (process.argv[2] === '--read-only') {
   const db = new DatabaseSync(process.argv[3],{readOnly:true})
   setDatabase(db)
-  reader.loadInitialBoardState()
+  reader.loadInitialBoardState(catalog(process.argv[3]))
   db.close()
 } else (async () => { for (const size of [10000,50000,100000]) await run(size) })().catch(error => {console.error(error);process.exitCode=1})

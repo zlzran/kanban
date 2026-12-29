@@ -1,0 +1,119 @@
+[
+  {
+    "id": "com.seanran.yishankanban.pro",
+    "type": "non-consumable",
+    "zhName": "移山看板专业版 Mac",
+    "enName": "Yishan Pro for Mac",
+    "zhDescription": "解除数量限制，解锁隐私空间和自备存储同步。",
+    "enDescription": "Lift limits and unlock privacy and S3 sync.",
+    "reviewNotes": "Settings → System → Pro. One-time unlock, restorable on this platform."
+  },
+  {
+    "id": "com.seanran.yishankanban.tip.1",
+    "type": "consumable",
+    "zhName": "打赏 · 水",
+    "enName": "Tip · Water",
+    "zhDescription": "自愿支持开发，可重复打赏，不解锁功能。",
+    "enDescription": "Optional support. No features unlocked.",
+    "reviewNotes": "Settings → System → View tip options. Repeatable consumable with no entitlement."
+  },
+  {
+    "id": "com.seanran.yishankanban.tip.2",
+    "type": "consumable",
+    "zhName": "打赏 · 咖啡",
+    "enName": "Tip · Coffee",
+    "zhDescription": "自愿支持开发，可重复打赏，不解锁功能。",
+    "enDescription": "Optional support. No features unlocked.",
+    "reviewNotes": "Settings → System → View tip options. Repeatable consumable with no entitlement."
+  },
+  {
+    "id": "com.seanran.yishankanban.tip.3",
+    "type": "consumable",
+    "zhName": "打赏 · 奶茶",
+    "enName": "Tip · Milk tea",
+    "zhDescription": "自愿支持开发，可重复打赏，不解锁功能。",
+    "enDescription": "Optional support. No features unlocked.",
+    "reviewNotes": "Settings → System → View tip options. Repeatable consumable with no entitlement."
+  },
+  {
+    "id": "com.seanran.yishankanban.tip.4",
+    "type": "consumable",
+    "zhName": "打赏 · 午餐",
+    "enName": "Tip · Lunch",
+    "zhDescription": "自愿支持开发，可重复打赏，不解锁功能。",
+    "enDescription": "Optional support. No features unlocked.",
+    "reviewNotes": "Settings → System → View tip options. Repeatable consumable with no entitlement."
+  },
+  {
+    "id": "com.seanran.yishankanban.tip.5",
+    "type": "consumable",
+    "zhName": "打赏 · 支持开发",
+    "enName": "Tip · Support development",
+    "zhDescription": "自愿支持开发，可重复打赏，不解锁功能。",
+    "enDescription": "Optional support. No features unlocked.",
+    "reviewNotes": "Settings → System → View tip options. Repeatable consumable with no entitlement."
+  },
+  {
+    "id": "com.seanran.yishankanban.tip.6",
+    "type": "consumable",
+    "zhName": "打赏 · 大力支持",
+    "enName": "Tip · Extra support",
+    "zhDescription": "自愿支持开发，可重复打赏，不解锁功能。",
+    "enDescription": "Optional support. No features unlocked.",
+    "reviewNotes": "Settings → System → View tip options. Repeatable consumable with no entitlement."
+  },
+  {
+    "id": "com.seanran.yishankanban.ios.pro",
+    "type": "non-consumable",
+    "zhName": "移山看板专业版 iPhone / iPad",
+    "enName": "Yishan Pro for iOS",
+    "zhDescription": "解除数量限制，解锁隐私空间和自备存储同步。",
+    "enDescription": "Lift limits and unlock privacy and S3 sync.",
+    "reviewNotes": "Settings → About → Pro. One-time unlock, restorable on this platform."
+  },
+  {
+    "id": "com.seanran.yishankanban.ios.tip.1",
+    "type": "consumable",
+    "zhName": "打赏 · 水",
+    "enName": "Tip · Water",
+    "zhDescription": "自愿支持开发，可重复打赏，不解锁功能。",
+    "enDescription": "Optional support. No features unlocked.",
+    "reviewNotes": "Settings → About → View tip options. Repeatable consumable with no entitlement."
+  },
+  {
+    "id": "com.seanran.yishankanban.ios.tip.2",
+    "type": "consumable",
+    "zhName": "打赏 · 咖啡",
+    "enName": "Tip · Coffee",
+    "zhDescription": "自愿支持开发，可重复打赏，不解锁功能。",
+    "enDescription": "Optional support. No features unlocked.",
+    "reviewNotes": "Settings → About → View tip options. Repeatable consumable with no entitlement."
+  },
+  {
+    "id": "com.seanran.yishankanban.ios.tip.3",
+    "type": "consumable",
+    "zhName": "打赏 · 奶茶",
+    "enName": "Tip · Milk tea",
+    "zhDescription": "自愿支持开发，可重复打赏，不解锁功能。",
+    "enDescription": "Optional support. No features unlocked.",
+    "reviewNotes": "Settings → About → View tip options. Repeatable consumable with no entitlement."
+  },
+  {
+    "id": "com.seanran.yishankanban.ios.tip.4",
+    "type": "consumable",
+    "zhName": "打赏 · 午餐",
+    "enName": "Tip · Lunch",
+    "zhDescription": "自愿支持开发，可重复打赏，不解锁功能。",
+    "enDescription": "Optional support. No features unlocked.",
+    "reviewNotes": "Settings → About → View tip options. Repeatable consumable with no entitlement."
+  },
+  {
+    "id": "com.seanran.yishankanban.ios.tip.5",
+    "type": "consumable",
+    "zhName": "打赏 · 支持开发",
+    "enName": "Tip · Support development",
+    "zhDescription": "自愿支持开发，可重复打赏，不解锁功能。",
+    "enDescription": "Optional support. No features unlocked.",
+    "reviewNotes": "Settings → About → View tip options. Repeatable consumable with no entitlement."
+  }
+]

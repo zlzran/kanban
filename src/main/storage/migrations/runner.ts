@@ -1,8 +1,10 @@
+import { ensureCardIndexes } from './cardIndexes'
 import type { DatabaseSync } from 'node:sqlite'
+import { splitItems, verifySplitItems, recurrenceTriggersSQL } from './004SplitItems'
 import { mainLocalize } from '../../system/localize'
 import type { SchemaMigration, SchemaMigrationResult } from './types'
 import { noteBlockMetadataMigration } from './002NoteBlockMetadata'
-import { ensureNoteVersionSchema } from '../schema'
+import { ensureNoteVersionSchema, ensureReminderSchema } from '../schema'
 import { workspaceSchemaVersion } from '../../../application/kernel/generated/v1'
 
 /** Version 1 freezes the complete schema produced by the historical
@@ -16,6 +18,48 @@ const MIGRATIONS: readonly SchemaMigration[] = [{
     ensureNoteVersionSchema(database)
     noteBlockMetadataMigration.migrate(database)
   }
+}, {
+  version: 3,
+  name: 'fixed_and_snoozed_reminders',
+  migrate: ensureReminderSchema,
+  verify(database) {
+    database.prepare('SELECT original_trigger_at FROM reminders LIMIT 0').all()
+    database.prepare('SELECT specs_json FROM card_reminder_settings LIMIT 0').all()
+    const legacy = database.prepare(`SELECT 1 FROM sqlite_master WHERE name IN ('reminders','reminder_activity')
+      AND instr(lower(sql),'check')>0 AND instr(sql,?)=0`).get("'at'")
+    if (legacy) throw new Error('Reminder anchor migration incomplete')
+  }
+}, {
+  version: 4,
+  name: 'split_workspace_items',
+  migrate(database) {
+    // An isolated development build used version 3 for recurrence before
+    // reminder support landed. Preserve its policy and complete that step.
+    if (database.prepare("SELECT 1 FROM schema_migrations WHERE version=3 AND name='recurrence_policy'").get()) {
+      ensureReminderSchema(database)
+    }
+    splitItems(database)
+  },
+  verify: verifySplitItems
+}, {
+  version: 5,
+  name: 'recurrence_policy',
+  migrate(database) {
+    if (!database.prepare("SELECT 1 FROM pragma_table_info('workspace_items') WHERE name='repeat_policy'").get()) {
+      database.exec('ALTER TABLE workspace_items ADD COLUMN repeat_policy TEXT')
+    }
+    database.exec(recurrenceTriggersSQL)
+  },
+  verify(database) { database.prepare('SELECT repeat_policy FROM cards LIMIT 0').all() }
+}, {
+  version: 6,
+  name: 'habit_checkin_target',
+  migrate(database) {
+    if (!database.prepare("SELECT 1 FROM pragma_table_info('habit_checkins') WHERE name='target_at_checkin'").get()) {
+      database.exec('ALTER TABLE habit_checkins ADD COLUMN target_at_checkin REAL')
+    }
+  },
+  verify(database) { database.prepare('SELECT target_at_checkin FROM habit_checkins LIMIT 0').all() }
 }]
 
 export class WorkspaceSchemaTooNewError extends Error {
@@ -76,7 +120,7 @@ function recordMigration(database: DatabaseSync, version: number, name: string):
 
 function verifyCurrentBaseline(database: DatabaseSync): void {
   for (const table of ['metadata', 'projects', 'boards', 'cards', 'app_state']) {
-    if (!tableExists(database, table)) throw new Error(`Missing baseline table: ${table}`)
+    if (!tableExists(database, table) && !(table === 'cards' && tableExists(database, 'workspace_items'))) throw new Error(`Missing baseline table: ${table}`)
   }
   const cardColumns = new Set((database.prepare('PRAGMA table_info(cards)').all() as unknown as Array<{ name: string }>).map((column) => column.name))
   for (const column of ['card_type', 'execution_status', 'lifecycle_status', 'record_version', 'sync_revision']) {
@@ -145,8 +189,15 @@ export function migrateSchema(database: DatabaseSync, applyLegacyBaseline: (data
     throw new Error(`No migration path from schema ${currentVersion} to ${CURRENT_SCHEMA_VERSION}`)
   }
   verifyCurrentBaseline(database)
+  verifySplitItems(database)
+  if (!database.prepare("SELECT 1 FROM pragma_table_info('focus_records') WHERE name='journal'").get()) {
+    database.exec('ALTER TABLE focus_records ADD COLUMN journal TEXT')
+  }
   // Validate the actual cross-platform columns even if the version was already recorded.
   noteBlockMetadataMigration.verify(database)
+  database.prepare("SELECT repeat_policy FROM cards LIMIT 0").all()
+  database.prepare('SELECT target_at_checkin FROM habit_checkins LIMIT 0').all()
   database.prepare('SELECT asset_manifest_json FROM note_versions LIMIT 0').all()
+  ensureCardIndexes(database)
   return { fromVersion, toVersion: currentVersion, appliedVersions, legacyBaselineApplied }
 }

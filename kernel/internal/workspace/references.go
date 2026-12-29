@@ -11,6 +11,7 @@ import (
 var ErrInvalidReference = errors.New("invalid reference")
 
 type ReferenceTarget struct {
+	Path       string  `json:"path,omitempty"`
 	TargetType string  `json:"targetType"`
 	TargetID   string  `json:"targetId"`
 	NoteID     *string `json:"noteId"`
@@ -67,11 +68,11 @@ func (repository *Repository) SearchReferenceTargets(query string, limit int) ([
 	var rows *sql.Rows
 	var err error
 	if len([]rune(query)) >= 3 {
-		rows, err = repository.db.Query(`SELECT f.block_id,f.note_id,b.text_preview,COALESCE(NULLIF(b.block_name,''),c.title) FROM note_blocks_fts f JOIN note_blocks b ON b.block_id=f.block_id JOIN cards c ON c.id=f.note_id WHERE note_blocks_fts MATCH ? AND c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.note_archived_at IS NULL ORDER BY rank LIMIT ?`, `"`+strings.ReplaceAll(query, `"`, `""`)+`"`, blockLimit)
+		rows, err = repository.db.Query(`SELECT f.block_id,f.note_id,b.text_preview,COALESCE(NULLIF(b.block_name,''),c.title),trim(COALESCE(p.title || ' / ', '') || kb.title || ' / ' || c.title) FROM note_blocks_fts f JOIN note_blocks b ON b.block_id=f.block_id JOIN cards c ON c.id=f.note_id JOIN boards kb ON kb.id=c.board_id LEFT JOIN projects p ON p.id=kb.project_id WHERE note_blocks_fts MATCH ? AND c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.note_archived_at IS NULL ORDER BY rank LIMIT ?`, `"`+strings.ReplaceAll(query, `"`, `""`)+`"`, blockLimit)
 	} else {
 		pattern := "%" + escapeSearchLike(query) + "%"
-		rows, err = repository.db.Query(`SELECT b.block_id,b.note_id,b.text_preview,COALESCE(NULLIF(b.block_name,''),c.title)
-			FROM note_blocks b JOIN cards c ON c.id=b.note_id
+		rows, err = repository.db.Query(`SELECT b.block_id,b.note_id,b.text_preview,COALESCE(NULLIF(b.block_name,''),c.title),trim(COALESCE(p.title || ' / ', '') || kb.title || ' / ' || c.title)
+			FROM note_blocks b JOIN cards c ON c.id=b.note_id JOIN boards kb ON kb.id=c.board_id LEFT JOIN projects p ON p.id=kb.project_id
 			WHERE (b.text_preview LIKE ? ESCAPE '\' OR b.block_name LIKE ? ESCAPE '\'
 			 OR b.aliases_json LIKE ? ESCAPE '\' OR b.memo LIKE ? ESCAPE '\')
 			AND c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.note_archived_at IS NULL
@@ -81,26 +82,48 @@ func (repository *Repository) SearchReferenceTargets(query string, limit int) ([
 		return nil, err
 	}
 	for rows.Next() {
-		var id, note, preview, title string
-		if err = rows.Scan(&id, &note, &preview, &title); err != nil {
+		var id, note, preview, title, path string
+		if err = rows.Scan(&id, &note, &preview, &title, &path); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		n := note
-		items = append(items, ReferenceTarget{TargetType: "note_block", TargetID: id, NoteID: &n, Title: title, Preview: preview})
+		items = append(items, ReferenceTarget{Path: path, TargetType: "note_block", TargetID: id, NoteID: &n, Title: title, Preview: preview})
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
 	}
 	if err = rows.Close(); err != nil {
 		return nil, err
 	}
 	if len(items) < limit {
-		rows, err = repository.db.Query(`SELECT c.id,c.title,c.content,c.card_type FROM cards_fts f JOIN cards c ON c.rowid=f.rowid WHERE cards_fts MATCH ? AND c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.note_archived_at IS NULL AND c.status<>'deleted' ORDER BY c.updated_at DESC LIMIT ?`, `"`+strings.ReplaceAll(query, `"`, `""`)+`"`, limit-len(items))
+		var compact, linked bool
+		if err = repository.db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='ys_slots'),EXISTS(SELECT 1 FROM sqlite_schema WHERE name='ys_instance')").Scan(&compact, &linked); err != nil {
+			return nil, err
+		}
+		q := `SELECT c.id,c.title,c.content,c.card_type,trim(COALESCE(p.title || ' / ', '') || kb.title || ' / ' || c.title),c.updated_at FROM cards_fts f JOIN cards c ON c.rowid=f.rowid JOIN boards kb ON kb.id=c.board_id LEFT JOIN projects p ON p.id=kb.project_id WHERE cards_fts MATCH ? AND c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.note_archived_at IS NULL AND c.status<>'deleted'`
+		args := []any{`"` + strings.ReplaceAll(query, `"`, `""`) + `"`}
+		if linked {
+			q = `SELECT c.id,c.title,c.content,c.card_type,trim(COALESCE(p.title || ' / ', '') || kb.title || ' / ' || c.title),c.updated_at
+ FROM cards c JOIN boards kb ON kb.id=c.board_id LEFT JOIN projects p ON p.id=kb.project_id
+ WHERE c.lifecycle_status='normal' AND c.deleted_at IS NULL AND c.status<>'deleted' AND c.note_archived_at IS NULL` + inheritedSearchFilter
+			args = append(args, query, query, query, query)
+		} else if compact {
+			q += ` UNION ALL SELECT s.id,b.title,'','task',trim(COALESCE(p.title || ' / ', '') || kb.title || ' / ' || b.title),b.created
+ FROM ys_runs b JOIN ys_slots s ON s.id BETWEEN b.lo AND b.hi AND s.batch=b.seq
+ JOIN boards kb ON kb.id=b.board LEFT JOIN projects p ON p.id=kb.project_id
+ WHERE instr(lower(b.title),lower(?))>0`
+			args = append(args, query)
+		}
+		rows, err = repository.db.Query(q+" ORDER BY 6 DESC,1 LIMIT ?", append(args, limit-len(items))...)
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id, title, content, cardType string
-			if err = rows.Scan(&id, &title, &content, &cardType); err != nil {
+			var id, title, content, cardType, path, updated string
+			if err = rows.Scan(&id, &title, &content, &cardType, &path, &updated); err != nil {
 				return nil, err
 			}
 			kind := "card"
@@ -114,17 +137,35 @@ func (repository *Repository) SearchReferenceTargets(query string, limit int) ([
 			if len(runes) > 180 {
 				content = string(runes[:180])
 			}
-			items = append(items, ReferenceTarget{TargetType: kind, TargetID: id, NoteID: noteID, Title: title, Preview: content})
+			items = append(items, ReferenceTarget{Path: path, TargetType: kind, TargetID: id, NoteID: noteID, Title: title, Preview: content})
 		}
 	}
-	return items, nil
+	return items, rows.Err()
 }
 
 func (repository *Repository) LoadBacklinks(targetType, targetID string) ([]EntityBacklink, error) {
 	if !validReferenceTarget(targetType) || targetID == "" {
 		return nil, ErrInvalidReference
 	}
-	rows, err := repository.db.Query(`SELECT r.source_type,r.source_id,r.source_note_id,r.reference_kind,COALESCE(note.title,source.title,''),COALESCE(block.text_preview,source.content,'') FROM entity_references r LEFT JOIN note_blocks block ON r.source_type='note_block' AND block.block_id=r.source_id LEFT JOIN cards note ON note.id=r.source_note_id LEFT JOIN cards source ON r.source_type='card' AND source.id=r.source_id WHERE (r.target_type=? AND r.target_id=?) OR (?='note' AND r.target_type='note_block' AND r.target_id IN (SELECT block_id FROM note_blocks WHERE note_id=?)) ORDER BY r.created_at DESC LIMIT 200`, targetType, targetID, targetType, targetID)
+	// Limit the source IDs before joining the mixed cards view. Joining it
+	// directly twice materializes the entire workspace even for one binding.
+	rows, err := repository.db.Query(`WITH refs AS MATERIALIZED (
+    SELECT source_type,source_id,source_note_id,reference_kind,created_at
+    FROM entity_references
+    WHERE (target_type=? AND target_id=?) OR (?='note' AND target_type='note_block' AND target_id IN (SELECT block_id FROM note_blocks WHERE note_id=?))
+    ORDER BY created_at DESC LIMIT 200
+  ), sources AS MATERIALIZED (
+    SELECT id,title,content FROM cards WHERE id IN (SELECT source_id FROM refs WHERE source_type='card')
+  )
+  SELECT r.source_type,r.source_id,r.source_note_id,r.reference_kind,COALESCE(note.title,source.title,''),
+    COALESCE(CASE WHEN r.reference_kind='task_binding' AND block.text_preview='' THEN
+      (SELECT text_preview FROM note_blocks WHERE note_id=r.source_note_id AND parent_block_id=r.source_id ORDER BY sort,block_id LIMIT 1)
+    END,block.text_preview,source.content,'')
+  FROM refs r
+  LEFT JOIN note_blocks block ON r.source_type='note_block' AND block.block_id=r.source_id
+  LEFT JOIN notes note ON note.id=r.source_note_id
+  LEFT JOIN sources source ON r.source_type='card' AND source.id=r.source_id
+  ORDER BY r.created_at DESC`, targetType, targetID, targetType, targetID)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +225,11 @@ func (repository *Repository) ResolveReferenceTarget(targetType, targetID string
 	}
 	var id, title, content, cardType, lifecycle, kanbanID, kanbanStatus string
 	var deleted, noteArchived, projectID, projectArchived, projectDeleted, blockID, blockPreview sql.NullString
-	err := repository.db.QueryRow(`SELECT c.id,c.title,c.content,c.card_type,c.lifecycle_status,c.deleted_at,c.note_archived_at,b.id,COALESCE(b.project_id,''),b.status,p.archived_at,p.deleted_at,nb.block_id,nb.text_preview FROM cards c JOIN boards b ON b.id=c.board_id LEFT JOIN projects p ON p.id=b.project_id LEFT JOIN note_blocks nb ON ?='note_block' AND nb.note_id=c.id AND nb.block_id=? WHERE c.id=CASE WHEN ?='note_block' THEN nb.note_id ELSE ? END AND (?<>'note_block' OR nb.block_id IS NOT NULL) LIMIT 1`, targetType, targetID, targetType, targetID, targetType).Scan(&id, &title, &content, &cardType, &lifecycle, &deleted, &noteArchived, &kanbanID, &projectID, &kanbanStatus, &projectArchived, &projectDeleted, &blockID, &blockPreview)
+	// Resolve the ID independently of the outer join so SQLite can seek
+	// directly into both branches of the cards view.
+	err := repository.db.QueryRow(`SELECT c.id,c.title,c.content,c.card_type,c.lifecycle_status,c.deleted_at,c.note_archived_at,b.id,COALESCE(b.project_id,''),b.status,p.archived_at,p.deleted_at,nb.block_id,nb.text_preview FROM cards c JOIN boards b ON b.id=c.board_id LEFT JOIN projects p ON p.id=b.project_id LEFT JOIN note_blocks nb ON ?='note_block' AND nb.note_id=c.id AND nb.block_id=?
+		WHERE c.id=CASE WHEN ?='note_block' THEN (SELECT note_id FROM note_blocks WHERE block_id=?) ELSE ? END
+		AND (?<>'note_block' OR nb.block_id IS NOT NULL) LIMIT 1`, targetType, targetID, targetType, targetID, targetID, targetType).Scan(&id, &title, &content, &cardType, &lifecycle, &deleted, &noteArchived, &kanbanID, &projectID, &kanbanStatus, &projectArchived, &projectDeleted, &blockID, &blockPreview)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -219,6 +264,18 @@ func (repository *Repository) ResolveReferenceTarget(targetType, targetID string
 }
 
 func (repository *Repository) SetCardReference(cardID, targetType, targetID string, add bool) (bool, error) {
+	return repository.SetCardReferenceCommand("", cardID, targetType, targetID, add, "")
+}
+
+func (repository *Repository) SetCardReferenceCommand(commandID string, cardID, targetType, targetID string, add bool, kind string) (bool, error) {
+	switch kind {
+	case "", "inline", "embed", "supporting_note", "outcome_note", "related":
+	default:
+		return false, ErrInvalidReference
+	}
+	if add && (kind == "supporting_note" || kind == "outcome_note") && targetType == "card" {
+		return false, ErrInvalidReference
+	}
 	if !repository.writable || cardID == "" || targetID == "" || !validReferenceTarget(targetType) {
 		return false, ErrInvalidReference
 	}
@@ -226,12 +283,19 @@ func (repository *Repository) SetCardReference(cardID, targetType, targetID stri
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer tx.Rollback()
+	receipt, err := beginReceipt(tx, commandID, "SetCardReference", cardID, targetType, targetID, add, kind)
+	if err != nil || receipt.replay {
+		return receipt.replay, err
+	}
 	var cardType string
 	if err = tx.QueryRow(`SELECT card_type FROM cards WHERE id=? AND deleted_at IS NULL AND lifecycle_status='normal'`, cardID).Scan(&cardType); err != nil || cardType != "task" {
 		return false, ErrInvalidReference
 	}
 	if add {
+		if kind == "" {
+			kind = "inline"
+		}
 		var exists bool
 		if targetType == "note_block" {
 			err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM note_blocks WHERE block_id=?)`, targetID).Scan(&exists)
@@ -241,18 +305,60 @@ func (repository *Repository) SetCardReference(cardID, targetType, targetID stri
 		if err != nil || !exists {
 			return false, ErrInvalidReference
 		}
-		_, err = tx.Exec(`INSERT OR IGNORE INTO entity_references(source_type,source_id,source_note_id,target_type,target_id,reference_kind,created_at) VALUES('card',?,NULL,?,?,'inline',?)`, cardID, targetType, targetID, time.Now().UTC().Format(time.RFC3339Nano))
+		_, err = tx.Exec(`INSERT OR IGNORE INTO entity_references(source_type,source_id,source_note_id,target_type,target_id,reference_kind,created_at) VALUES('card',?,NULL,?,?,?,?)`, cardID, targetType, targetID, kind, time.Now().UTC().Format(time.RFC3339Nano))
 	} else {
-		_, err = tx.Exec(`DELETE FROM entity_references WHERE source_type='card' AND source_id=? AND target_type=? AND target_id=?`, cardID, targetType, targetID)
+		_, err = tx.Exec(`DELETE FROM entity_references WHERE source_type='card' AND source_id=? AND target_type=? AND target_id=? AND (?='' OR reference_kind=?)`, cardID, targetType, targetID, kind, kind)
 	}
 	if err != nil {
 		return false, fmt.Errorf("set reference: %w", err)
 	}
+	for _, relation := range []string{"supporting_note", "outcome_note", "related"} {
+		if relation == kind || (!add && kind == "") {
+			if err = syncCardRelationTx(tx, cardID, targetType, targetID, relation, add); err != nil {
+				return false, err
+			}
+		}
+	}
 	if _, err = tx.Exec(`UPDATE cards SET reference_count=(SELECT COUNT(*) FROM entity_references WHERE source_type='card' AND source_id=?) WHERE id=?`, cardID, cardID); err != nil {
 		return false, err
 	}
-	if err = tx.Commit(); err != nil {
-		return false, err
+	return receipt.commit(tx)
+}
+
+// Semantic relations are shared entities. Keep a peer's existing identity
+// when reviving a tombstone, even if it predates the deterministic ID.
+func syncCardRelationTx(tx *sql.Tx, source, targetType, target, kind string, add bool) error {
+	var id, created string
+	var revision, version int64
+	var deleted sql.NullString
+	err := tx.QueryRow(`SELECT id,created_at,sync_revision,record_version,deleted_at FROM card_relations
+ WHERE source_card_id=? AND target_type=? AND target_id=? AND relation_kind=?`, source, targetType, target, kind).Scan(&id, &created, &revision, &version, &deleted)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	op := "patch"
+	var tombstone any
+	if !add {
+		tombstone = now
 	}
-	return true, nil
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if !add {
+			return nil
+		}
+		op = "upsert"
+		id = "relation-v1:" + source + ":" + targetType + ":" + target + ":" + kind
+		created = now
+		_, err = tx.Exec(`INSERT INTO card_relations(id,source_card_id,target_type,target_id,relation_kind,created_at,updated_at)
+ VALUES(?,?,?,?,?,?,?)`, id, source, targetType, target, kind, created, now)
+	case err != nil:
+		return err
+	case add != deleted.Valid:
+		return nil
+	default:
+		_, err = tx.Exec(`UPDATE card_relations SET deleted_at=?,updated_at=?,record_version=record_version+1 WHERE id=?`, tombstone, now, id)
+	}
+	if err != nil {
+		return err
+	}
+	return enqueueGenericSync(tx, "card_relation", id, op, map[string]any{"sourceCardId": source, "targetType": targetType, "targetId": target,
+		"relationKind": kind, "deletedAt": tombstone, "createdAt": created, "updatedAt": now}, revision, version+1)
 }

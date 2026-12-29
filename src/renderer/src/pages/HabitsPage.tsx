@@ -1,14 +1,23 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { CheckOutlined, DownOutlined, PlusOutlined } from '../components/icons/Glyph'
+import { useFloatingMenu } from '../hooks/useContextMenuPosition'
+import { subscribeEntities } from '../platform/entitySubscriptions'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { DownOutlined, PlusOutlined } from '../components/icons/Glyph'
 import { createPortal } from 'react-dom'
 import type { HabitCheckin, HabitInput, HabitKind, HabitPage, HabitStatisticsRange, HabitWithStats, Project } from '../../../shared/types'
 import { formatLocalized, localize, localizeGeneratedName } from '../contexts/LanguageContext'
-import { workspaceRepository } from '../platform/electronWorkspaceRepository'
+import { captureWorkspaceGuard, workspaceRepository } from '../platform/electronWorkspaceRepository'
 import { TagProjectFilter } from '../features/boards/BoardComponents'
 import { MoreIcon } from '../components/icons/AppIcons'
 import { showAppConfirm } from '../components/feedback/AppDialogPopover'
+import { HabitDayPicker } from '../features/habits/HabitDayPicker'
+import { HabitDay } from '../features/habits/HabitDay'
+import { readHabitPreferences, writeHabitPreferences, type HabitPreferences, type HabitFilter } from '../platform/habitPreferences'
 
-const DAY_MS = 86_400_000
+const addDays = (date: Date, offset: number) => {
+  const result = new Date(date)
+  result.setDate(result.getDate() + offset)
+  return result
+}
 const keyOf = (date: Date): string => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 const startOfWeek = (date: Date): Date => { const result = new Date(date); result.setHours(0, 0, 0, 0); result.setDate(result.getDate() - result.getDay()); return result }
 const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6]
@@ -29,21 +38,8 @@ function HabitManagementMenu({ habit, onEdit, onArchive, onDelete }: {
   onDelete: () => void
 }): React.JSX.Element {
   const triggerRef = useRef<HTMLButtonElement | null>(null)
-  const menuRef = useRef<HTMLDivElement | null>(null)
   const [open, setOpen] = useState(false)
-  const [position, setPosition] = useState({ left: 8, top: 8 })
-
-  useLayoutEffect(() => {
-    if (!open || !triggerRef.current || !menuRef.current) return
-    const trigger = triggerRef.current.getBoundingClientRect()
-    const menu = menuRef.current.getBoundingClientRect()
-    setPosition({
-      left: Math.max(8, Math.min(window.innerWidth - menu.width - 8, trigger.right - menu.width)),
-      top: trigger.bottom + menu.height + 7 <= window.innerHeight - 8
-        ? trigger.bottom + 7
-        : Math.max(8, trigger.top - menu.height - 7)
-    })
-  }, [open])
+  const menuRef = useFloatingMenu<HTMLElement>(open ? triggerRef : null, 'end', 'below')
 
   useEffect(() => {
     if (!open) return
@@ -65,7 +61,7 @@ function HabitManagementMenu({ habit, onEdit, onArchive, onDelete }: {
       onClick={() => setOpen((value) => !value)} title={localize('习惯管理', 'Habit management')} aria-label={localize('习惯管理', 'Habit management')}>
       <MoreIcon />
     </button>
-    {open && createPortal(<section ref={menuRef} className="card-management-popover habit-management-popover app-floating-menu" style={position}
+    {open && createPortal(<section ref={menuRef} className="card-management-popover habit-management-popover app-floating-menu"
       role="menu" aria-label={localize('习惯管理', 'Habit management')} onPointerDown={(event) => event.stopPropagation()}>
       <button type="button" className="card-management-menu-item" onClick={() => { setOpen(false); onEdit() }}>{localize('编辑习惯', 'Edit habit')}</button>
       <div className="card-management-lifecycle-actions">
@@ -89,9 +85,9 @@ function HabitStatisticsRangeMenu({ value, onChange }: {
   onChange: (value: HabitStatisticsRange) => void
 }): React.JSX.Element {
   const triggerRef = useRef<HTMLButtonElement | null>(null)
-  const menuRef = useRef<HTMLDivElement | null>(null)
   const [open, setOpen] = useState(false)
-  const [position, setPosition] = useState({ left: 8, top: 8, width: 142 })
+  const menuRef = useFloatingMenu<HTMLDivElement>(open ? triggerRef : null, 'start', 'below')
+  const [width, setWidth] = useState(142)
   const options: Array<{ value: HabitStatisticsRange; label: string }> = [
     { value: 'all', label: localize('历史累计', 'All time') },
     { value: '7d', label: localize('近7天', 'Last 7 days') },
@@ -108,16 +104,16 @@ function HabitStatisticsRangeMenu({ value, onChange }: {
       if (!triggerRef.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false)
     }
     const closeOnEscape = (event: KeyboardEvent): void => { if (event.key === 'Escape') setOpen(false) }
-    const closeOnViewportChange = (): void => setOpen(false)
+    const closeOnViewportChange = (event: Event): void => {
+      if (!menuRef.current?.contains(event.target as Node)) setOpen(false)
+    }
     document.addEventListener('pointerdown', close, true)
     document.addEventListener('keydown', closeOnEscape, true)
     document.addEventListener('scroll', closeOnViewportChange, true)
-    window.addEventListener('resize', closeOnViewportChange)
     return () => {
       document.removeEventListener('pointerdown', close, true)
       document.removeEventListener('keydown', closeOnEscape, true)
       document.removeEventListener('scroll', closeOnViewportChange, true)
-      window.removeEventListener('resize', closeOnViewportChange)
     }
   }, [open])
 
@@ -125,12 +121,7 @@ function HabitStatisticsRangeMenu({ value, onChange }: {
     if (open) { setOpen(false); return }
     const rect = triggerRef.current?.getBoundingClientRect()
     if (!rect) return
-    const width = Math.max(142, rect.width)
-    setPosition({
-      left: Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - width - 8)),
-      top: rect.bottom,
-      width
-    })
+    setWidth(Math.max(142, rect.width))
     setOpen(true)
   }
 
@@ -140,7 +131,7 @@ function HabitStatisticsRangeMenu({ value, onChange }: {
       <span>{selectedLabel}</span><DownOutlined aria-hidden="true" />
     </button>
     {open && createPortal(<div ref={menuRef} className="habit-statistics-range-popover app-floating-menu app-floating-menu-portal"
-      style={position} role="menu" aria-label={localize('统计时间范围', 'Statistics range')}
+      style={{ width }} role="menu" aria-label={localize('统计时间范围', 'Statistics range')}
       onPointerDown={(event) => event.stopPropagation()}>
       {options.map((option) => <button type="button" role="menuitemradio" aria-checked={option.value === value}
         className={option.value === value ? 'selected' : ''} key={option.value} onClick={() => { onChange(option.value); setOpen(false) }}>
@@ -150,17 +141,50 @@ function HabitStatisticsRangeMenu({ value, onChange }: {
   </span>
 }
 
-export default function HabitsPage({ projects, projectFilter, focused, onProjectIdsChange, habitView, onHabitViewChange, habitStatisticsRange, onHabitStatisticsRangeChange }: {
+export default function HabitsPage({ allowFutureHabitCheckins, onFutureHabitCheckinsChange, recordAction, projects, projectFilter, focused, onProjectIdsChange, habitView, onHabitViewChange, habitStatisticsRange, onHabitStatisticsRangeChange }: {
   projects: Project[]
   projectFilter: import('../domain/projectFilter').ProjectFilterScope
   focused: boolean
   onProjectIdsChange: (value: Set<string>) => void
+  allowFutureHabitCheckins: boolean
+  onFutureHabitCheckinsChange: (enabled: boolean) => void
   habitView: 'week' | 'month'
   onHabitViewChange: (value: 'week' | 'month') => void
+  recordAction: import('../hooks/useUndoRedo').UseUndoRedoResult['recordAction']
   habitStatisticsRange: HabitStatisticsRange
   onHabitStatisticsRangeChange: (value: HabitStatisticsRange) => void
 }): React.JSX.Element {
-  const [anchor, setAnchor] = useState(() => startOfWeek(new Date()))
+  const [anchor, setAnchor] = useState(() => habitView === 'week' ? startOfWeek(new Date()) : new Date())
+  const [today, setToday] = useState(() => keyOf(new Date()))
+  const [preferences, setPreferences] = useState<HabitPreferences>({ key: '', order: [], filter: 'open' })
+  const [loadedRange, setLoadedRange] = useState('')
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [futureTap, setFutureTap] = useState(0)
+  useEffect(() => {
+    if (!futureTap) return
+    const timeout = window.setTimeout(() => setFutureTap(0), 2300)
+    return () => window.clearTimeout(timeout)
+  }, [futureTap])
+  const [saving, setSaving] = useState(false)
+  const version = useRef(0)
+  const dragging = useRef('')
+  const [resetInput, setResetInput] = useState<Record<string, number>>({})
+  useEffect(() => {
+    let active = true
+    void readHabitPreferences().then(prefs => { if (active) setPreferences(prefs) }).catch(() => {
+      if (active) setNotice(localize('未能读取显示偏好', 'Could not load display preferences'))
+    })
+    const refresh = () => setToday(keyOf(new Date()))
+    const timer = window.setInterval(refresh, 30000)
+    window.addEventListener('focus', refresh)
+    return () => { active = false; window.clearInterval(timer); window.removeEventListener('focus', refresh) }
+  }, [])
+  const changePreferences = (patch: Partial<Pick<HabitPreferences, 'order' | 'filter'>>) => {
+    const next = { ...preferences, ...patch }
+    setPreferences(next)
+    try { writeHabitPreferences(next) } catch { setNotice(localize('未能保存显示偏好', 'Could not save display preferences')) }
+  }
   const [page, setPage] = useState<HabitPage>({ habits: [], checkins: [] })
   const [loading, setLoading] = useState(true)
   const [editing, setEditing] = useState<string | 'new' | null>(null)
@@ -169,36 +193,97 @@ export default function HabitsPage({ projects, projectFilter, focused, onProject
   const [savingCheckins, setSavingCheckins] = useState<Set<string>>(() => new Set())
   const pageRequestGenerationRef = useRef(0)
   const days = useMemo(() => habitView === 'week'
-    ? ALL_DAYS.map((offset) => new Date(anchor.getTime() + offset * DAY_MS))
+    ? ALL_DAYS.map((offset) => addDays(anchor, offset))
     : Array.from({ length: new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0).getDate() }, (_, index) =>
       new Date(anchor.getFullYear(), anchor.getMonth(), index + 1)), [anchor, habitView])
   const monthLeadingDays = habitView === 'month' ? days[0].getDay() : 0
   const start = keyOf(days[0])
   const end = keyOf(days[days.length - 1])
-  const statisticsEnd = end
+  const statisticsEnd = end < today ? end : today
   const { selectedIds: selectedProjectIds, queryIds } = projectFilter
   const allProjectsSelected = !focused && projects.length > 0 && selectedProjectIds.size === projects.length
   const queryProjectIds = useMemo(() => allProjectsSelected ? [] : [...queryIds].sort(), [allProjectsSelected, queryIds])
+  const rangeKey = JSON.stringify([start, end, queryProjectIds])
   const reload = useCallback(() => {
     const generation = ++pageRequestGenerationRef.current
     setLoading(true)
+    setLoadFailed(false)
     void workspaceRepository.loadHabitPage(start, end, queryProjectIds, habitStatisticsRange, statisticsEnd).then((latest) => {
-      if (generation === pageRequestGenerationRef.current) setPage(latest)
+      if (generation === pageRequestGenerationRef.current) {
+        setPage(latest)
+        setLoadedRange(rangeKey)
+      }
+    }).catch(() => {
+      if (generation === pageRequestGenerationRef.current) setLoadFailed(true)
     }).finally(() => { if (generation === pageRequestGenerationRef.current) setLoading(false) })
-  }, [end, habitStatisticsRange, queryProjectIds, start, statisticsEnd])
-  useEffect(reload, [reload])
+  }, [end, habitStatisticsRange, queryProjectIds, start, statisticsEnd, rangeKey])
   useEffect(() => {
-    const refreshCommittedHabits = (event: Event): void => {
-      const changes = (event as CustomEvent<import('../../../shared/types').RemoteEntityChange[]>).detail || []
-      if (changes.some((change) => change.entityType === 'habit' || change.entityType === 'habit_checkin')) reload()
+    reload()
+    const pending = new Set<string>()
+    let timer: number | undefined
+    let running = false
+    let active = true
+    const flush = async () => {
+      if (!active || running || !pending.size) return
+      if (pending.size > 1) {
+        pending.clear()
+        reload()
+        return
+      }
+      const [id] = pending
+      pending.clear()
+      const generation = pageRequestGenerationRef.current
+      running = true
+      try {
+        const latest = await workspaceRepository.loadHabitPage(start, end, queryProjectIds, habitStatisticsRange, statisticsEnd, id)
+        if (!active || generation !== pageRequestGenerationRef.current || pending.has(id)) return
+        const updated = latest.habits.find(h => h.id === id)
+        if (!updated) { reload(); return }
+        setPage(previous => ({
+          habits: previous.habits.map(h => h.id === id ? updated : h),
+          checkins: [...previous.checkins.filter(c => c.habitId !== id), ...latest.checkins.filter(c => c.habitId === id)]
+        }))
+      } catch {
+        if (active && generation === pageRequestGenerationRef.current) setLoadFailed(true)
+      } finally {
+        running = false
+        if (active && pending.size) timer = window.setTimeout(flush, 100)
+      }
     }
-    window.addEventListener('yishankanban:entities-changed', refreshCommittedHabits)
-    return () => window.removeEventListener('yishankanban:entities-changed', refreshCommittedHabits)
-  }, [reload])
+    const unsubscribe = subscribeEntities(['habit', 'habit_checkin'], changes => {
+      window.clearTimeout(timer)
+      if (changes.some(change => change.entityType === 'habit')) {
+        pending.clear()
+        reload()
+        return
+      }
+      for (const change of changes) {
+        if (change.entityType === 'habit_checkin') pending.add(change.entityId.replace(/:\d{4}-\d{2}-\d{2}$/, ''))
+      }
+      timer = window.setTimeout(flush, 100)
+    })
+    return () => { active = false; unsubscribe(); window.clearTimeout(timer); pageRequestGenerationRef.current++ }
+  }, [reload, start, end, queryProjectIds, habitStatisticsRange, statisticsEnd])
   const checkins = useMemo(() => new Map(page.checkins.map((item) => [`${item.habitId}:${item.date}`, item])), [page.checkins])
-  const visibleHabits = useMemo(() => queryIds.size && !allProjectsSelected
-    ? page.habits.filter((habit) => Boolean(habit.projectId && queryIds.has(habit.projectId)))
-    : page.habits, [allProjectsSelected, page.habits, queryIds])
+  const visibleHabits = useMemo(() => {
+    const ranks = new Map(preferences.order.map((id, index) => [id, index]))
+    return page.habits.filter(h => {
+      if (queryIds.size && !allProjectsSelected && (!h.projectId || !queryIds.has(h.projectId))) return false
+      const status = h.startDate > today ? 'upcoming' : h.endDate && h.endDate < today ? 'ended' : 'active'
+      return preferences.filter === 'all' || (preferences.filter === 'open' ? status !== 'ended' : status === preferences.filter)
+    }).sort((a, b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity))
+  }, [allProjectsSelected, page.habits, queryIds, preferences, today])
+  const reorder = (target: string) => {
+    const ids = visibleHabits.map(h => h.id)
+    const from = ids.indexOf(dragging.current)
+    const to = ids.indexOf(target)
+    if (from < 0 || to < 0 || from === to) return
+    ids.splice(to, 0, ...ids.splice(from, 1))
+    const visible = new Set(ids)
+    const order = [...new Set([...preferences.order, ...ids])]
+    let index = 0
+    changePreferences({ order: order.map(id => visible.has(id) ? ids[index++] : id) })
+  }
   const scheduled = (habit: HabitWithStats, date: Date): boolean => {
     const key = keyOf(date)
     return key >= habit.startDate && (!habit.endDate || key <= habit.endDate)
@@ -209,18 +294,19 @@ export default function HabitsPage({ projects, projectFilter, focused, onProject
     return hint && <span className="habit-schedule-hint">{hint}</span>
   }
   const scheduleHint = (habit: HabitWithStats): string | null => {
-    if (days.some(date => scheduled(habit, date) || checkins.has(`${habit.id}:${keyOf(date)}`))) return null
+    if (days.some(date => scheduled(habit, date) || checkins.get(`${habit.id}:${keyOf(date)}`)?.value)) return null
     if (habit.startDate > end) return formatLocalized('尚未开始 · {date} 起打卡', 'Starts on {date}', { date: habit.startDate })
     if (habit.endDate && habit.endDate < start) return formatLocalized('已于 {date} 结束', 'Ended on {date}', { date: habit.endDate })
 
     const message = habitView === 'week'
-      ? localize('本周无打卡安排', 'No check-ins scheduled this week')
-      : localize('本月无打卡安排', 'No check-ins scheduled this month')
+      ? localize('本周无需打卡', 'No check-ins scheduled this week')
+      : localize('本月无需打卡', 'No check-ins scheduled this month')
     if (!habit.monthDays.length || habit.monthDays.length > 8) return message
     const dates = habit.monthDays.join(localize('、', ', '))
     return message + formatLocalized(' · 每月 {dates} 日打卡', ' · Monthly on days {dates}', { dates })
   }
   const beginEdit = (habit?: HabitWithStats): void => {
+    version.current = habit?.recordVersion ?? 0
     setEditing(habit?.id || 'new')
     setSaveError('')
     const defaultProjectId = !allProjectsSelected && selectedProjectIds.size ? [...selectedProjectIds].sort()[0] : null
@@ -228,44 +314,59 @@ export default function HabitsPage({ projects, projectFilter, focused, onProject
       color: habit.color, weekdays: habit.weekdays, monthDays: habit.monthDays, startDate: habit.startDate, endDate: habit.endDate, projectId: habit.projectId } : defaultInput(defaultProjectId))
   }
   const save = (): void => {
-    if (!draft.title.trim() || (!draft.weekdays.length && !draft.monthDays.length) || draft.kind === 'duration' && !draft.unit.trim()) return
+    if (saving || !draft.startDate || (draft.endDate && draft.endDate < draft.startDate) || !draft.title.trim() || (!draft.weekdays.length && !draft.monthDays.length) || draft.kind === 'duration' && !draft.unit.trim()) return
     setSaveError('')
-    const operation = editing === 'new' ? workspaceRepository.createHabit(draft) : workspaceRepository.updateHabit(editing as string, draft)
-    void operation.then(() => { setEditing(null) }).catch(() => {
-      setSaveError(localize('保存失败，请重试', 'Could not save the habit. Please try again.'))
-    })
+    if (editing !== 'new' && page.habits.find(h => h.id === editing)?.recordVersion !== version.current) {
+      setSaveError(localize('习惯已变更，请重新打开编辑', 'This habit changed. Reopen it to edit.'))
+      return
+    }
+    setSaving(true)
+    const operation = editing === 'new' ? workspaceRepository.createHabit(draft) : workspaceRepository.updateHabit(editing as string, draft, version.current)
+    void operation.then(() => { setEditing(null) }).catch((error: unknown) => {
+      if (/3 个活跃习惯|3 active habits/.test(String(error))) {
+        setSaveError(localize('免费版每个工作空间最多支持 3 个活跃习惯。可先归档一个习惯。', 'The free edition supports 3 active habits per workspace. Archive a habit to make room.'))
+        return
+      }
+      setSaveError(localize('保存失败，请重试。若其他设备已修改，请重新打开编辑。', 'Could not save. Retry or reopen if the habit changed elsewhere.'))
+      reload()
+    }).finally(() => setSaving(false))
   }
-  const toggleCheckin = (habit: HabitWithStats, date: Date): void => {
-    const key = keyOf(date)
-    if (!scheduled(habit, date)) return
-    const writeKey = `${habit.id}:${key}`
-    if (savingCheckins.has(writeKey)) return
-    const current = checkins.get(`${habit.id}:${key}`)
-    const nextValue = current?.completed ? 0 : habit.kind === 'boolean' ? 1 : Math.min(habit.targetValue, (current?.value || 0) + 1)
-    setSavingCheckins((value) => new Set(value).add(writeKey))
-    void workspaceRepository.setHabitCheckin(habit.id, key, nextValue).then((saved) => {
-      setPage((value) => ({ ...value, checkins: withCheckin(value.checkins, saved, habit.id, key) }))
-    }).catch((error) => console.error('保存习惯打卡失败', error))
-      .finally(() => setSavingCheckins((value) => {
-        const next = new Set(value); next.delete(writeKey); return next
-      }))
+  const saveCheckin = async (habitId: string, date: string, value: number): Promise<void> => {
+    const active = captureWorkspaceGuard()
+    const prior = checkins.get(`${habitId}:${date}`)
+    const before = prior?.value ?? 0
+    const note = prior?.note ?? ''
+    const target = prior?.targetAtCheckin ?? page.habits.find(item => item.id === habitId)?.targetValue
+    if (target == null) return
+    const saved = await workspaceRepository.setHabitCheckin(habitId, date, value, note, { value: before, note, target })
+    if (!active()) return
+    setPage(page => ({ ...page, checkins: withCheckin(page.checkins, saved, habitId, date) }))
+    if (before === saved.value) return
+    const after = saved.value
+    recordAction(after ? localize('习惯打卡', 'Record habit') : localize('取消打卡', 'Clear check-in'), { kind: 'habit', habitId, date, before, after, note, target }, [page.habits.find(item => item.id === habitId)?.title, date, before + ' → ' + after].filter(Boolean).join(' · '))
   }
-  const setDurationCheckin = (habit: HabitWithStats, date: Date, rawValue: string): void => {
-    if (!scheduled(habit, date)) return
-    const value = Math.max(0, Number(rawValue) || 0)
+  const submitCheckin = (habit: HabitWithStats, date: Date, value: number): void => {
     const key = keyOf(date)
     const writeKey = `${habit.id}:${key}`
-    if (savingCheckins.has(writeKey)) return
-    setSavingCheckins((current) => new Set(current).add(writeKey))
-    void workspaceRepository.setHabitCheckin(habit.id, key, value).then((saved) => {
-      setPage((pageValue) => ({ ...pageValue, checkins: withCheckin(pageValue.checkins, saved, habit.id, key) }))
-    }).catch((error) => console.error('保存习惯打卡失败', error))
-      .finally(() => setSavingCheckins((current) => {
-        const next = new Set(current); next.delete(writeKey); return next
-      }))
+    if (!scheduled(habit, date) || (!allowFutureHabitCheckins && key > today) || savingCheckins.has(writeKey) || (checkins.get(writeKey)?.value ?? 0) === value) return
+    setNotice('')
+    setSavingCheckins(current => new Set(current).add(writeKey))
+    void saveCheckin(habit.id, key, value).catch(() => {
+      setResetInput(old => ({ ...old, [writeKey]: (old[writeKey] ?? 0) + 1 }))
+      setNotice(formatLocalized('「{title}」{date} 打卡未保存，请重试', 'Could not save {title} for {date}. Try again.', { title: habit.title, date: key }))
+    }).finally(() => setSavingCheckins(current => {
+      const next = new Set(current)
+      next.delete(writeKey)
+      return next
+    }))
   }
   const weekdayNames = [localize('日', 'Sun'), localize('一', 'Mon'), localize('二', 'Tue'), localize('三', 'Wed'), localize('四', 'Thu'), localize('五', 'Fri'), localize('六', 'Sat')]
-  const kindLabel = (kind: HabitKind): string => kind === 'boolean' ? localize('每日一次', 'Once daily') : kind === 'count' ? localize('每日计数', 'Daily count') : localize('每日计量', 'Daily measurement')
+  const scheduleLabel = (habit: HabitWithStats) => {
+    const separator = localize('、', ', ')
+    if (habit.monthDays.length) return formatLocalized('每月 {days} 日', 'Monthly on {days}', { days: habit.monthDays.join(separator) })
+    if (habit.weekdays.length === 7) return localize('每天', 'Daily')
+    return formatLocalized('每周{days}', 'Weekly on {days}', { days: habit.weekdays.map(day => weekdayNames[day]).join(separator) })
+  }
   const measurementUnitLabel = (unit: string): string => unit === 'hour' ? localize('小时', 'hours') : unit === 'minute' ? localize('分钟', 'minutes') : unit
   const changeView = (value: 'week' | 'month'): void => {
     if (value === habitView) return
@@ -274,7 +375,7 @@ export default function HabitsPage({ projects, projectFilter, focused, onProject
     setAnchor(value === 'week' ? startOfWeek(current) : new Date(current.getFullYear(), current.getMonth(), 1))
   }
   const changeRange = (offset: -1 | 1): void => setAnchor((current) => {
-    if (habitView === 'week') return new Date(current.getTime() + offset * 7 * DAY_MS)
+    if (habitView === 'week') return addDays(current, offset * 7)
     return new Date(current.getFullYear(), current.getMonth() + offset, 1)
   })
   const returnToCurrentRange = (): void => {
@@ -287,7 +388,22 @@ export default function HabitsPage({ projects, projectFilter, focused, onProject
   return <>
     <header className="topbar page-top-region"><div className="topbar-title"><h1>{localize('习惯', 'Habits')}</h1></div></header>
     <section className="page-filter-region habit-toolbar">
-      <div className="habit-toolbar-left"><button className="habit-add-button" onClick={() => beginEdit()}><PlusOutlined />{localize('添加习惯', 'Add habit')}</button></div>
+      <div className="habit-toolbar-left"><button className="habit-add-button" disabled={saving} onClick={() => beginEdit()}><PlusOutlined />{localize('添加习惯', 'Add habit')}</button>
+        <select aria-label={localize('习惯状态', 'Habit status')} value={preferences.filter} onChange={event => changePreferences({ filter: event.target.value as HabitFilter })}>
+          <option value="open">{localize('未结束', 'Not ended')}</option>
+          <option value="active">{localize('进行中', 'Active')}</option>
+          <option value="upcoming">{localize('尚未开始', 'Upcoming')}</option>
+          <option value="ended">{localize('已结束', 'Ended')}</option>
+          <option value="all">{localize('全部', 'All')}</option>
+        </select>
+        <label className="habit-future-setting">
+          <input type="checkbox" checked={allowFutureHabitCheckins} onChange={event => {
+            setFutureTap(0)
+            onFutureHabitCheckinsChange(event.target.checked)
+          }} />
+          {localize('允许未来打卡', 'Allow future check-ins')}
+        </label>
+      </div>
       <div className="habit-toolbar-right"><nav className="calendar-range-switch" aria-label={localize('习惯范围', 'Habit range')}>
         <button type="button" className={habitView === 'week' ? 'active' : ''} aria-pressed={habitView === 'week'} onClick={() => changeView('week')}>{localize('本周', 'Week')}</button>
         <button type="button" className={habitView === 'month' ? 'active' : ''} aria-pressed={habitView === 'month'} onClick={() => changeView('month')}>{localize('本月', 'Month')}</button>
@@ -298,7 +414,11 @@ export default function HabitsPage({ projects, projectFilter, focused, onProject
         <TagProjectFilter projects={projects} selectedIds={selectedProjectIds} onChange={onProjectIdsChange} /></div>
     </section>
     <div className="habit-content page-content-region page-content-padded">
-      {editing && <section className="habit-editor themed-card-surface">
+      {editing && <section className="habit-editor themed-card-surface" inert={saving} onKeyDown={event => {
+        if (event.nativeEvent.isComposing) return
+        if (event.key === 'Escape') { event.stopPropagation(); setEditing(null) }
+        if (event.key === 'Enter' && event.target instanceof HTMLInputElement) { event.preventDefault(); save() }
+      }}>
         <input autoFocus value={draft.title} maxLength={100} placeholder={localize('习惯名称', 'Habit name')} onChange={(event) => setDraft({ ...draft, title: event.target.value })} />
         <select value={draft.kind} onChange={(event) => { const kind = event.target.value as HabitKind; setDraft({ ...draft, kind, targetValue: kind === 'boolean' ? 1 : draft.targetValue, unit: kind === 'count' ? '次' : kind === 'boolean' ? '' : draft.kind === 'duration' ? draft.unit : '' }) }}>
           <option value="boolean">{localize('每日一次', 'Once daily')}</option><option value="count">{localize('每日计数', 'Daily count')}</option><option value="duration">{localize('每日计量', 'Daily measurement')}</option>
@@ -308,33 +428,51 @@ export default function HabitsPage({ projects, projectFilter, focused, onProject
         <select value={draft.projectId || ''} onChange={(event) => setDraft({ ...draft, projectId: event.target.value || null })}><option value="">{localize('不关联项目', 'No project')}</option>{projects.map((project) => <option value={project.id} key={project.id}>{localizeGeneratedName(project.title, project.titleAutoGenerated)}</option>)}</select>
         <label className="habit-date-field"><span>{localize('开始', 'Start')}</span><input type="date" value={draft.startDate} onChange={(event) => setDraft({ ...draft, startDate: event.target.value })} /></label>
         <label className="habit-date-field"><span>{localize('结束', 'End')}</span><input type="date" min={draft.startDate} value={draft.endDate || ''} onChange={(event) => setDraft({ ...draft, endDate: event.target.value || null })} /></label>
-        <div className="habit-schedule-picker habit-weekday-picker"><span>{localize('每周', 'Weekly')}</span>{ALL_DAYS.map((day) => <button key={day} className={draft.weekdays.includes(day) ? 'active' : ''} onClick={() => setDraft({ ...draft, monthDays: [], weekdays: draft.weekdays.includes(day) ? draft.weekdays.filter((item) => item !== day) : [...draft.weekdays, day].sort() })}>{weekdayNames[day]}</button>)}</div>
-        <div className="habit-schedule-picker habit-monthday-picker"><span>{localize('每月', 'Monthly')}</span>{Array.from({ length: 31 }, (_, index) => index + 1).map((day) => <button key={day} className={draft.monthDays.includes(day) ? 'active' : ''} onClick={() => setDraft({ ...draft, weekdays: [], monthDays: draft.monthDays.includes(day) ? draft.monthDays.filter((item) => item !== day) : [...draft.monthDays, day].sort((a, b) => a - b) })}>{day}</button>)}</div>
-        <div className="habit-editor-actions">{saveError && <span className="habit-save-error" role="alert">{saveError}</span>}<button onClick={() => setEditing(null)}>{localize('取消', 'Cancel')}</button><button disabled={!draft.title.trim() || (!draft.weekdays.length && !draft.monthDays.length) || draft.kind === 'duration' && !draft.unit.trim() || Boolean(draft.endDate && draft.endDate < draft.startDate)} onClick={save}>{localize('保存', 'Save')}</button></div>
+        <HabitDayPicker weekdays={weekdayNames} selected={draft.weekdays}
+          onChange={weekdays => setDraft(current => ({ ...current, weekdays, monthDays: [] }))} />
+        <HabitDayPicker selected={draft.monthDays}
+          onChange={monthDays => setDraft(current => ({ ...current, weekdays: [], monthDays }))} />
+        <div className="habit-editor-actions">{saveError && <span className="habit-save-error" role="alert">{saveError}</span>}<button onClick={() => setEditing(null)}>{localize('取消', 'Cancel')}</button><button disabled={saving || !draft.startDate || !draft.title.trim() || (!draft.weekdays.length && !draft.monthDays.length) || draft.kind === 'duration' && !draft.unit.trim() || Boolean(draft.endDate && draft.endDate < draft.startDate)} onClick={save}>{localize('保存', 'Save')}</button></div>
       </section>}
-      <section className={`habit-grid ${habitView} themed-board-surface`} style={{ '--habit-days': days.length } as React.CSSProperties}>
+      <section className={`habit-grid ${habitView} themed-board-surface`}
+        onPointerDownCapture={event => {
+          // Disabled check-in controls still receive pointer events, but never click events.
+          if (event.button !== 0 || !(event.target instanceof Element)) return
+          if (event.target.closest('.habit-checkin.future, .habit-month-day-cell:has(.habit-checkin.future)')) {
+            setFutureTap(value => value + 1)
+          }
+        }} style={{ '--habit-days': days.length } as React.CSSProperties}>
         <header><span>{localize('习惯', 'Habit')}</span><div className="habit-date-grid">{habitView === 'month'
           ? ALL_DAYS.map((day) => <span className="habit-weekday-heading" key={day}>{weekdayNames[day]}</span>)
-          : days.map((date) => <time className={keyOf(date) === keyOf(new Date()) ? 'today' : ''} key={keyOf(date)}><b>{weekdayNames[date.getDay()]}</b><small>{date.getMonth() + 1}/{date.getDate()}</small></time>)}</div><span className="habit-statistics-heading">
+          : days.map((date) => <time className={keyOf(date) === today ? 'today' : ''} key={keyOf(date)}><b>{weekdayNames[date.getDay()]}</b><small>{date.getMonth() + 1}/{date.getDate()}</small></time>)}</div><span className="habit-statistics-heading">
             <HabitStatisticsRangeMenu value={habitStatisticsRange} onChange={onHabitStatisticsRangeChange} />
           </span></header>
-        {visibleHabits.map((habit) => <div className="habit-row" key={habit.id}>
-          <div className="habit-name"><i /><div><strong>{habit.title}</strong><small>{kindLabel(habit.kind)}{habit.kind !== 'boolean' ? ` · ${habit.targetValue}${habit.kind === 'count' ? localize('次', ' times') : measurementUnitLabel(habit.unit)}` : ''}</small></div>
-            <HabitManagementMenu habit={habit} onEdit={() => beginEdit(habit)}
-              onArchive={() => void workspaceRepository.archiveHabit(habit.id)}
-              onDelete={() => void workspaceRepository.deleteHabit(habit.id)} /></div>
+        {loadedRange === rangeKey && visibleHabits.map((habit) => <div className="habit-row" key={habit.id}
+          onDragOver={event => { if (dragging.current) event.preventDefault() }}
+          onDrop={event => { if (dragging.current) { event.preventDefault(); reorder(habit.id) } }}>
+          <div className="habit-name"><i /><div draggable onDragStart={event => {
+            dragging.current = habit.id
+            event.dataTransfer.effectAllowed = 'move'
+            event.dataTransfer.setData('application/x-habit-id', habit.id)
+          }} onDragEnd={() => { dragging.current = '' }}><strong>{habit.title}</strong><small>{scheduleLabel(habit)}{habit.kind !== 'boolean' ? ` · ${habit.targetValue}${habit.kind === 'count' ? localize('次', ' times') : measurementUnitLabel(habit.unit)}` : ''}</small></div>
+            <HabitManagementMenu habit={habit} onEdit={() => { if (!saving) beginEdit(habit) }}
+              onArchive={() => void workspaceRepository.archiveHabit(habit.id).catch(() => setNotice(localize('归档失败，请重试', 'Could not archive. Try again.')))}
+              onDelete={() => void workspaceRepository.deleteHabit(habit.id).catch(() => setNotice(localize('删除失败，请重试', 'Could not delete. Try again.')))} /></div>
           <div className="habit-date-grid">
             {renderScheduleHint(habit)}
-            {habitView === 'month' && Array.from({ length: monthLeadingDays }, (_, index) => <span className="habit-month-placeholder" key={`leading-${index}`} />)}{days.map((date) => { const key = keyOf(date); const active = scheduled(habit, date); const checkin = checkins.get(`${habit.id}:${key}`); return habit.kind === 'duration'
-            ? habitView === 'month'
-              ? <div className="habit-month-day-cell" key={`${key}:${checkin?.value ?? ''}`}><span className="habit-day-number">{date.getDate()}</span><input className={`habit-checkin habit-duration-input${checkin?.completed ? ' done' : ''}${active ? '' : ' off'}`} type="number" min="0" step="any" disabled={!active || savingCheckins.has(`${habit.id}:${key}`)} defaultValue={checkin?.value || ''} placeholder={active ? '0' : ''} aria-label={formatLocalized('{title}，{date}计量值', '{title}, measurement on {date}', { title: habit.title, date: key })} onBlur={(event) => setDurationCheckin(habit, date, event.currentTarget.value)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} /></div>
-              : <input key={`${key}:${checkin?.value ?? ''}`} className={`habit-checkin habit-duration-input${checkin?.completed ? ' done' : ''}${active ? '' : ' off'}`} type="number" min="0" step="any" disabled={!active || savingCheckins.has(`${habit.id}:${key}`)} defaultValue={checkin?.value || ''} placeholder={active ? '0' : ''} aria-label={formatLocalized('{title}，{date}计量值', '{title}, measurement on {date}', { title: habit.title, date: key })} onBlur={(event) => setDurationCheckin(habit, date, event.currentTarget.value)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />
-            : habitView === 'month'
-              ? <div className="habit-month-day-cell" key={key}><span className="habit-day-number">{date.getDate()}</span><button className={`habit-checkin${checkin?.completed ? ' done' : ''}${active ? '' : ' off'}`} disabled={!active || savingCheckins.has(`${habit.id}:${key}`)} onClick={() => toggleCheckin(habit, date)}><span className="habit-checkin-visual">{checkin?.completed ? <CheckOutlined /> : checkin?.value ? checkin.value : null}</span></button></div>
-              : <button key={key} className={`habit-checkin${checkin?.completed ? ' done' : ''}${active ? '' : ' off'}`} disabled={!active || savingCheckins.has(`${habit.id}:${key}`)} onClick={() => toggleCheckin(habit, date)}><span className="habit-checkin-visual">{checkin?.completed ? <CheckOutlined /> : checkin?.value ? checkin.value : null}</span></button> })}</div>
+            {habitView === 'month' && Array.from({ length: monthLeadingDays }, (_, index) => <span className="habit-month-placeholder" key={`leading-${index}`} />)}
+            {days.map(date => {
+              const key = keyOf(date)
+              const id = `${habit.id}:${key}`
+              const checkin = checkins.get(id)
+              return <HabitDay key={`${id}:${checkin?.value ?? ''}:${resetInput[id] ?? 0}`} date={key} today={today}
+                habit={habit} allowFuture={allowFutureHabitCheckins} scheduled={scheduled(habit, date)} month={habitView === 'month'} checkin={checkin}
+                saving={loadedRange !== rangeKey || loadFailed || savingCheckins.has(id)} onSave={value => submitCheckin(habit, date, value)} />
+            })}
+          </div>
           <div className="habit-stats">
             <span className="habit-stats-days">{formatLocalized('完成 {done}/{planned} 天', '{done}/{planned} days', { done: habit.statisticsCompletedDays, planned: habit.statisticsPlannedDays })}</span>
-            <b className="habit-stats-rate">{Math.round(habit.statisticsCompletionRate * 100)}%</b>
+            <b className="habit-stats-rate">{habit.statisticsPlannedDays ? Math.round(habit.statisticsCompletionRate * 100) + '%' : '—'}</b>
             <div className="habit-stats-progress" role="progressbar" aria-label={localize('习惯完成率', 'Habit completion rate')}
               aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(habit.statisticsCompletionRate * 100)}>
               <i style={{ width: `${Math.max(0, Math.min(100, habit.statisticsCompletionRate * 100))}%` }} />
@@ -343,9 +481,14 @@ export default function HabitsPage({ projects, projectFilter, focused, onProject
             {habit.kind === 'duration' && <div className="habit-stats-details"><span><small>{localize('总计量', 'Total')}</small><b>{Number(habit.statisticsTotalValue.toFixed(1))}<em>{measurementUnitLabel(habit.unit)}</em></b></span><span><small>{localize('日均', 'Daily')}</small><b>{Number(habit.statisticsAverageValue.toFixed(1))}<em>{measurementUnitLabel(habit.unit)}</em></b></span></div>}
           </div>
         </div>)}
-        {!loading && !visibleHabits.length && <div className="habit-empty"><strong>{page.habits.length ? localize('没有符合筛选条件的习惯', 'No habits match this filter') : localize('还没有习惯', 'No habits yet')}</strong><span>{page.habits.length ? localize('请选择其他项目或清除项目筛选', 'Choose another project or clear the project filter') : localize('添加一个习惯，然后从今天开始打卡', 'Add a habit and start checking in today')}</span></div>}
-        {loading && <div className="habit-empty">{localize('正在加载…', 'Loading…')}</div>}
+        {loadFailed && <div className="habit-empty" role="alert">{localize('无法加载习惯', 'Could not load habits')}<button onClick={reload}>{localize('重试', 'Retry')}</button></div>}
+        {!loading && !loadFailed && !visibleHabits.length && <div className="habit-empty"><strong>{page.habits.length ? localize('没有符合筛选条件的习惯', 'No habits match this filter') : localize('还没有习惯', 'No habits yet')}</strong><span>{page.habits.length ? localize('请调整习惯状态或项目筛选', 'Adjust the status or project filter') : localize('添加一个习惯，然后从今天开始打卡', 'Add a habit and start checking in today')}</span></div>}
+        {loading && (loadedRange !== rangeKey || !page.habits.length) && <div className="habit-empty">{localize('正在加载…', 'Loading…')}</div>}
       </section>
+      {futureTap > 0 && !notice && <div className="habit-notice habit-future-notice" role="status">
+        {localize('还没到这一天，暂时不能打卡', 'You can’t check in for a future date.')}
+      </div>}
+      {notice && <div className="habit-notice" role="alert">{notice}<button onClick={() => setNotice('')}>{localize('关闭', 'Dismiss')}</button></div>}
     </div>
   </>
 }

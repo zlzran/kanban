@@ -40,6 +40,10 @@ export function childPageStatuses(
   const statuses = (['waiting', 'staged', 'in_progress', 'done', 'abandoned'] as const)
     .filter((status) => filter[status] !== false)
   if (parent && cardTypeOf(parent) === 'recurrence_rule' && filter.in_progress && !statuses.includes('waiting')) {
+    // A paused or staged rule blocks all in-progress instances. Keep
+    // independently visible completed/staged rows in the SQL query.
+    const execution = executionStatusOf(parent)
+    if (execution === 'paused' || execution === 'staged') return statuses.filter(status => status !== 'in_progress')
     statuses.unshift('waiting')
   }
   return statuses

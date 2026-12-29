@@ -1,8 +1,31 @@
-import { expect, test } from './fixtures'
+import { expect, test, createTestProject } from './fixtures'
+
+test('card menu omits duplicate edits and keeps both delete controls', async ({ mainPage }) => {
+  await createTestProject(mainPage)
+  await mainPage.locator('.add-card').click()
+  const title = mainPage.getByRole('textbox', { name: '编辑卡片标题' })
+  await title.fill('卡片菜单精简')
+  await title.press('Enter')
+  const card = mainPage.locator('.card-item', { hasText: '卡片菜单精简' })
+  await card.hover()
+  await expect(card.locator('.content-action')).toBeVisible()
+  await expect(card.locator('.delete-card-action > button')).toBeVisible()
+  await card.getByRole('button', { name: '编辑卡片', exact: true }).click()
+  const menu = mainPage.locator('.card-management-popover')
+  await expect(menu.getByRole('button', { name: '删除卡片' })).toBeVisible()
+  await expect(menu.getByRole('button', { name: /^编辑(标题|内容)$/ })).toHaveCount(0)
+  const toggle = menu.getByText('时间与提醒', { exact: true })
+  const fields = menu.locator('.card-time-section')
+  await expect(fields).toBeHidden()
+  await toggle.click()
+  await expect(fields.locator('.card-time-row')).toHaveCount(2)
+  await expect(fields.locator('.card-reminder-settings')).toBeVisible()
+  await toggle.press('Enter')
+  await expect(fields).toBeHidden()
+})
 
 test('Edit details tooltip reflects the saved shortcut', async ({ mainPage }) => {
-  await mainPage.getByRole('button', { name: '添加项目' }).click()
-  await mainPage.getByRole('textbox', { name: '重命名项目' }).press('Enter')
+  await createTestProject(mainPage)
   await mainPage.locator('.add-card').click()
   const title = mainPage.getByRole('textbox', { name: '编辑卡片标题' })
   await title.fill('编辑提示测试')
@@ -17,10 +40,8 @@ test('Edit details tooltip reflects the saved shortcut', async ({ mainPage }) =>
   await expect(mainPage.locator('.global-hover-tooltip')).toHaveText('添加子卡片 · ⌘ ⌥ N')
   for (const [button, label] of [[edit, '编辑内容 · ⌘ ⇧ E'], [card.locator('.delete-card-action > button'), '删除 · Backspace']] as const) {
     await button.hover()
-    await expect.poll(() => button.evaluate(element => {
-      const style = getComputedStyle(element, '::after')
-      return style.opacity === '1' ? style.content : ''
-    })).toContain(label)
+    await expect(mainPage.getByRole('tooltip')).toHaveText(label)
+    expect(await button.evaluate(element => getComputedStyle(element, '::after').content)).toBe('none')
   }
 })
 
@@ -31,7 +52,7 @@ test('Command+N and Command+Shift+N create and persist sibling and child cards',
   })
 
   await mainPage.getByRole('button', { name: '添加项目' }).click()
-  const projectTitle = mainPage.getByRole('textbox', { name: '重命名项目' })
+  const projectTitle = mainPage.getByRole('textbox', { name: '项目名称' })
   await projectTitle.fill('快捷键测试')
   await projectTitle.press('Enter')
 
@@ -42,7 +63,13 @@ test('Command+N and Command+Shift+N create and persist sibling and child cards',
 
   const parentCard = mainPage.locator('.card-item', { hasText: '父卡片' })
   await expect(parentCard).toBeVisible()
-  await parentCard.click({ position: { x: 8, y: 8 } })
+  // The old (8, 8) point overlaps the status button and can complete the
+  // parent before the shortcut arrives. Select the card's top padding.
+  const selectParent = async () => {
+    await parentCard.click({ position: { x: 42, y: 2 } })
+    await expect(parentCard).toHaveClass(/status-in_progress/)
+  }
+  await selectParent()
   await expect(parentCard).toHaveClass(/current-page-focus/)
   await expect(parentCard.locator('.card-inline-display.title')).toBeVisible()
   await mainPage.keyboard.press('Meta+N')
@@ -54,7 +81,7 @@ test('Command+N and Command+Shift+N create and persist sibling and child cards',
   await expect(siblingCard).toHaveClass(/current-page-focus/)
   await expect(siblingCard.locator('.card-inline-display.title')).toBeVisible()
 
-  await parentCard.click({ position: { x: 8, y: 8 } })
+  await selectParent()
   await expect(parentCard).toHaveClass(/current-page-focus/)
   await mainPage.keyboard.press('Meta+Shift+N')
   await cardTitle.fill('子卡片')
@@ -63,8 +90,17 @@ test('Command+N and Command+Shift+N create and persist sibling and child cards',
   await expect(mainPage.getByText('移山看板渲染时出现错误')).toHaveCount(0)
   expect(rendererErrors.filter((message) => message.includes('Maximum update depth') || message.includes('React error #185'))).toEqual([])
 
+  const menuButton = parentCard.getByRole('button', { name: '编辑卡片', exact: true }).first()
+  await menuButton.click()
+  const modes = mainPage.getByRole('radiogroup', { name: '子卡片执行方式' })
+  await expect(modes.getByRole('radio')).toHaveCount(2)
+  const next = await modes.getByRole('radio', { name: '顺序' }).isChecked() ? '并行' : '顺序'
+  await modes.getByRole('radio', { name: next }).click()
+  await expect(modes.getByRole('radio', { name: next })).toBeChecked()
   await mainPage.reload()
   await expect(mainPage.getByText('父卡片', { exact: true })).toBeVisible()
   await expect(mainPage.getByText('同级卡片', { exact: true })).toBeVisible()
   await expect(mainPage.locator('.subcards-list').getByText('子卡片', { exact: true })).toBeVisible()
+  await menuButton.click()
+  await expect(modes.getByRole('radio', { name: next })).toBeChecked()
 })

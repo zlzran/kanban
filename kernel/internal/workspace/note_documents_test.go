@@ -64,7 +64,7 @@ func TestInlineImageSurvivesNoteRoundTrip(t *testing.T) {
 		t.Fatalf("bad index: %v %s %s %s %s", err, name, aliases, memo, parent)
 	}
 	image["id"] = "p"
-	if _, err = repo.SaveNoteDocument("dup", "note-1", 1, doc); !errors.Is(err, ErrInvalidTaskCard) {
+	if _, err = repo.SaveNoteDocument("duplicate-block", "note-1", 1, doc); !errors.Is(err, ErrInvalidTaskCard) {
 		t.Fatalf("duplicate id: %v", err)
 	}
 }
@@ -148,5 +148,42 @@ func createNoteFixture(t *testing.T, filename string) {
 	INSERT INTO metadata(key,value) VALUES('replica_id','replica-note');`)
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNoteExtensionRoundTripAndUnsafeOverwrite(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "extensions.sqlite")
+	createNoteFixture(t, filename)
+	r, err := OpenReadWrite(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	block := map[string]any{"id": "b", "type": "paragraph", "futureKey": "preserve", "metadata": map[string]any{"name": "Name", "futureMeta": "m"}, "content": []any{map[string]any{"type": "text", "text": "old"}}}
+	doc := map[string]any{"version": float64(1), "documentId": "note-1", "blocks": []any{block}, "futureRoot": true}
+	if _, err = r.SaveNoteDocument("extension-1", "note-1", 0, doc); err != nil {
+		t.Fatal(err)
+	}
+	delete(doc, "futureRoot")
+	delete(block, "futureKey")
+	delete(block, "metadata")
+	block["content"] = []any{map[string]any{"type": "text", "text": "new"}}
+	v, err := r.SaveNoteDocument("extension-2", "note-1", 1, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := v.Document.Document["blocks"].([]any)[0].(map[string]any)
+	if saved["futureKey"] != "preserve" || saved["metadata"].(map[string]any)["futureMeta"] != "m" || v.Document.Document["futureRoot"] != true {
+		t.Fatal(saved)
+	}
+	if _, err = r.db.Exec("UPDATE note_documents SET document_json=json_set(document_json,'$.blocks[0].type','future_block') WHERE note_id='note-1'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r.SaveNoteDocument("extension-3", "note-1", 2, doc); !errors.Is(err, ErrInvalidTaskCard) {
+		t.Fatal(err)
+	}
+	current, err := r.LoadNoteDocument("note-1")
+	if err != nil || current.Revision != 2 || current.Document["blocks"].([]any)[0].(map[string]any)["type"] != "future_block" {
+		t.Fatal(current, err)
 	}
 }

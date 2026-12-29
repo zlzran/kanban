@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"testing"
 )
@@ -15,7 +16,7 @@ func TestCalendarCardsAreRangeScopedPagedAndProjectFiltered(t *testing.T) {
 	}
 	_, err = db.Exec(`UPDATE cards SET available_at='2026-01-03T08:00:00Z',due_at='2026-01-03T09:00:00Z',updated_at='2026-01-03T08:00:00Z' WHERE id='root-1';
 		UPDATE cards SET available_at='2026-01-03T10:00:00Z',due_at='2026-01-03T11:00:00Z',updated_at='2026-01-03T10:00:00Z' WHERE id='root-2';
-		UPDATE cards SET available_at='2026-02-03T08:00:00Z',due_at='2026-02-03T09:00:00Z' WHERE id='root-3';
+		UPDATE cards SET board_id='system-inbox',available_at='2026-01-03T12:00:00Z',due_at='2026-01-03T13:00:00Z' WHERE id='root-3';
 		CREATE TABLE reminders(id TEXT PRIMARY KEY,card_id TEXT NOT NULL,anchor TEXT NOT NULL,
 			offset_minutes INTEGER NOT NULL,trigger_at TEXT NOT NULL,status TEXT NOT NULL,
 			created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
@@ -48,6 +49,13 @@ func TestCalendarCardsAreRangeScopedPagedAndProjectFiltered(t *testing.T) {
 	}
 	if second.Total != 1 || len(second.Cards) != 1 || second.Cards[0].ID != "root-1" || second.NextCursor != nil {
 		t.Fatalf("unexpected second calendar page: %#v", second)
+	}
+	query.Cursor = nil
+	query.Statuses = []string{"staged"}
+	query.ProjectIDs = []string{"__yishankanban_inbox__", "__no_visible_projects__"}
+	inbox, err := repository.LoadCalendarCards(query)
+	if err != nil || inbox.Total != 1 || len(inbox.Cards) != 1 || inbox.Cards[0].ID != "root-3" {
+		t.Fatalf("unexpected inbox calendar page: %#v, %v", inbox, err)
 	}
 }
 
@@ -97,7 +105,10 @@ func TestImportantAndTagPagesUseBoundedGlobalQueries(t *testing.T) {
 	}
 	_, err = db.Exec(`UPDATE cards SET flagged=1,updated_at='2026-01-03T09:00:00Z' WHERE id='root-1';
 		INSERT INTO card_tags VALUES ('root-1','tag-b');
-		INSERT INTO card_tags VALUES ('root-2','tag-a');`)
+		INSERT INTO card_tags VALUES ('root-2','tag-a');
+        INSERT INTO card_tags VALUES ('child-1','retired');
+        CREATE TABLE IF NOT EXISTS tags(id TEXT PRIMARY KEY,deleted_at TEXT);
+        INSERT INTO tags(id,deleted_at) VALUES('tag-a',NULL),('tag-b',NULL),('retired','2026-01-02');`)
 	_ = db.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -115,6 +126,40 @@ func TestImportantAndTagPagesUseBoundedGlobalQueries(t *testing.T) {
 		t.Fatalf("unexpected important page: %#v", important)
 	}
 	query := TagCardQuery{TagIDs: []string{"tag-a"}, ProjectIDs: []string{"project-a"}, Statuses: []string{"waiting", "in_progress"}, Now: "2026-01-03T12:00:00Z", Limit: 10}
+	large := query
+	large.TagIDs = nil
+	for i := 0; i < 1000; i++ {
+		large.TagIDs = append(large.TagIDs, fmt.Sprintf("absent-%d", i))
+	}
+	large.TagIDs = append(large.TagIDs, "tag-a")
+	large.Limit = 1
+	for _, grouped := range []bool{false, true} {
+		if grouped {
+			large.TagGroups = [][]string{large.TagIDs}
+			large.TagIDs = nil
+		}
+		page, e := repository.LoadTagCards(large)
+		if e != nil || len(page.Cards) != 1 || page.NextCursor == nil {
+			t.Fatalf("large query %v %v", page, e)
+		}
+		if n, e := repository.CountTagCards(large); e != nil || n != 2 {
+			t.Fatalf("large count %d %v", n, e)
+		}
+		large.Cursor = page.NextCursor
+		next, e := repository.LoadTagCards(large)
+		if e != nil || len(next.Cards) != 1 || next.Cards[0].ID == page.Cards[0].ID {
+			t.Fatalf("next %v %v", next, e)
+		}
+		large.Cursor = nil
+	}
+	usage := query
+	usage.TagIDs = nil
+	usage.TaggedOnly = true
+	usage.IncludeTagSetCounts = true
+	stats, e := repository.LoadTagCards(usage)
+	if e != nil || stats.Total != 2 || len(stats.TagSetCounts) != 2 {
+		t.Fatalf("usage %v %v", stats, e)
+	}
 	tagPage, err := repository.LoadTagCards(query)
 	if err != nil {
 		t.Fatal(err)
@@ -158,6 +203,27 @@ func TestImportantAndTagPagesUseBoundedGlobalQueries(t *testing.T) {
 	}
 	if len(excludedPage.Cards) != 1 || excludedPage.Cards[0].ID != "child-1" {
 		t.Fatalf("excluded tag groups must preserve cards without a category value: %#v", excludedPage)
+	}
+	query.TagIDs = nil
+	query.TaggedOnly = true
+	query.ExcludedTagGroups = [][]string{{"tag-b"}}
+	tagged, err := repository.LoadTagCards(query)
+	if err != nil || len(tagged.Cards) != 1 || tagged.Cards[0].ID != "root-2" {
+		t.Fatalf("tagged exclusion: %#v, %v", tagged, err)
+	}
+	if n, err := repository.CountTagCards(query); err != nil || n != 1 {
+		t.Fatalf("tagged exclusion count: %d, %v", n, err)
+	}
+	query.ExcludedTagGroups = nil
+	query.TaggedOnly = false
+	query.Untagged = true
+	page, err := repository.LoadTagCards(query)
+	if err != nil || len(page.Cards) != 1 || page.Cards[0].ID != "child-1" {
+		t.Fatalf("untagged cards: %#v, %v", page, err)
+	}
+	count, err = repository.CountTagCards(query)
+	if err != nil || count != 1 {
+		t.Fatalf("untagged count: %d, %v", count, err)
 	}
 }
 
@@ -241,11 +307,39 @@ func TestNowCardsBalanceUrgentImportantDueSoonAndLongOverdue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository, err := OpenReadOnly(filename)
+	repository, err := OpenReadWrite(filename)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer repository.Close()
+	if _, err = repository.db.Exec("CREATE TABLE IF NOT EXISTS app_state(key TEXT PRIMARY KEY,value_json TEXT,updated_at TEXT,record_version INTEGER DEFAULT 1)"); err != nil {
+		t.Fatal(err)
+	}
+	visible := true
+	q := NowCardQuery{ProjectIDs: []string{"project-a"}, Now: "2026-01-03T12:00:00Z", SmartVisible: &visible}
+	load := func() []string {
+		v, e := repository.LoadNowCards(q)
+		if e != nil || len(v.SmartIDs) == 0 {
+			t.Fatalf("smart query: %v %v", v.SmartIDs, e)
+		}
+		return v.SmartIDs
+	}
+	first := load()
+	if nowJSON(first) != nowJSON(load()) {
+		t.Fatal("unstable refresh")
+	}
+	q.BatchAction = &NowAction{"skip", first[0]}
+	if globalContainsString(load(), first[0]) {
+		t.Fatal("skip ignored")
+	}
+	q.BatchAction.Kind = "undo"
+	if nowJSON(first) != nowJSON(load()) {
+		t.Fatal("undo changed positions")
+	}
+	q.BatchAction = nil
+	q.Rotate = true
+	load()
+
 	page, err := repository.LoadNowCards(NowCardQuery{ProjectIDs: []string{"project-a"}, Now: "2026-01-03T12:00:00Z", Limit: 30})
 	if err != nil {
 		t.Fatal(err)
@@ -289,11 +383,18 @@ func TestProjectStatusCardsPreserveDerivedCountsAndStablePagination(t *testing.T
 
 	query := ProjectStatusCardQuery{
 		ProjectID: "project-a", Now: "2026-01-03T12:00:00Z",
-		MergeWaitingRepeats: true, Limit: 2,
+		MergeWaitingRepeats: true, IncludeTagSetCounts: true, Limit: 2,
 	}
 	first, err := repository.LoadProjectStatusCards(query)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var grouped int64
+	for _, group := range first.TagSetCounts {
+		grouped += group.Count
+	}
+	if grouped != 4 {
+		t.Fatalf("tag totals must include unloaded cards: %v", first.TagSetCounts)
 	}
 	wantCounts := map[string]int64{"waiting": 1, "staged": 1, "in_progress": 2, "done": 0, "abandoned": 0}
 	for status, want := range wantCounts {
@@ -313,7 +414,7 @@ func TestProjectStatusCardsPreserveDerivedCountsAndStablePagination(t *testing.T
 	if len(second.Cards) != 2 || second.Cards[0].ID != "child-1" || second.Cards[1].ID != "root-1" || second.NextCursor != nil {
 		t.Fatalf("unexpected second status page: %#v", second)
 	}
-	if second.Total != 4 || second.StatusCounts["waiting"] != 1 || second.StatusCounts["in_progress"] != 2 {
+	if len(second.TagSetCounts) != 0 || second.Total != 4 || second.StatusCounts["waiting"] != 1 || second.StatusCounts["in_progress"] != 2 {
 		t.Fatalf("later pages must retain full-query status totals: %#v", second)
 	}
 
@@ -354,5 +455,38 @@ func TestProjectStatusCardsCanQueryActiveNotes(t *testing.T) {
 	}
 	if page.Total != 1 || len(page.Cards) != 1 || page.Cards[0].ID != "root-1" {
 		t.Fatalf("active note query returned the wrong cards: %#v", page)
+	}
+}
+
+func TestBacklogSearchFiltersBeforePagination(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "backlog.sqlite")
+	createCardFixture(t, filename)
+	db, err := sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`INSERT INTO cards(id,title,content,board_id,created_at,updated_at)
+ SELECT 'query-'||n,CASE WHEN n=1 THEN 'AbC%_' ELSE 'ordinary' END,
+ CASE WHEN n=2 THEN 'abc%_' ELSE 'abc12' END,board_id,created_at,updated_at
+ FROM cards CROSS JOIN (SELECT 1 n UNION ALL SELECT 2 UNION ALL SELECT 3) WHERE id='root-1'`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenReadOnly(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	q := CalendarCardQuery{Unscheduled: true, BacklogSearch: " ABC%_ ", ProjectIDs: []string{"project-a"}, Statuses: []string{"waiting", "in_progress"}, Limit: 1, Now: "2026-01-02T12:00:00Z", RangeStart: "2026-01-01T00:00:00Z", RangeEnd: "2026-01-03T00:00:00Z"}
+	for i, want := range []string{"query-1", "query-2"} {
+		page, err := r.LoadCalendarCards(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Cards) != 1 || page.Cards[0].ID != want || (page.NextCursor == nil) != (i == 1) || (i == 0 && page.Total != 2) {
+			t.Fatalf("unexpected backlog page %d: %#v", i, page)
+		}
+		q.Cursor = page.NextCursor
 	}
 }

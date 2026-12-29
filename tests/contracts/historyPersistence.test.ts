@@ -1,3 +1,4 @@
+import { applyCardEdit, captureCardEdit, mergeTextEdit } from '../../src/renderer/src/domain/cardHistory'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { BoardState } from '../../src/shared/types'
@@ -7,6 +8,7 @@ import type { Board, BoardCard, CardTag, Project } from '../../src/shared/types'
 import { DEFAULT_FILTER } from '../../src/shared/constants'
 import {
   buildHistoryMutationBatch,
+  replayRows,
   preserveLaterHistoryPages,
   historyMutationBatchHasChanges,
   type HistoryPersistenceState
@@ -126,6 +128,33 @@ test('undo and redo never delete cards or kanbans loaded after the edit', () => 
     assert.equal(batch.permanentDeletes, undefined)
     assert.deepEqual(batch.cards.patches.map(item => item.cardId), ['edited'])
   }
+})
+
+test('bulk undo restores recurrence pause and ordinary card flags without reverting new instances', () => {
+  const rule = cardFixture({ id: 'rule', boardId: 'kanban', cardType: 'recurrence_rule', repeatEnabled: true })
+  const task = cardFixture({ id: 'task', boardId: 'kanban', flagged: false })
+  const before = state({ boards: [board([rule, task])] }) as BoardState
+  const paused = { ...rule, repeatPaused: true, repeatPausedAt: '2026-12-01T00:00:00Z' }
+  const after = { ...before, boards: [board([paused, { ...task, flagged: true }])] }
+  const command = captureCardEdit(before, after, buildHistoryMutationBatch(before, after))!
+  const instance = cardFixture({ id: 'instance', boardId: 'kanban', parentId: rule.id, generatedByRuleId: rule.id })
+  const live = { ...after, boards: [board([...after.boards[0].cards, instance])] }
+  const restored = applyCardEdit(live, command, true)
+  assert.deepEqual(restored.boards[0].cards, [rule, task, instance])
+  assert.deepEqual(applyCardEdit(restored, command, false), live)
+})
+
+test('background dispatch in the same render excludes only its own changes', () => {
+  const original = state() as BoardState
+  const edited = { ...original }
+  const refreshed = { ...edited }
+  const last = { ...refreshed }
+  const start = nextFrame({ state: null }, original)
+  const background = nextFrame(nextFrame(start, edited), refreshed, {}, true)
+  const edits = committedEdits(start, nextFrame(background, last))
+  assert.equal(edits.length, 2)
+  assert.equal(edits[0].after, edited)
+  assert.equal(edits[1].before, refreshed)
 })
 
 test('history skips unchanged card arrays and detects moves across kanbans', () => {
@@ -255,4 +284,67 @@ test('independent refreshes reuse membership across metadata edits and isolate s
     assert.equal(remoteOwners(['shared'])([other]).size, 0)
   }
   assert.equal(reads, 0)
+})
+
+test('card history owns only changed fields and preserves intervening unrelated edits', () => {
+  const row = cardFixture({ id: 'edited', boardId: 'kanban', title: 'A', content: 'Body', flagged: false })
+  const make = (patch: Partial<BoardCard>) => state({ boards: [board([{ ...row, ...patch }])] }) as BoardState
+  const edit = (a: BoardState, b: BoardState) => captureCardEdit(a, b, buildHistoryMutationBatch(a, b))!
+  const first = edit(make({}), make({ title: 'B' }))
+  assert.deepEqual(first.fields.get(row.id), { before: { title: 'A' }, after: { title: 'B' } })
+  assert.ok(mergeTextEdit(first, edit(make({ title: 'B' }), make({ title: 'C' }))))
+  assert.ok(!mergeTextEdit(first, edit(make({}), make({ flagged: true }))))
+  const live = make({ title: 'C', content: 'Later' })
+  const restored = applyCardEdit(live, first, true)
+  assert.equal(restored.boards[0].cards[0].title, 'A')
+  assert.equal(restored.boards[0].cards[0].content, 'Later')
+  assert.throws(() => applyCardEdit(make({ title: 'Remote' }), first, true), /HISTORY_CONFLICT/)
+  assert.throws(() => applyCardEdit({ ...live, boards: [] }, first, true), /HISTORY_CONFLICT/)
+})
+
+test('seeded mixed edits round trip through 10000 undo and redo operations', () => {
+  let seed = 257
+  let current = state({ boards: [board([cardFixture({ id: 'x', boardId: 'kanban' })])] }) as BoardState
+  const states = [current]
+  const commands = []
+  for (let i = 0; i < 10000; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    const row = current.boards[0].cards[0]
+    const patch = [{ title: 't' + i }, { content: 'c' + i }, { flagged: !row.flagged }, { tagIds: ['tag' + i] }][seed >>> 30]
+    const next = { ...current, boards: [board([{ ...row, ...patch }])] }
+    commands.push(captureCardEdit(current, next, buildHistoryMutationBatch(current, next))!)
+    states.push(next)
+    current = next
+  }
+  for (let i = commands.length - 1; i >= 0; i--) {
+    current = applyCardEdit(current, commands[i], true)
+    assert.deepEqual(current, states[i])
+  }
+  for (let i = 0; i < commands.length; i++) {
+    current = applyCardEdit(current, commands[i], false)
+    assert.deepEqual(current, states[i + 1])
+  }
+})
+
+test('metadata replay keeps later projects, rejects conflicting edits and retains focus', () => {
+  const a = project()
+  const b = { ...a, title: 'new' }
+  const extra = project('other')
+  const live = { ...b, focusMinutes: 17 }
+  assert.deepEqual(replayRows([live, extra], [b], [a], ['title']), [{ ...a, focusMinutes: 17 }, extra])
+  assert.throws(() => replayRows([{ ...live, title: 'remote' }], [b], [a], ['title']), /HISTORY_CONFLICT/)
+})
+
+test('compact move history restores parent and kanban without losing later edits', () => {
+  const row = cardFixture({ id: 'm', boardId: 'kanban' })
+  const moved = { ...row, boardId: 'second', parentId: 'p' }
+  const parent = cardFixture({ id: 'p', boardId: 'second' })
+  const before = state({ boards: [board([row]), board([parent], 'second')] }) as BoardState
+  const after = { ...before, boards: [board(), board([parent, moved], 'second')] }
+  const command = captureCardEdit(before, after, buildHistoryMutationBatch(before, after))!
+  assert.equal(command.fields.size, 1)
+  const live = { ...after, boards: [board(), board([parent, { ...moved, title: 'later' }], 'second')] }
+  const restored = applyCardEdit(live, command, true)
+  assert.deepEqual(restored.boards[0].cards, [{ ...row, title: 'later' }])
+  assert.deepEqual(applyCardEdit(restored, command, false), live)
 })

@@ -2,6 +2,7 @@ export type HabitKind = 'boolean' | 'count' | 'duration'
 export type HabitStatisticsRange = 'all' | '7d' | '30d' | '90d' | '1y'
 
 export interface Habit {
+  recordVersion: number
   id: string
   title: string
   kind: HabitKind
@@ -18,7 +19,15 @@ export interface Habit {
   updatedAt: string
 }
 
+/** Transient precondition for an edit. Never persisted or synchronized. */
+export interface HabitCheckinExpectation {
+  value: number
+  note: string
+  target: number
+}
+
 export interface HabitCheckin {
+  targetAtCheckin: number | null
   habitId: string
   date: string
   value: number

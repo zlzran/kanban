@@ -1,8 +1,9 @@
 import { mergeAttributes, Node } from '@tiptap/core'
+import { subscribeEntities } from '../../platform/entitySubscriptions'
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReferenceTargetLocation } from '../../../../shared/types'
-import { localize } from '../../contexts/LanguageContext'
+import { localize, localizeGeneratedName, localizeLocationPath } from '../../contexts/LanguageContext'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
 import { navigateToReference } from './referenceNavigation'
 import { NoteReferencePicker } from './NoteReferencePicker'
@@ -32,13 +33,9 @@ function EntityReferenceEmbedView({ node, selected, updateAttributes, deleteNode
   }, [load])
 
   useEffect(() => {
-    const refreshTarget = (event: Event): void => {
-      const changes = (event as CustomEvent<import('../../../../shared/types').RemoteEntityChange[]>).detail || []
-      const targetCardId = targetType === 'note_block' ? location?.cardId : targetId
-      if (targetCardId && changes.some((change) => (change.entityType === 'card' || change.entityType === 'note_document') && change.entityId === targetCardId)) load()
-    }
-    window.addEventListener('yishankanban:entities-changed', refreshTarget)
-    return () => window.removeEventListener('yishankanban:entities-changed', refreshTarget)
+    const targetCardId = targetType === 'note_block' ? location?.cardId : targetId
+    if (!targetCardId) return
+    return subscribeEntities(['card', 'note_document'], () => load(), [targetCardId])
   }, [load, location?.cardId, targetId, targetType])
 
   return <NodeViewWrapper ref={rootRef} className={`note-reference-embed${selected ? ' selected' : ''}`} data-id={node.attrs.id || undefined} data-target-type={targetType} data-target-id={targetId}>
@@ -48,8 +45,8 @@ function EntityReferenceEmbedView({ node, selected, updateAttributes, deleteNode
         : targetType === 'note' ? localize('嵌入笔记', 'Embedded note') : localize('嵌入任务', 'Embedded task')}</small></header>
       {!loaded && <p>{localize('正在加载…', 'Loading…')}</p>}
       {loaded && !location && <p>{localize('引用目标不可用', 'Reference unavailable')}</p>}
-      {location && <><strong>{location.title || localize('未命名', 'Untitled')}</strong>
-        {location.path && <small className="note-reference-preview-path">{location.path}</small>}
+      {location && <><strong>{localizeGeneratedName(location.title || '', false) || localize('未命名', 'Untitled')}</strong>
+        {location.path && <small className="note-reference-preview-path">{localizeLocationPath(location.path)}</small>}
         <p>{location.content || localize('暂无内容', 'No content')}</p></>}
     </button>
     {loaded && !location && <div className="note-reference-embed-repair">

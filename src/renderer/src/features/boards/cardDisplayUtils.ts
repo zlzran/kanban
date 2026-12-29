@@ -5,19 +5,6 @@ import { formatDue } from '../../../../shared/utils'
 export { CARD_FILTER_OPTIONS, formatDue }
 
 export type BoardParentDisplay = 'all' | 'waiting' | 'in_progress' | 'staged' | 'done' | 'abandoned'
-export function resizeInlineTextarea(element: HTMLTextAreaElement): void {
-  const scrollContainer = element.closest<HTMLElement>('.cards-list')
-  const scrollTop = scrollContainer?.scrollTop
-  const styles = window.getComputedStyle(element)
-  const fontSize = Number.parseFloat(styles.fontSize) || 11
-  const lineHeight = Number.parseFloat(styles.lineHeight) || fontSize * 1.45
-  const verticalChrome = (Number.parseFloat(styles.paddingTop) || 0) + (Number.parseFloat(styles.paddingBottom) || 0)
-    + (Number.parseFloat(styles.borderTopWidth) || 0) + (Number.parseFloat(styles.borderBottomWidth) || 0)
-  element.style.height = 'auto'
-  element.style.height = `${Math.min(element.scrollHeight, lineHeight * 30 + verticalChrome)}px`
-  element.style.overflowY = element.scrollHeight > lineHeight * 30 + verticalChrome ? 'auto' : 'hidden'
-  if (scrollContainer && scrollTop !== undefined) scrollContainer.scrollTop = scrollTop
-}
 
 export function orderedChildCards(board: Board, parent: BoardCard): BoardCard[] {
   const hasRepeatInstances = parent.repeatEnabled || board.cards.some((card) => card.parentId === parent.id && card.repeatInstance)

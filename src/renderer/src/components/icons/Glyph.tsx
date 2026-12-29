@@ -33,6 +33,10 @@ export const FileTextOutlined = lineIcon('M6 2.5h8l5 5V20a1.5 1.5 0 0 1-1.5 1.5h
 export const TagOutlined = lineIcon('M3 5q0-2 2-2h7l8.5 8.5q1.5 1.5 0 3l-6 6q-1.5 1.5-3 0L3 12ZM8 8h.5')
 export const TagsOutlined = lineIcon('M2 6h8l8 8-7 7-9-9ZM7 11h.5M7 2h5l10 10')
 export const SyncOutlined = lineIcon('M4 10a8 8 0 0 1 14-3l2 2m0-5v5h-5M20 14a8 8 0 0 1-14 3l-2-2m0 5v-5h5')
+export const RecurrenceRuleIcon = lineIcon(
+  'M8.5 21H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v3M7 2v4m9-4v4M3 9h17' +
+  'M21.5 15.5a5 5 0 1 0 0 4M21.5 12v3.5H18'
+)
 export const HourglassOutlined = lineIcon('M5 3h14M5 21h14M7 3v3q0 3 5 6-5 3-5 6v3M17 3v3q0 3-5 6 5 3 5 6v3M10 7h4m-4 10h4')
 export const ProjectOutlined = lineIcon('M3 3h18v18H3ZM7.5 7v9M12 7v5m4.5-5v7')
 export const PushpinOutlined = lineIcon('m14 3 7 7-3 1-4 4-.5 4.5-9-9L9 10l4-4ZM9 15l-6 6')
@@ -52,3 +56,22 @@ export const RedoOutlined = lineIcon('M20 5v6h-6m6 0q-4-6-10-4T4 18')
 export const AimOutlined = lineIcon('M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0ZM12 2v4m0 12v4M2 12h4m12 0h4m-10 0h.1')
 export const PlayCircleOutlined = lineIcon('M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM10 8l6 4-6 4Z')
 export const PushpinFilled = lineIcon('m14 3 7 7-3 1-4 4-.5 4.5-9-9L9 10l4-4ZM9 15l-6 6', true)
+
+// Shared utility glyphs for controls without a dedicated product icon.
+export const Archive = lineIcon('M3 4h18v5H3zM5 9v11h14V9M10 13h4')
+export const Branch = lineIcon('M6 3v18M6 15q12 0 12-10m-4 4 4-4 4 4')
+export const Sort = lineIcon('M7 20V4L3 8m4-4 4 4M17 4v16l-4-4m4 4 4-4')
+export const BellOff = lineIcon('M3 3l18 18M9 5q9-4 9 7v2M6 8q0 6-2 9h13M10 20q2 2 4 0')
+export const Done = lineIcon('M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6')
+export const Empty = lineIcon('M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z')
+export const Left = lineIcon('m15 5-7 7 7 7')
+export const Up = lineIcon('m5 15 7-7 7 7')
+export const Warning = lineIcon('M12 3 2 20h20ZM12 9v5m0 3v.1')
+export const Storage = lineIcon('M3 13h18v7H3ZM3 13l3-9h12l3 9M16 16.5h1')
+export const Info = lineIcon('M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 8v.1m0 3v5')
+export const FilterActive = lineIcon('M3 4h18l-7 8v6l-4 2v-8Z', true)
+export const BrokenLink = lineIcon('M9 5V2M5 9H2m13 10v3m4-7h3M8 11l-4 4a4 4 0 0 0 5 5l4-4m3-3 4-4a4 4 0 0 0-5-5l-4 4')
+export const Pause = lineIcon('M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM10 9v6m4-6v6')
+export const Close = lineIcon('M6 6l12 12M6 18 18 6')
+export const Display = lineIcon('M3 4h18v13H3ZM12 17v3m-4 0h8')
+export const Keyboard = lineIcon('M2 5h20v14H2ZM6 9h.1m4 0h.1m4 0h.1m4 0h.1M6 12h.1m4 0h.1m4 0h.1m4 0h.1M8 15h8')

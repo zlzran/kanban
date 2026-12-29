@@ -1,12 +1,14 @@
+import { useFloatingMenu } from '../../hooks/useContextMenuPosition'
+import type { StatusColumn } from '../../platform/statusColumns'
 import { formatLocalized, localize, localizeCardStatus, localizeGeneratedName, useLanguage } from '../../contexts/LanguageContext'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { FileTextOutlined, FormOutlined, PushpinFilled, PushpinOutlined, TagOutlined, TagsOutlined } from '../../components/icons/Glyph'
-import { CardActionIcon, MoreIcon, PrivacyLockIcon, ViewManagementIcon } from '../../components/icons/AppIcons'
+import { FilterActive, FileTextOutlined, FormOutlined, PushpinFilled, PushpinOutlined, TagOutlined, TagsOutlined } from '../../components/icons/Glyph'
+import { ProjectFocusIcon, CardActionIcon, MoreIcon, PrivacyLockIcon, ViewManagementIcon } from '../../components/icons/AppIcons'
 import { uid, setScaledDragPreview } from '../../../../shared/utils'
 import { FocusTotal } from '../../components/FocusTotal'
 import { isPrivateProject, privateProjectLabel } from '../../../../shared/utils/projectPrivacy'
-import { CARD_FILTER_OPTIONS, NOTES_VIEW_ID, STATUS_VIEW_ID } from '../../../../shared/constants/filterOptions'
+import { CARD_FILTER_OPTIONS, NOTES_VIEW_ID, STATUS_VIEW_ID, STATUS_VIEW_STATUSES } from '../../../../shared/constants/filterOptions'
 import { formatShortcut } from '../../utils/shortcuts'
 
 const PROJECT_TAB_GAP_PX = 2
@@ -25,15 +27,19 @@ export function ProjectName({ project, privateProjectIds, className }: {
   </span>
 }
 
-export function ProjectBar({ projects, privateProjectIds, activeProjectId, projectTabsShortcut, requestedRenameId, onRenameRequestHandled, onSelect, onAdd, onRename, onRenameComplete, onReorder }: {
+export function ProjectBar({ projects, allProjects, pinnedProjectIds, onToggleProjectPin, onCloseTab, privateProjectIds, activeProjectId, projectTabsShortcut, requestedRenameId, onRenameRequestHandled, onSelect, onAdd, onRename, onRenameComplete, onReorder }: {
   projects: Project[]
+  allProjects: Project[]
+  pinnedProjectIds: ReadonlySet<string>
+  onToggleProjectPin: (id: string) => void
+  onCloseTab: (projectId: string) => void
   privateProjectIds: ReadonlySet<string>
   activeProjectId: string | null
   projectTabsShortcut: string
   requestedRenameId: string | null
   onRenameRequestHandled: () => void
   onSelect: (projectId: string) => void
-  onAdd: () => string | null
+  onAdd: () => void
   onRename: (projectId: string, title: string) => void
   onRenameComplete: (projectId: string, confirmed: boolean) => void
   onReorder: (draggedId: string, targetId: string) => void
@@ -48,11 +54,10 @@ export function ProjectBar({ projects, privateProjectIds, activeProjectId, proje
   const projectTabsRef = useRef<HTMLDivElement | null>(null)
   const projectMeasureRef = useRef<HTMLDivElement | null>(null)
   const overflowButtonRef = useRef<HTMLButtonElement | null>(null)
-  const overflowPopoverRef = useRef<HTMLDivElement | null>(null)
   const [visibleProjectIds, setVisibleProjectIds] = useState<string[]>(() => projects.map((project) => project.id))
   const [overflowOpen, setOverflowOpen] = useState(false)
   const [overflowQuery, setOverflowQuery] = useState('')
-  const [overflowPosition, setOverflowPosition] = useState({ left: 12, top: 48 })
+  const overflowPopoverRef = useFloatingMenu<HTMLDivElement>(overflowOpen ? overflowButtonRef : null, 'start', 'below')
 
   useLayoutEffect(() => {
     if (!editingProjectId || !titleInputRef.current) return
@@ -84,7 +89,7 @@ export function ProjectBar({ projects, privateProjectIds, activeProjectId, proje
       const addWidth = measure.querySelector<HTMLElement>('[data-project-measure-add]')?.getBoundingClientRect().width ?? 26
       const overflowWidth = measure.querySelector<HTMLElement>('[data-project-measure-overflow]')?.getBoundingClientRect().width ?? 72
       const gap = PROJECT_TAB_GAP_PX
-      const availableWidth = container.getBoundingClientRect().width
+      const availableWidth = container.getBoundingClientRect().width - overflowWidth - gap
       const allWidth = projects.reduce((total, project) => total + (projectWidths.get(project.id) ?? 0), addWidth)
         + Math.max(0, projects.length) * gap
 
@@ -92,7 +97,7 @@ export function ProjectBar({ projects, privateProjectIds, activeProjectId, proje
       if (allWidth <= availableWidth) {
         nextIds = projects.map((project) => project.id)
       } else {
-        const tabBudget = Math.max(0, availableWidth - addWidth - overflowWidth - gap * 2)
+        const tabBudget = Math.max(0, availableWidth - addWidth - gap)
         nextIds = []
         let usedWidth = 0
         for (const project of projects) {
@@ -134,10 +139,10 @@ export function ProjectBar({ projects, privateProjectIds, activeProjectId, proje
       setOverflowOpen(false)
     }
     const closeOnEscape = (event: KeyboardEvent): void => { if (event.key === 'Escape') setOverflowOpen(false) }
-    document.addEventListener('pointerdown', closeOnOutside)
+    document.addEventListener('pointerdown', closeOnOutside, true)
     document.addEventListener('keydown', closeOnEscape)
     return () => {
-      document.removeEventListener('pointerdown', closeOnOutside)
+      document.removeEventListener('pointerdown', closeOnOutside, true)
       document.removeEventListener('keydown', closeOnEscape)
     }
   }, [overflowOpen])
@@ -159,16 +164,18 @@ export function ProjectBar({ projects, privateProjectIds, activeProjectId, proje
   const visibleIdSet = new Set(visibleProjectIds)
   const visibleProjects = projects.filter((project) => visibleIdSet.has(project.id))
   const overflowProjects = projects.filter((project) => !visibleIdSet.has(project.id))
-  const filteredOverflowProjects = projects.filter((project) => localizeGeneratedName(project.title, project.titleAutoGenerated)
+  const openIds = new Set(projects.map(project => project.id))
+  const filteredOverflowProjects = [...projects, ...allProjects.filter(project => !openIds.has(project.id))].filter((project) => localizeGeneratedName(project.title, project.titleAutoGenerated)
     .toLocaleLowerCase().includes(overflowQuery.trim().toLocaleLowerCase()))
 
   return <header className="project-bar page-top-region">
     <div ref={projectTabsRef} className="project-tabs">
       {visibleProjects.map((project) => {
         const projectIndex = projects.findIndex((candidate) => candidate.id === project.id)
+        const pinned = pinnedProjectIds.has(project.id)
         return editingProjectId === project.id
         ? <div key={project.id} className="project-tab active editing" data-search-key={`project:${project.id}`}>
-          <span className="project-tab-dot" style={{ backgroundColor: project.color }} />
+          <span className={pinnedProjectIds.has(project.id) ? 'project-tab-dot is-pinned' : 'project-tab-dot'} style={{ backgroundColor: project.color }} />
           <input ref={titleInputRef} value={titleDraft} maxLength={40} aria-label={localize("重命名项目", "Rename project")}
             onChange={(event) => setTitleDraft(event.target.value)} onBlur={() => finishRename(project)}
             onKeyDown={(event) => {
@@ -180,7 +187,7 @@ export function ProjectBar({ projects, privateProjectIds, activeProjectId, proje
               }
             }} />
         </div>
-        : <button key={project.id} draggable data-search-key={`project:${project.id}`} className={`${project.id === activeProjectId ? 'project-tab active' : 'project-tab'}${draggedProjectId === project.id ? ' dragging' : ''}${dragTargetProjectId === project.id ? ' drag-target' : ''}`}
+        : <div className="project-tab-wrap" key={project.id}><button draggable data-search-key={`project:${project.id}`} className={`${project.id === activeProjectId ? 'project-tab active' : 'project-tab'}${draggedProjectId === project.id ? ' dragging' : ''}${dragTargetProjectId === project.id ? ' drag-target' : ''}`}
           aria-pressed={project.id === activeProjectId} title={(() => {
             const shortcut = projectIndex < 9
               ? formatShortcut([...projectTabsShortcut.split('+').slice(0, -1), String(projectIndex + 1)].join('+'))
@@ -224,59 +231,69 @@ export function ProjectBar({ projects, privateProjectIds, activeProjectId, proje
             if (suppressClickRef.current) { suppressClickRef.current = false; return }
             if (project.id !== activeProjectId) onSelect(project.id)
           }}>
-          <span className="project-tab-dot" style={{ backgroundColor: project.color }} /><ProjectName project={project} privateProjectIds={privateProjectIds} className="project-tab-title" />
+          <span className={pinnedProjectIds.has(project.id) ? 'project-tab-dot is-pinned' : 'project-tab-dot'} style={{ backgroundColor: project.color }} /><ProjectName project={project} privateProjectIds={privateProjectIds} className="project-tab-title" />
         </button>
+        {!pinned && <button type="button" className="project-tab-close"
+          aria-label={formatLocalized('关闭项目标签“{name}”', 'Close project tab “{name}”', { name: localizeGeneratedName(project.title, project.titleAutoGenerated) })}
+          title={localize('关闭标签，项目仍可在全部项目中打开', 'Close tab. Reopen from All projects.')}
+          onClick={() => onCloseTab(project.id)}>×</button>}
+        </div>
       })}
-      {projects.length === 0 && <span className="project-empty-hint">{localize("先创建一个项目", "Create a project first")}</span>}
-      {overflowProjects.length > 0 && <button ref={overflowButtonRef} className={`project-overflow-button${overflowOpen ? ' active' : ''}`}
+      {allProjects.length === 0 && <span className="project-empty-hint">{localize("先创建一个项目", "Create a project first")}</span>}
+      <button ref={overflowButtonRef} className={`project-overflow-button${overflowOpen ? ' active' : ''}`}
         aria-expanded={overflowOpen} aria-haspopup="menu"
-        title={formatLocalized('还有 {count} 个项目', '{count} more projects', { count: overflowProjects.length })}
-        onClick={(event) => {
+        aria-label={localize('全部项目', 'All projects')}
+        onClick={() => {
           if (overflowOpen) { setOverflowOpen(false); return }
-          const rect = event.currentTarget.getBoundingClientRect()
-          setOverflowPosition({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 288)), top: rect.bottom + 6 })
           setOverflowQuery('')
           setOverflowOpen(true)
         }}>
         <span className="project-overflow-dots" aria-hidden="true">
           {overflowProjects.slice(0, 3).map((project) => <span key={project.id} style={{ backgroundColor: project.color }} />)}
         </span>
-        <span>+{overflowProjects.length}</span>
-      </button>}
-      <button className="project-add-inline" onClick={() => {
-        const projectId = onAdd()
-        if (projectId) { setTitleDraft(localize('未命名项目', 'Untitled project')); setEditingProjectId(projectId) }
-      }} title={localize("添加项目", "Add project")} aria-label={localize("添加项目", "Add project")}>＋</button>
+        {localize('全部项目', 'All projects')} ▾
+      </button>
+      <button type="button" className="project-add-inline" aria-haspopup="dialog" onClick={onAdd} title={localize("添加项目", "Add project")} aria-label={localize("添加项目", "Add project")}>＋</button>
       <div ref={projectMeasureRef} className="project-tabs-measure" aria-hidden="true">
         {projects.map((project) => <span key={project.id} className={project.id === activeProjectId ? 'project-tab-measure active' : 'project-tab-measure'} data-project-measure-id={project.id}>
-          <span className="project-tab-dot" style={{ backgroundColor: project.color }} />
+          <span className={pinnedProjectIds.has(project.id) ? 'project-tab-dot is-pinned' : 'project-tab-dot'} style={{ backgroundColor: project.color }} />
           <ProjectName project={project} privateProjectIds={privateProjectIds} className="project-tab-title" />
         </span>)}
         <span className="project-overflow-button project-overflow-measure" data-project-measure-overflow>
-          <span className="project-overflow-dots"><span /><span /><span /></span><span>+99</span>
+          <span className="project-overflow-dots"><span /><span /><span /></span><span>{localize('全部项目', 'All projects')} ▾</span>
         </span>
         <span className="project-add-inline" data-project-measure-add>＋</span>
       </div>
     </div>
-    {overflowOpen && createPortal(<div ref={overflowPopoverRef} className="app-floating-menu project-overflow-popover" role="menu"
-      style={{ left: overflowPosition.left, top: overflowPosition.top }}>
+    {overflowOpen && createPortal(<div ref={overflowPopoverRef} className="app-floating-menu project-overflow-popover" role="menu">
       <input autoFocus className="project-overflow-search" value={overflowQuery}
         placeholder={localize('搜索项目', 'Search projects')} aria-label={localize('搜索项目', 'Search projects')}
         onChange={(event) => setOverflowQuery(event.target.value)} />
       <div className="project-overflow-list">
-        {filteredOverflowProjects.map((project) => <button key={project.id} role="menuitem"
-          className={project.id === activeProjectId ? 'active' : ''}
-          onClick={() => { if (project.id !== activeProjectId) onSelect(project.id); setOverflowOpen(false) }}>
-          <span className="project-tab-dot" style={{ backgroundColor: project.color }} />
-          <ProjectName project={project} privateProjectIds={privateProjectIds} />
-        </button>)}
+        {filteredOverflowProjects.map((project, index) => <Fragment key={project.id}>
+          {(index === 0 || openIds.has(project.id) !== openIds.has(filteredOverflowProjects[index - 1].id)) &&
+            <div className="project-picker-group">{openIds.has(project.id) ? localize('已打开', 'Open tabs') : localize('其他项目', 'Other projects')}</div>}
+          <div className="project-overflow-row">
+            <button role="menuitem" className={project.id === activeProjectId ? 'active' : ''}
+              onClick={() => { if (project.id !== activeProjectId) onSelect(project.id); setOverflowOpen(false) }}>
+              <span className={pinnedProjectIds.has(project.id) ? 'project-tab-dot is-pinned' : 'project-tab-dot'} style={{ backgroundColor: project.color }} />
+              <ProjectName project={project} privateProjectIds={privateProjectIds} />
+            </button>
+            {openIds.has(project.id) && <button type="button" role="menuitemcheckbox" className="project-overflow-pin"
+              title={pinnedProjectIds.has(project.id) ? localize('取消常驻', 'Unpin') : localize('设为常驻', 'Pin')}
+              aria-label={pinnedProjectIds.has(project.id) ? localize('取消常驻', 'Unpin') : localize('设为常驻', 'Pin')}
+              aria-checked={pinnedProjectIds.has(project.id)} onClick={() => onToggleProjectPin(project.id)}>
+              {pinnedProjectIds.has(project.id) ? <PushpinFilled /> : <PushpinOutlined />}
+            </button>}
+          </div>
+        </Fragment>)}
         {filteredOverflowProjects.length === 0 && <span className="project-overflow-empty">{localize('没有匹配的项目', 'No matching projects')}</span>}
       </div>
     </div>, document.body)}
   </header>
 }
 
-export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, focusMinutes, pomodoroCount, tags, tagViewSettings, privateProjectIds, onTagViewChange, onRenameRequest, onArchive, onDelete, onTogglePrivate, onViewPinValidationFailure }: {
+export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, focusMinutes, pomodoroCount, tags, statusColumns, onToggleStatusColumn, projectHasNotes, tagViewSettings, privateProjectIds, onTagViewChange, onRenameRequest, onArchive, onDelete, onTogglePrivate, onViewPinValidationFailure }: {
   project: Project | null
   projectCount: number
   boardCount: number
@@ -284,6 +301,9 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
   focusMinutes: number
   pomodoroCount: number
   tags: CardTag[]
+  statusColumns: StatusColumn[]
+  onToggleStatusColumn: (status: StatusColumn) => void
+  projectHasNotes: boolean
   tagViewSettings?: ProjectTagViewSettings
   onTagViewChange: (projectId: string, settings: ProjectTagViewSettings) => void
   onRenameRequest: (projectId: string) => void
@@ -294,15 +314,17 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
   onViewPinValidationFailure?: () => void
 }): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null)
-  const menuPopoverRef = useRef<HTMLDivElement | null>(null)
   const [open, setOpen] = useState(false)
-  const [menuPosition, setMenuPosition] = useState({ right: 8, top: 8 })
+  const [menuAnchor, setMenuAnchor] = useState<HTMLButtonElement | null>(null)
+  const menuPopoverRef = useFloatingMenu<HTMLDivElement>(open ? menuAnchor : null, 'end')
   const [pendingAction, setPendingAction] = useState<'archive' | null>(null)
-  const [tagViewMenuOpen, setTagViewMenuOpen] = useState(false)
+  const [menu, setMenu] = useState<'project' | 'views' | 'status'>('project')
+  const tagViewMenuOpen = menu === 'views'
   const [tagViewEditor, setTagViewEditor] = useState<TagViewConfig | null | undefined>(undefined)
   const projectTagViews: ProjectTagViewSettings = {
-    activeViewId: null, projectInboxVisible: true, taskViewPinned: true, statusViewPinned: true, notesViewPinned: true, notesShowArchived: false, notesHideEmptyContainers: false, views: [], statusViewBoardOrder: [], statusViewBoardHeights: {}, statusViewWaitingMergeRepeats: true, ...tagViewSettings
+    activeViewId: null, projectInboxVisible: true, taskViewPinned: true, statusViewPinned: false, notesViewPinned: false, notesShowArchived: false, notesHideEmptyContainers: false, views: [], statusViewBoardOrder: [], statusViewBoardHeights: {}, statusViewWaitingMergeRepeats: true, ...tagViewSettings
   }
+  const filtered = statusColumns.length < STATUS_VIEW_STATUSES.length || projectTagViews.statusViewWaitingMergeRepeats
   const statusViewActive = projectTagViews.activeViewId === STATUS_VIEW_ID
   const notesViewActive = projectTagViews.activeViewId === NOTES_VIEW_ID
   const activeTagView = projectTagViews.views.find((config) => config.id === projectTagViews.activeViewId)
@@ -318,9 +340,9 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
   useEffect(() => {
     setOpen(false)
     setPendingAction(null)
-    setTagViewMenuOpen(false)
+    setMenu('project')
     setTagViewEditor(undefined)
-  }, [project?.id])
+  }, [project?.id, statusViewActive])
 
   useEffect(() => {
     if (!open) return
@@ -331,27 +353,28 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
         setPendingAction(null)
       }
     }
-    const closeOnViewportChange = (): void => setOpen(false)
+    const closeOnViewportChange = (event: Event): void => {
+      if (event.target instanceof Node && menuPopoverRef.current?.contains(event.target)) return
+      setOpen(false)
+    }
+    const closeOnEscape = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('keydown', closeOnEscape)
     document.addEventListener('pointerdown', close, true)
     document.addEventListener('scroll', closeOnViewportChange, true)
-    window.addEventListener('resize', closeOnViewportChange)
     return () => {
       document.removeEventListener('pointerdown', close, true)
+      document.removeEventListener('keydown', closeOnEscape)
       document.removeEventListener('scroll', closeOnViewportChange, true)
-      window.removeEventListener('resize', closeOnViewportChange)
     }
   }, [open])
 
-  function toggleProjectMenu(trigger: HTMLButtonElement, views: boolean): void {
-    if (open && tagViewMenuOpen === views) { setOpen(false); setPendingAction(null); setTagViewMenuOpen(false); return }
-    const rect = trigger.getBoundingClientRect()
-    const estimatedHeight = 360
-    setMenuPosition({
-      right: Math.max(8, window.innerWidth - rect.right),
-      top: rect.bottom + 6 + estimatedHeight <= window.innerHeight - 8 ? rect.bottom + 6 : Math.max(8, rect.top - estimatedHeight - 6)
-    })
+  function toggleProjectMenu(trigger: HTMLButtonElement, nextMenu: typeof menu): void {
+    if (open && menu === nextMenu) { setOpen(false); setPendingAction(null); setMenu('project'); return }
+    setMenuAnchor(trigger)
     setPendingAction(null)
-    setTagViewMenuOpen(views)
+    setMenu(nextMenu)
     setOpen(true)
   }
 
@@ -373,6 +396,7 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
     if (!project) return
     const categoryParentIds = new Set(tags.map((tag) => tag.parentId).filter((id): id is string => Boolean(id)))
     const categoryIds = new Set(tags.filter((tag) => categoryParentIds.has(tag.id)).map((tag) => tag.id))
+    if (config.categoryTagIds.some(id => !categoryIds.has(id))) return
     const normalizedConfig = {
       ...config,
       title: config.title.trim().slice(0, 40),
@@ -410,19 +434,19 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
     if (!project) return
     let next = { ...projectTagViews, [key]: !projectTagViews[key] }
     if (!next.taskViewPinned && !next.statusViewPinned && !next.notesViewPinned) return
-    if (key === 'notesViewPinned' && projectTagViews.notesViewPinned && notesViewActive) {
+    if (!projectHasNotes && key === 'notesViewPinned' && projectTagViews.notesViewPinned && notesViewActive) {
       next = { ...next, activeViewId: next.taskViewPinned ? null : STATUS_VIEW_ID }
     }
     onTagViewChange(project.id, next)
   }
 
   return <section className="project-info-bar page-filter-region">
-    <div className="project-info-copy">
+    {!notesViewActive && <div className="project-info-copy">
       <span>{project
-        ? formatLocalized('{boards} 个看板 · {cards} 张卡片', '{boards} boards · {cards} cards', { boards: boardCount, cards: cardCount })
-        : formatLocalized('{projects} 个项目 · {boards} 个看板 · {cards} 张卡片', '{projects} projects · {boards} boards · {cards} cards', { projects: projectCount, boards: boardCount, cards: cardCount })}</span>
-      {project && <FocusTotal scope="project" minutes={focusMinutes} pomodoros={pomodoroCount} />}
-    </div>
+        ? formatLocalized('{boards} 个看板 · {cards} 张卡片', '{boards} kanbans · {cards} cards', { boards: boardCount, cards: cardCount })
+        : formatLocalized('{projects} 个项目 · {boards} 个看板 · {cards} 张卡片', '{projects} projects · {boards} kanbans · {cards} cards', { projects: projectCount, boards: boardCount, cards: cardCount })}</span>
+      {project && <FocusTotal projectId={project.id} scope="project" minutes={focusMinutes} pomodoros={pomodoroCount} />}
+    </div>}
     <div className="project-info-actions">
       {project && (projectTagViews.taskViewPinned || (!activeTagView && !statusViewActive && !notesViewActive)) && <button className={!activeTagView && !statusViewActive && !notesViewActive ? 'main-view-button active' : 'main-view-button'}
         onClick={() => onTagViewChange(project.id, { ...projectTagViews, activeViewId: null })}>{localize("任务视图", "Task view")}</button>}
@@ -430,7 +454,7 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
         onClick={() => onTagViewChange(project.id, { ...projectTagViews, activeViewId: STATUS_VIEW_ID })}>
         <span>{localize("状态视图", "Status view")}</span>
       </button>}
-      {project && (projectTagViews.notesViewPinned || notesViewActive) && <button className={notesViewActive ? 'pinned-tag-view-button notes-view-button active' : 'pinned-tag-view-button notes-view-button'}
+      {project && (projectTagViews.notesViewPinned || projectHasNotes || notesViewActive) && <button className={notesViewActive ? 'pinned-tag-view-button notes-view-button active' : 'pinned-tag-view-button notes-view-button'}
         onClick={() => onTagViewChange(project.id, { ...projectTagViews, activeViewId: NOTES_VIEW_ID })}>
         <FileTextOutlined /><span>{localize('笔记视图', 'Notes view')}</span>
       </button>}
@@ -441,13 +465,18 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
         </button>
       })}
       <div className="project-info-menu" ref={containerRef}>
+        {project && statusViewActive && <button type="button" className={`icon-button status-column-filter${filtered || (open && menu === 'status') ? ' active' : ''}`}
+          title={localize('筛选状态', 'Filter statuses')} aria-label={localize('筛选状态', 'Filter statuses')}
+          aria-expanded={open && menu === 'status'} onClick={event => toggleProjectMenu(event.currentTarget, 'status')}>
+          {filtered ? <FilterActive /> : <ProjectFocusIcon />}
+        </button>}
         {project && <button type="button" className={open && tagViewMenuOpen ? 'icon-button active' : 'icon-button'}
-          aria-expanded={open && tagViewMenuOpen} onClick={event => toggleProjectMenu(event.currentTarget, true)}
+          aria-expanded={open && tagViewMenuOpen} onClick={event => toggleProjectMenu(event.currentTarget, 'views')}
           title={localize('视图管理', 'View management')} aria-label={localize('视图管理', 'View management')}><ViewManagementIcon /></button>}
-        <button type="button" className={open && !tagViewMenuOpen ? 'icon-button active' : 'icon-button'}
-          aria-expanded={open && !tagViewMenuOpen} onClick={event => toggleProjectMenu(event.currentTarget, false)}
+        <button type="button" className={open && menu === 'project' ? 'icon-button active' : 'icon-button'}
+          aria-expanded={open && menu === 'project'} onClick={event => toggleProjectMenu(event.currentTarget, 'project')}
           title={localize("项目管理", "Project management")} aria-label={localize("项目管理", "Project management")}><MoreIcon /></button>
-        {open && createPortal(<div ref={menuPopoverRef} className={`project-info-popover app-floating-menu app-floating-menu-portal${tagViewMenuOpen ? ' view-management-open' : ''}`} style={{ ...menuPosition, left: 'auto' }}>
+        {open && createPortal(<div ref={menuPopoverRef} className={`project-info-popover app-floating-menu app-floating-menu-portal${tagViewMenuOpen ? ' view-management-open' : ''}`}>
           {!project ? <span className="project-info-menu-hint">{localize("请先选择一个项目", "Select a project first")}</span>
             : pendingAction ? <div className="project-info-confirm">
               <strong>{localize("确认归档项目", "Confirm project archiving")}</strong>
@@ -456,6 +485,19 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
                 <button onClick={() => setPendingAction(null)}>{localize("取消", "Cancel")}</button>
                 <button className="confirm" onClick={confirmAction}>{localize("确认", "Confirm")}</button>
               </div>
+            </div> : menu === 'status' ? <div className="status-column-options">
+              {STATUS_VIEW_STATUSES.map(status => <label className="project-inbox-visibility-toggle" key={status}>
+                <input type="checkbox" checked={statusColumns.includes(status)}
+                  disabled={statusColumns.length === 1 && statusColumns[0] === status}
+                  onChange={() => onToggleStatusColumn(status)} />
+                <span>{localizeCardStatus(status)}</span>
+              </label>)}
+              <div className="filter-divider" />
+              <label className="project-inbox-visibility-toggle">
+                <input type="checkbox" checked={projectTagViews.statusViewWaitingMergeRepeats}
+                  onChange={event => onTagViewChange(project.id, { ...projectTagViews, statusViewWaitingMergeRepeats: event.target.checked })} />
+                <span>{localize('合并重复', 'Merge repeats')}</span>
+              </label>
             </div> : tagViewMenuOpen ? <div className="project-view-management">
               {([
                 ['taskViewPinned', localize('任务视图', 'Task view')],
@@ -480,13 +522,13 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
                 <button className="tag-view-menu-select" onClick={() => {
                   onTagViewChange(project.id, { ...projectTagViews, activeViewId: config.id })
                   setOpen(false)
-                  setTagViewMenuOpen(false)
+                  setMenu('project')
                 }}><TagOutlined /><span>{tagViewTitle(config)}</span></button>
                 <button className={config.pinned ? 'tag-view-menu-icon pinned' : 'tag-view-menu-icon'} onClick={() => togglePinnedTagView(config.id)}
                   title={config.pinned ? localize('取消快捷方式', 'Remove shortcut') : localize('添加到任务视图右侧', 'Add next to Task view')} aria-label={config.pinned ? localize('取消快捷方式', 'Remove shortcut') : localize('添加到任务视图右侧', 'Add next to Task view')}>
                   {config.pinned ? <PushpinFilled /> : <PushpinOutlined />}
                 </button>
-                <button className="tag-view-menu-icon" onClick={() => { setOpen(false); setTagViewMenuOpen(false); setTagViewEditor(config) }} title={localize("编辑标签视图", "Edit tag view")} aria-label={localize("编辑标签视图", "Edit tag view")}>
+                <button className="tag-view-menu-icon" onClick={() => { setOpen(false); setMenu('project'); setTagViewEditor(config) }} title={localize("编辑标签视图", "Edit tag view")} aria-label={localize("编辑标签视图", "Edit tag view")}>
                   <FormOutlined />
                 </button>
                 <button className="tag-view-menu-icon" onClick={() => deleteTagView(config.id)} title={localize("删除标签视图", "Delete tag view")} aria-label={localize("删除标签视图", "Delete tag view")}>
@@ -494,7 +536,7 @@ export function ProjectInfoBar({ project, projectCount, boardCount, cardCount, f
                 </button>
               </div>)}
               {projectTagViews.views.length > 0 && <div className="filter-divider" />}
-              <button className="tag-view-add" onClick={() => { setOpen(false); setTagViewMenuOpen(false); setTagViewEditor(null) }}>{localize("新建标签视图", "New tag view")}</button>
+              <button className="tag-view-add" onClick={() => { setOpen(false); setMenu('project'); setTagViewEditor(null) }}>{localize("新建标签视图", "New tag view")}</button>
             </div> : <>
               <button className="board-menu-action" onClick={startRename}>{localize("重命名项目", "Rename project")}</button>
               <button className="board-menu-action" onClick={(event) => {
@@ -551,25 +593,35 @@ export function TagViewConfigModal({ tags, value, onClose, onSave }: {
     if (!titleEditedRef.current) setTitleDraft(localizeGeneratedName(draft.title, draft.titleAutoGenerated))
   }, [draft.title, draft.titleAutoGenerated, language])
   const hasStatus = Object.values(draft.statuses).some(Boolean)
-  const hasCategory = categories.some((tag) => draft.categoryTagIds.includes(tag.id))
+  const selectedCategoryIds = draft.categoryTagIds.filter((id) => categories.some((tag) => tag.id === id))
+  const hasCategory = selectedCategoryIds.length > 0
   const orderedTags = (() => {
     const result: Array<{ tag: CardTag; depth: number }> = []
     const visit = (parentId: string | null, depth: number): void => {
       tags.filter((tag) => tag.parentId === parentId)
-        .sort((left, right) => left.sort - right.sort || left.createdAt.localeCompare(right.createdAt))
+        .sort((left, right) => left.sort - right.sort || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
         .forEach((tag) => { result.push({ tag, depth }); visit(tag.id, depth + 1) })
     }
     visit(null, 0)
     return result
   })()
   const orderedCategories = orderedTags.filter(({ tag }) => categoryParentIds.has(tag.id))
-  const mappingDimensions = draft.categoryTagIds.map((categoryId) => ({
+  const mappingDimensions = selectedCategoryIds.map((categoryId) => ({
     category: tags.find((tag) => tag.id === categoryId),
     values: [null, ...tags.filter((tag) => tag.parentId === categoryId)
-      .sort((left, right) => left.sort - right.sort || left.createdAt.localeCompare(right.createdAt))] as Array<CardTag | null>
+      .sort((left, right) => left.sort - right.sort || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))] as Array<CardTag | null>
   })).filter((dimension) => Boolean(dimension.category) && dimension.values.length > 1)
-  const mappingCombinations = mappingDimensions.reduce<Array<Array<CardTag | null>>>((result, dimension) =>
-    result.flatMap((combination) => dimension.values.map((value) => [...combination, value])), [[]])
+  const [mappingLimit, setMappingLimit] = useState(60)
+  const mappingCount = mappingDimensions.reduce((count, dimension) => count * dimension.values.length, 1)
+  const mappingCombinations = Array.from({ length: Math.min(mappingLimit, mappingCount) }, (_, index) => {
+    const row: Array<CardTag | null> = []
+    for (let i = mappingDimensions.length - 1; i >= 0; i--) {
+      const { values } = mappingDimensions[i]
+      row.unshift(values[index % values.length])
+      index = Math.floor(index / values.length)
+    }
+    return row
+  })
   const toggleCategory = (id: string, checked: boolean): void => {
     setDraft((current) => ({
       ...current,
@@ -585,20 +637,24 @@ export function TagViewConfigModal({ tags, value, onClose, onSave }: {
             onChange={(event) => { titleEditedRef.current = true; setTitleDraft(event.target.value) }} />
         </label>
         <div className="board-settings-section tag-view-category-section">
-          <strong>{localize("看板标签类别（可多选）", "Board tag categories (multiple selection)")}</strong>
+          <strong>{localize("看板标签类别（可多选）", "Kanban tag categories (multiple selection)")}</strong>
           <div className="tag-view-tree">
             {orderedCategories.map(({ tag, depth }) => <label key={tag.id} style={{ '--tag-depth': depth + 1 } as React.CSSProperties}>
               <input type="checkbox" checked={draft.categoryTagIds.includes(tag.id)}
                 onChange={(event) => toggleCategory(tag.id, event.target.checked)} />
               <TagsOutlined />
               <span>{localizeGeneratedName(tag.title, tag.titleAutoGenerated)}</span>
-              {draft.categoryTagIds.includes(tag.id) && <em>{draft.categoryTagIds.indexOf(tag.id) + 1}</em>}
+              {draft.categoryTagIds.includes(tag.id) && <em>{selectedCategoryIds.indexOf(tag.id) + 1}</em>}
             </label>)}
             {!orderedCategories.length && <small>{localize("暂无包含子标签的标签类别", "No tag categories with child tags")}</small>}
           </div>
-          <small className="field-hint">{localize("勾选顺序决定组合与看板排序；每个类别的直接子标签参与组合，更深层子标签归入其上级标签项。", "Selection order controls combinations and board order. Direct child tags form combinations; deeper tags are grouped under their parent.")}</small>
+          <small className="field-hint">{localize("勾选顺序决定组合与看板排序；每个类别的直接子标签参与组合，更深层子标签归入其上级标签项。", "Selection order controls combinations and kanban order. Direct child tags form combinations; deeper tags are grouped under their parent.")}</small>
         </div>
-        {mappingCombinations.length > 0 && <div className="board-settings-section tag-view-status-mapping-section">
+        {selectedCategoryIds.length !== draft.categoryTagIds.length && <small className="tag-view-error">
+          {localize('部分分类已失效，请恢复标签或手动移除失效分类。', 'Restore missing categories or explicitly remove them before saving.')}
+          <button type="button" className="secondary-button" onClick={() => setDraft(current => ({ ...current, categoryTagIds: selectedCategoryIds }))}>{localize('移除失效分类', 'Remove missing categories')}</button>
+        </small>}
+        {hasCategory && selectedCategoryIds.length === draft.categoryTagIds.length && mappingCombinations.length > 0 && <div className="board-settings-section tag-view-status-mapping-section">
           <strong>{localize('标签变化 · 自动设置卡片状态', 'Tag change · Set card status')}</strong>
           <div className="tag-view-status-mappings">
             {mappingCombinations.map((combination) => {
@@ -624,6 +680,9 @@ export function TagViewConfigModal({ tags, value, onClose, onSave }: {
               </select></label>
             })}
           </div>
+          {mappingCount > mappingLimit && <button type="button" className="secondary-button" onClick={() => setMappingLimit(n => n + 60)}>
+            {localize('加载更多组合', 'Load more combinations')} ({mappingLimit}/{mappingCount})
+          </button>}
           <small className="field-hint">{localize('仅在此标签视图中拖动卡片且标签组合确实改变时生效；不会修正已有卡片。', 'Applies only when dragging changes a card’s tag combination in this view. Existing cards are not reconciled.')}</small>
         </div>}
         <div className="board-settings-section">
@@ -642,13 +701,14 @@ export function TagViewConfigModal({ tags, value, onClose, onSave }: {
       </div>
       <footer>
         <button className="secondary-button" onClick={onClose}>{localize("取消", "Cancel")}</button>
-        <button className="primary-button" disabled={!titleDraft.trim() || !hasCategory || !hasStatus}
+        <button className="primary-button" disabled={!titleDraft.trim() || !hasCategory || selectedCategoryIds.length !== draft.categoryTagIds.length || !hasStatus}
           onClick={() => {
             const displayedOriginal = localizeGeneratedName(draft.title, draft.titleAutoGenerated).trim()
             const title = titleDraft.trim()
+            const validDraft = { ...draft, categoryTagIds: selectedCategoryIds }
             onSave(title === displayedOriginal
-              ? draft
-              : { ...draft, title, titleAutoGenerated: false })
+              ? validDraft
+              : { ...validDraft, title, titleAutoGenerated: false })
           }}>{localize("确定", "OK")}</button>
       </footer>
     </section>

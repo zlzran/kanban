@@ -26,7 +26,7 @@ function parseInput(value: unknown): HabitInput {
       : ''
   if (kind === 'duration' && !unit) throw new TypeError('Invalid habit measurement unit')
   return {
-    title: input.title.trim().slice(0, 100), kind,
+    title: Array.from(input.title.trim()).slice(0, 100).join(''), kind,
     targetValue: kind === 'boolean' ? 1 : Math.max(1, Number(input.targetValue) || 1),
     unit,
     color: typeof input.color === 'string' && /^#[0-9a-f]{6}$/i.test(input.color) ? input.color : '#4f9688',
@@ -42,7 +42,7 @@ function habitFromRow(row: Record<string, unknown>): Habit {
   try { weekdays = JSON.parse(String(row.weekdays_json)) as number[] } catch { weekdays = [0, 1, 2, 3, 4, 5, 6] }
   try { monthDays = JSON.parse(String(row.month_days_json || '[]')) as number[] } catch { monthDays = [] }
   return {
-    id: String(row.id), title: String(row.title), kind: row.kind as HabitKind,
+    recordVersion: Number(row.record_version), id: String(row.id), title: String(row.title), kind: row.kind as HabitKind,
     targetValue: Number(row.target_value) || 1, unit: String(row.unit || ''), color: String(row.color || '#4f9688'),
     weekdays, monthDays, startDate: String(row.start_date), endDate: row.end_date ? String(row.end_date) : null,
     projectId: row.project_id ? String(row.project_id) : null, archivedAt: row.archived_at ? String(row.archived_at) : null,
@@ -51,7 +51,7 @@ function habitFromRow(row: Record<string, unknown>): Habit {
 }
 
 function checkinFromRow(row: Record<string, unknown>): HabitCheckin {
-  return { habitId: String(row.habit_id), date: String(row.date), value: Number(row.value) || 0,
+  return { targetAtCheckin: row.target_at_checkin == null ? null : Number(row.target_at_checkin), habitId: String(row.habit_id), date: String(row.date), value: Number(row.value) || 0,
     completed: Boolean(row.completed), note: String(row.note || ''), completedAt: row.completed_at ? String(row.completed_at) : null }
 }
 
@@ -70,9 +70,10 @@ function statisticsStart(end: string, range: HabitStatisticsRange): string {
 
 function withStats(habit: Habit, checkins: Map<string, HabitCheckin>, completedDates: Set<string>, today: string, range: HabitStatisticsRange, requestedEnd: string): HabitWithStats {
   let currentStreak = 0
-  let cursor = dateFromKey(today)
+  const cursor = dateFromKey(today)
+  const first = dateFromKey(habit.startDate)
   let firstScheduledDay = true
-  for (let attempts = 0; attempts < 3660; attempts += 1) {
+  while (cursor >= first) {
     const key = dateKey(cursor)
     if (scheduled(habit, key)) {
       if (completedDates.has(key)) currentStreak += 1
@@ -83,9 +84,9 @@ function withStats(habit: Habit, checkins: Map<string, HabitCheckin>, completedD
   }
   let longestStreak = 0
   let running = 0
-  const start = dateFromKey(habit.startDate)
+  const start = first
   const end = dateFromKey(today)
-  for (let day = start, limit = 0; day <= end && limit < 36600; day.setDate(day.getDate() + 1), limit += 1) {
+  for (let day = start; day <= end; day.setDate(day.getDate() + 1)) {
     const key = dateKey(day)
     if (!scheduled(habit, key)) continue
     if (completedDates.has(key)) { running += 1; longestStreak = Math.max(longestStreak, running) } else running = 0
@@ -101,13 +102,14 @@ function withStats(habit: Habit, checkins: Map<string, HabitCheckin>, completedD
     if (completedDates.has(key)) completed30 += 1
   }
   const effectiveEnd = habit.endDate && habit.endDate < requestedEnd ? habit.endDate : requestedEnd
-  const requestedStart = statisticsStart(effectiveEnd, range)
+  const requestedStart = statisticsStart(requestedEnd, range)
   const effectiveStart = requestedStart < habit.startDate ? habit.startDate : requestedStart
   let statisticsPlannedDays = 0
   let statisticsCompletedDays = 0
   let statisticsTotalValue = 0
   if (effectiveStart <= effectiveEnd) {
-    for (let cursor = dateFromKey(effectiveStart), limit = 0; dateKey(cursor) <= effectiveEnd && limit < 36600; cursor.setDate(cursor.getDate() + 1), limit += 1) {
+    const last = dateFromKey(effectiveEnd)
+    for (const cursor = dateFromKey(effectiveStart); cursor <= last; cursor.setDate(cursor.getDate() + 1)) {
       const key = dateKey(cursor)
       if (!scheduled(habit, key)) continue
       statisticsPlannedDays += 1
@@ -139,10 +141,12 @@ export function loadHabitPage(startValue: unknown, endValue: unknown, projectIds
   const target = currentDatabase()
   const habits = (target.prepare(`SELECT * FROM habits WHERE archived_at IS NULL AND deleted_at IS NULL ${projectPredicate} ORDER BY created_at, id`).all(...projectIds) as Array<Record<string, unknown>>).map(habitFromRow)
   const checkins = (target.prepare(`SELECT hc.* FROM habit_checkins hc JOIN habits h ON h.id=hc.habit_id
-    WHERE hc.date BETWEEN ? AND ? ${projectIds.length ? `AND (${includeUnassigned ? 'h.project_id IS NULL OR ' : ''}h.project_id IN (${projectIds.map(() => '?').join(', ')}))` : ''} ORDER BY hc.date, hc.habit_id`).all(startValue, endValue, ...projectIds) as Array<Record<string, unknown>>).map(checkinFromRow)
-  const rangeStart = statisticsStart(statisticsEndValue, statisticsRange)
+    WHERE h.archived_at IS NULL AND h.deleted_at IS NULL AND hc.date BETWEEN ? AND ? ${projectIds.length ? `AND (${includeUnassigned ? 'h.project_id IS NULL OR ' : ''}h.project_id IN (${projectIds.map(() => '?').join(', ')}))` : ''} ORDER BY hc.date, hc.habit_id`).all(startValue, endValue, ...projectIds) as Array<Record<string, unknown>>).map(checkinFromRow)
+  const today = dateKey(new Date())
+  const cutoff = statisticsEndValue > today ? today : statisticsEndValue
+  const rangeStart = statisticsStart(cutoff, statisticsRange)
   const statisticRows = target.prepare(`SELECT hc.* FROM habit_checkins hc WHERE hc.date BETWEEN ? AND ?
-    AND hc.habit_id IN (SELECT id FROM habits WHERE archived_at IS NULL AND deleted_at IS NULL ${projectPredicate})`).all(rangeStart, statisticsEndValue, ...projectIds) as Array<Record<string, unknown>>
+    AND hc.habit_id IN (SELECT id FROM habits WHERE archived_at IS NULL AND deleted_at IS NULL ${projectPredicate})`).all(rangeStart, cutoff, ...projectIds) as Array<Record<string, unknown>>
   const checkinsByHabit = new Map<string, Map<string, HabitCheckin>>()
   for (const row of statisticRows) {
     const checkin = checkinFromRow(row)
@@ -158,8 +162,7 @@ export function loadHabitPage(startValue: unknown, endValue: unknown, projectIds
     dates.add(row.date)
     completedByHabit.set(row.habit_id, dates)
   }
-  const today = dateKey(new Date())
-  return { habits: habits.map((habit) => withStats(habit, checkinsByHabit.get(habit.id) || new Map(), completedByHabit.get(habit.id) || new Set(), today, statisticsRange, statisticsEndValue)), checkins }
+  return { habits: habits.map((habit) => withStats(habit, checkinsByHabit.get(habit.id) || new Map(), completedByHabit.get(habit.id) || new Set(), today, statisticsRange, cutoff)), checkins }
 }
 
 export function loadHabitStatistics(
@@ -290,23 +293,31 @@ export function deleteHabit(idValue: unknown): boolean {
   })
 }
 
-export function setHabitCheckin(habitIdValue: unknown, dateValue: unknown, valueValue: unknown, noteValue: unknown): HabitCheckin {
+export function setHabitCheckin(habitIdValue: unknown, dateValue: unknown, valueValue: unknown, noteValue: unknown,
+  expected?: import('../../shared/types').HabitCheckinExpectation): HabitCheckin {
   return inImmediateTransaction(currentDatabase(), () => {
     if (typeof habitIdValue !== 'string' || !habitIdValue || !validDate(dateValue)) throw new TypeError('Invalid habit check-in')
     const target = currentDatabase()
     const habitRow = target.prepare('SELECT * FROM habits WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL').get(habitIdValue) as Record<string, unknown> | undefined
     if (!habitRow) throw new TypeError('Habit not found')
     const habit = habitFromRow(habitRow)
-    if (!scheduled(habit, dateValue)) throw new TypeError('Habit is not scheduled for this date')
+    const futureBlocked = dateValue > dateKey(new Date()) && !target.prepare(
+      "SELECT 1 FROM app_state WHERE key='schedule_settings' AND json_type(value_json,'$.allowFutureHabitCheckins')='true'"
+    ).get()
+    if (futureBlocked || !scheduled(habit, dateValue)) throw new TypeError('Habit is not scheduled for this date')
     const value = Math.max(0, Number(valueValue) || 0)
-    const completed = value >= habit.targetValue
-    const note = typeof noteValue === 'string' ? noteValue.slice(0, 500) : ''
+    const prior = target.prepare('SELECT target_at_checkin,value,note FROM habit_checkins WHERE habit_id=? AND date=?').get(habitIdValue, dateValue)
+    const threshold = Number(prior?.target_at_checkin ?? habit.targetValue)
+    if (expected && (threshold !== expected.target || Number(prior?.value ?? 0) !== expected.value ||
+      String(prior?.note ?? '') !== expected.note)) throw new Error('HISTORY_CONFLICT')
+    const completed = value >= threshold
+    const note = typeof noteValue === 'string' ? Array.from(noteValue).slice(0, 500).join('') : ''
     const now = new Date().toISOString()
-    target.prepare(`INSERT INTO habit_checkins(habit_id,date,value,completed,note,completed_at,updated_at)
-      VALUES(?,?,?,?,?,?,?) ON CONFLICT(habit_id,date) DO UPDATE SET value=excluded.value,completed=excluded.completed,
+    target.prepare(`INSERT INTO habit_checkins(habit_id,date,value,completed,note,completed_at,updated_at,target_at_checkin)
+      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(habit_id,date) DO UPDATE SET target_at_checkin=excluded.target_at_checkin,value=excluded.value,completed=excluded.completed,
       note=excluded.note,completed_at=CASE WHEN excluded.completed=1 THEN COALESCE(habit_checkins.completed_at,excluded.completed_at) ELSE NULL END,
       updated_at=excluded.updated_at,record_version=habit_checkins.record_version+1`)
-      .run(habitIdValue, dateValue, value, Number(completed), note, completed ? now : null, now)
+      .run(habitIdValue, dateValue, value, Number(completed), note, completed ? now : null, now, threshold)
     const saved = checkinFromRow(target.prepare('SELECT * FROM habit_checkins WHERE habit_id=? AND date=?').get(habitIdValue, dateValue) as Record<string, unknown>)
     enqueueSyncChange(target, 'habit_checkin', `${habitIdValue}:${dateValue}`, 'upsert', { ...saved, updatedAt: now })
     return saved

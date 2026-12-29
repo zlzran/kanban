@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
-import { app, dialog, nativeImage, net, protocol } from 'electron'
+import { app, dialog, nativeImage, net, powerMonitor, protocol } from 'electron'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
 import {
   closeStorage,
@@ -18,12 +18,11 @@ import {
   loadKanbanRecordVersion,
   loadCardKernelMutationMetadata,
   loadHabitRecordVersion,
-  resolveNoteImage as storageResolveNoteImage,
-  completeFocusSession,
-  saveFocusState
+  resolveNoteImage as storageResolveNoteImage
 } from './storage'
 import { createMainWindow, showMainWindow } from './windows/mainWindow'
 import { openInbox } from './windows/quickInboxWindow'
+import { installMacHelpMenu } from './windows/helpWindow'
 import {
   buildDockFocusAction,
   createStatusBarIcon,
@@ -40,78 +39,84 @@ import {
 } from './system/shortcuts'
 import { mainWindow, setAppLanguage, setAppQuitting, setCurrentInboxShortcut, setFocusDisplaySettings, setStatusBarTimer, setStatusBarFocus, setStatusBarTray, statusBarFocus, statusBarTray, statusBarTimer, type StatusBarFocus } from './system/appState'
 import { registerIpcHandlers } from './ipc/register'
-import { initializePurchaseManager, refreshPurchaseEntitlement } from './system/purchaseManager'
-import { configureICloudSync, configureS3Sync, deleteRemoteSyncWorkspace, disconnectSyncConnection, disposeSyncRuntime, importRemoteSyncWorkspace, initializeSyncRuntime, listRemoteSyncWorkspaces, loadSyncConnectionInfo, loadSyncRuntimeState, loadWorkspaceSyncSettings, noteSyncBackgroundTransition, noteSyncForegroundTransition, refreshConfiguredSyncTransport, requestSyncNow, setWorkspaceSyncEnabled, suspendSyncTransport } from './sync/runtime'
-import { runKernelShadowRead } from './kernel/shadowRead'
+import { getPurchaseStatus, initializePurchaseManager, onEntitlementChanged, refreshPurchaseEntitlement } from './system/purchaseManager'
+import { configureS3Sync, deleteRemoteSyncWorkspace, disconnectSyncConnection, disposeSyncRuntime, importRemoteSyncWorkspace, initializeSyncRuntime, listRemoteSyncWorkspaces, loadSyncConnectionInfo, loadSyncRuntimeState, loadWorkspaceSyncSettings, noteSyncActivity, noteSyncBackgroundTransition, noteSyncForegroundTransition, noteSyncSystemResume, refreshConfiguredSyncTransport, requestSyncNow, setWorkspaceSyncEnabled, suspendSyncTransport } from './sync/runtime'
+import type { RemoteEntityChange } from '../shared/types/app'
 import { KernelWriteRuntime } from './kernel/kernelWriteRuntime'
 import { refreshReminderScheduler, startReminderScheduler, stopReminderScheduler } from './system/reminderScheduler'
 import { initializeMacReminderNotifications } from './system/macReminderNotifications'
 
 const APP_DISPLAY_NAME = '移山看板'
-// In development macOS launches the Electron host bundle, whose executable
-// name is otherwise exposed by the Dock. Keep both Electron's application
-// name and the native process title aligned with the packaged display name.
+const macDev = process.platform === 'darwin' && !app.isPackaged
+// Resolve the existing profile first. The development label must not move workspace data.
 app.setName(APP_DISPLAY_NAME)
-process.title = APP_DISPLAY_NAME
-if (process.platform === 'darwin') initializeMacReminderNotifications()
+if (macDev) {
+  const profile = app.getPath('userData')
+  const session = app.getPath('sessionData')
+  app.setName('移山看板（测试版）')
+  if (app.getPath('userData') !== profile) app.setPath('userData', profile)
+  if (app.getPath('sessionData') !== session) app.setPath('sessionData', session)
+}
+process.title = app.getName()
 protocol.registerSchemesAsPrivileged([{
   scheme: 'yishankanban-attachment',
   privileges: { standard: true, secure: true, supportFetchAPI: true }
 }])
-const appIconPath = join(app.getAppPath(), 'build/icon.png')
-let kernelWriter: KernelWriteRuntime | null = null
-let kernelRecurrenceMinuteTimer: ReturnType<typeof setTimeout> | null = null
-let kernelRecurrenceForegroundTimer: ReturnType<typeof setTimeout> | null = null
-let kernelRecurrenceRunning = false
-const KERNEL_RECURRENCE_FOREGROUND_GRACE_MS = 1_200
-const KERNEL_RECURRENCE_MINUTE_GRACE_MS = 250
+const devIconPath = join(app.getAppPath(), 'build/native/dev.png')
+const appIconPath = macDev && existsSync(devIconPath) ? devIconPath : join(app.getAppPath(), 'build/icon.png')
+let kernelWriter: KernelWriteRuntime
+let recurrenceMinuteTimer: ReturnType<typeof setTimeout> | null = null
+let recurrenceForegroundTimer: ReturnType<typeof setTimeout> | null = null
+let recurrenceRunning = false
+const RECURRENCE_FOREGROUND_GRACE_MS = 1_200
+const RECURRENCE_MINUTE_GRACE_MS = 250
 
-function recurrenceCheckTime(date = new Date()): string {
-  const pad = (value: number): string => String(value).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
-
-async function runKernelRecurrenceCheck(): Promise<void> {
-  if (!kernelWriter || kernelRecurrenceRunning || !mainWindow || mainWindow.isDestroyed()
-    || !mainWindow.isVisible() || !mainWindow.isFocused()) return
-  kernelRecurrenceRunning = true
+async function runRecurrenceCheck(): Promise<void> {
+  if (recurrenceRunning) return scheduleRecurrenceForegroundCheck()
+  recurrenceRunning = true
   try {
-    await kernelWriter.expandDueRecurrenceRules(recurrenceCheckTime())
+    if (await kernelWriter.expandDueRecurrenceRules(new Date().toISOString())) refreshReminderScheduler()
   } catch (error) {
-    console.error('[kernel] recurrence maintenance failed', error)
+    console.error('Recurrence maintenance failed', error)
   } finally {
-    kernelRecurrenceRunning = false
+    recurrenceRunning = false
   }
 }
 
-function scheduleKernelRecurrenceForegroundCheck(): void {
-  if (!kernelWriter || kernelRecurrenceForegroundTimer) return
-  kernelRecurrenceForegroundTimer = setTimeout(() => {
-    kernelRecurrenceForegroundTimer = null
-    void runKernelRecurrenceCheck()
-  }, KERNEL_RECURRENCE_FOREGROUND_GRACE_MS)
+function scheduleRecurrenceForegroundCheck(): void {
+  if (recurrenceForegroundTimer) return
+  recurrenceForegroundTimer = setTimeout(() => {
+    recurrenceForegroundTimer = null
+    void runRecurrenceCheck()
+  }, RECURRENCE_FOREGROUND_GRACE_MS)
 }
 
-function scheduleKernelRecurrenceMinuteCheck(): void {
-  if (!kernelWriter) return
-  if (kernelRecurrenceMinuteTimer) clearTimeout(kernelRecurrenceMinuteTimer)
+function scheduleRecurrenceMinuteCheck(): void {
+  if (recurrenceMinuteTimer) clearTimeout(recurrenceMinuteTimer)
   const now = Date.now()
-  kernelRecurrenceMinuteTimer = setTimeout(() => {
-    kernelRecurrenceMinuteTimer = null
-    void runKernelRecurrenceCheck()
-    scheduleKernelRecurrenceMinuteCheck()
-  }, 60_000 - (now % 60_000) + KERNEL_RECURRENCE_MINUTE_GRACE_MS)
+  recurrenceMinuteTimer = setTimeout(() => {
+    recurrenceMinuteTimer = null
+    void runRecurrenceCheck()
+    scheduleRecurrenceMinuteCheck()
+  }, 60_000 - (now % 60_000) + RECURRENCE_MINUTE_GRACE_MS)
 }
 
-function stopKernelRecurrenceScheduler(): void {
-  if (kernelRecurrenceForegroundTimer) clearTimeout(kernelRecurrenceForegroundTimer)
-  if (kernelRecurrenceMinuteTimer) clearTimeout(kernelRecurrenceMinuteTimer)
-  kernelRecurrenceForegroundTimer = null
-  kernelRecurrenceMinuteTimer = null
+function handleSystemResume(): void {
+  noteSyncSystemResume()
+  scheduleRecurrenceMinuteCheck()
+  scheduleRecurrenceForegroundCheck()
+  refreshReminderScheduler()
+}
+
+function stopRecurrenceScheduler(): void {
+  if (recurrenceForegroundTimer) clearTimeout(recurrenceForegroundTimer)
+  if (recurrenceMinuteTimer) clearTimeout(recurrenceMinuteTimer)
+  recurrenceForegroundTimer = null
+  recurrenceMinuteTimer = null
 }
 
 // Set both Chromium and application storage before acquiring the instance lock.
-// A separate parent also prevents discovery of the user's legacy Vistask index.
+// A separate parent also prevents discovery of the user's legacy workspace index.
 const checkout = join(__dirname, '../..')
 if (!app.isPackaged && statSync(join(checkout, '.git'), { throwIfNoEntry: false })?.isFile()
   && !(process.env.YISHANKANBAN_E2E === '1' && app.commandLine.hasSwitch('user-data-dir'))) {
@@ -124,9 +129,29 @@ if (!app.isPackaged && statSync(join(checkout, '.git'), { throwIfNoEntry: false 
 }
 const hasSingleInstanceLock = app.requestSingleInstanceLock()
 if (!hasSingleInstanceLock) app.quit()
+if (hasSingleInstanceLock && process.platform === 'darwin') {
+  // Multiple development checkouts can share a bundle ID but own different queues.
+  const separateProfile = macDev && (app.commandLine.hasSwitch('user-data-dir') ||
+    statSync(join(checkout, '.git'), { throwIfNoEntry: false })?.isFile())
+  process.env.YISHAN_REMINDER_PROFILE = separateProfile
+    ? createHash('sha256').update(app.getPath('userData')).digest('hex').slice(0, 16) : ''
+  initializeMacReminderNotifications(refreshReminderScheduler)
+}
+
+app.on('web-contents-created', (_, contents) => {
+  contents.on('before-input-event', noteSyncActivity)
+  contents.on('before-mouse-event', noteSyncActivity)
+})
 
 app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) return
+  // A dev-server restart during offline migration must not reopen SQLite.
+  const maintenance = statSync(join(app.getPath('userData'), '.v2-cutover'), { throwIfNoEntry: false })
+  if (maintenance?.isFile() && Date.now() - maintenance.mtimeMs < 30 * 60_000) {
+    console.info('移山正在切换同步协议，请在迁移结束后重新打开。')
+    app.quit()
+    return
+  }
   const startupReadyAt = performance.now()
   electronApp.setAppUserModelId('com.seanran.yishankanban')
   if (process.platform === 'darwin' && app.dock && existsSync(appIconPath)) {
@@ -165,8 +190,7 @@ app.whenReady().then(async () => {
   let performDockAction: (action: 'pause' | 'resume') => void
   const completeFocus = (focus: StatusBarFocus): void => {
     const completedAt = new Date(focus.endsAt).toISOString()
-    const recordId = randomUUID()
-    showFocusCompletionNotification(showWindow)
+    const recordId = focus.sessionId ?? randomUUID()
     const target = mainWindow
     const completion = { cardId: focus.cardId, targetType: focus.targetType || 'card' as const,
       endsAt: focus.endsAt, durationMs: focus.durationMs, completedAt, recordId }
@@ -175,13 +199,14 @@ app.whenReady().then(async () => {
         target.webContents.send('focus:completed', { ...focus, completedAt, recordId })
       }
     }
-    if (!kernelWriter) {
-      if (completeFocusSession(completion)) notifyRenderer()
-      return
-    }
     void kernelWriter.completeFocusSession(completion).then((applied) => {
-      if (applied || completeFocusSession(completion)) notifyRenderer()
-    }).catch(() => { if (completeFocusSession(completion)) notifyRenderer() })
+      if (!applied) return
+      notifyRenderer()
+      showFocusCompletionNotification(() => {
+        showWindow()
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('focus:list-action')
+      })
+    }).catch(error => console.error('Could not complete focus session', error))
   }
   const refreshFocusSurfaces = (): void => {
     updateFocusSurfaces(dockStatusBarIcon, appIconPath, performDockAction, showWindow, completeFocus)
@@ -196,39 +221,78 @@ app.whenReady().then(async () => {
     refreshStatusBarFocus,
     () => loadStartupState().focus,
     (focus) => {
-      if (kernelWriter?.canSaveFocusState(focus)) {
-        void kernelWriter.saveFocusState(focus).catch(() => saveFocusState(focus))
-        return true
-      }
-      return saveFocusState(focus)
+      if (!kernelWriter.canSaveFocusState(focus)) return false
+      void kernelWriter.saveFocusState(focus).catch(error => console.error('Could not persist focus session', error))
+      return true
     }
   )
   const openQuickInbox = (): void => openInbox(appIconPath)
 
-  if (!app.isPackaged && process.env.YISHANKANBAN_KERNEL_WRITES === '1') {
-    kernelWriter = new KernelWriteRuntime({
-      executable: join(app.getAppPath(), 'build/native/yishankanban-kernel'),
-      getWorkspacePath: () => getDatabaseInfo().path,
-      getTagRecordVersion: (tagId) => loadTagRecordVersion(tagId),
-      getProjectRecordVersion: (projectId) => loadProjectRecordVersion(projectId),
-      getKanbanRecordVersion: (kanbanId) => loadKanbanRecordVersion(kanbanId),
-      getCardMutationMetadata: (cardId) => loadCardKernelMutationMetadata(cardId),
-      getHabitRecordVersion: (habitId) => loadHabitRecordVersion(habitId),
-      onEvent: (event) => {
-        const target = mainWindow
-        if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return
-        target.webContents.send('workspace:entities-changed', [{
-          entityType: event.entityType === 'kanban' ? 'board' : event.entityType,
-          entityId: event.entityId,
-          operation: event.operation === 'created' ? 'upsert' : event.operation === 'updated' ? 'patch' : 'delete',
-          projectId: event.projectId,
-          boardId: event.kanbanId,
-          fields: event.changedFields
-        }], true)
-      }
-    })
-    console.info('[kernel] development project, kanban, Tag, and ordinary task writes enabled')
+  // The kernel delivers one event per occurrence in a synchronous loop.
+  // Preserve order, but let the renderer hydrate the entire delivery once.
+  let pendingRecurrence: { target: NonNullable<typeof mainWindow>; path: string; changes: RemoteEntityChange[] } | undefined
+  const flushRecurrence = (): void => {
+    const batch = pendingRecurrence
+    pendingRecurrence = undefined
+    if (!batch || batch.target !== mainWindow || batch.target.isDestroyed() ||
+        batch.target.webContents.isDestroyed() || batch.path !== getDatabaseInfo().path) return
+    batch.target.webContents.send('workspace:entities-changed', batch.changes, false)
   }
+  kernelWriter = new KernelWriteRuntime({
+    freeEdition: () => !getPurchaseStatus().isPro,
+    executable: app.isPackaged
+      ? join(process.resourcesPath, 'native/yishankanban-kernel')
+      : join(app.getAppPath(), 'build/native/yishankanban-kernel'),
+    getWorkspacePath: () => getDatabaseInfo().path,
+    getTagRecordVersion: (tagId) => loadTagRecordVersion(tagId),
+    getProjectRecordVersion: (projectId) => loadProjectRecordVersion(projectId),
+    getKanbanRecordVersion: (kanbanId) => loadKanbanRecordVersion(kanbanId),
+    getCardMutationMetadata: (cardId) => loadCardKernelMutationMetadata(cardId),
+    getHabitRecordVersion: (habitId) => loadHabitRecordVersion(habitId),
+    onEventGap: () => {
+      scheduleRecurrenceForegroundCheck()
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send('workspace:entities-changed', [{
+          entityType: 'app_state', entityId: 'kernel-event-gap', operation: 'patch', fields: ['*']
+        }])
+      }
+    },
+    onEvent: (event) => {
+      // A rule may change after its page was scanned. Coalesce commits, including while hidden.
+      if (!event.commandId?.startsWith('desktop-recurrence:') &&
+          ['card', 'project', 'kanban'].includes(event.entityType) &&
+          (event.operation === 'created' || event.changedFields.some(field =>
+            /^(?:[*]|repeat|cardType|status|executionStatus|lifecycleStatus|deletedAt|archivedAt)/.test(field)))) {
+        scheduleRecurrenceForegroundCheck()
+      }
+      // The note IPC already returns the committed revision and invalidates
+      // projections. Echoing that same save remounts the active editor.
+      if (event.entityType === 'note_document' && event.commandId?.startsWith('desktop-note:')) return
+      const target = mainWindow
+      if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return
+      const change: RemoteEntityChange = {
+        entityType: event.entityType === 'kanban' ? 'board' : event.entityType,
+        entityId: event.entityId,
+        operation: event.operation === 'created' ? 'upsert' : event.operation === 'updated' ? 'patch' : 'delete',
+        projectId: event.projectId,
+        boardId: event.kanbanId,
+        fields: event.changedFields
+      }
+      if (!event.commandId?.startsWith('desktop-recurrence:')) {
+        flushRecurrence()
+        target.webContents.send('workspace:entities-changed', [change], true)
+        return
+      }
+      if (event.entityType === 'card' && event.operation === 'created') change.generatedOccurrence = true
+      const path = getDatabaseInfo().path
+      if (pendingRecurrence?.target !== target || pendingRecurrence.path !== path) {
+        pendingRecurrence = { target, path, changes: [] }
+        queueMicrotask(flushRecurrence)
+      }
+      pendingRecurrence.changes.push(change)
+    }
+  })
+  console.info('[kernel] Go workspace runtime selected')
 
   // IPC must exist before renderer code starts. Once registered, let the
   // window parse and paint in parallel with nonessential Dock/status setup.
@@ -240,12 +304,12 @@ app.whenReady().then(async () => {
     unregisterShortcutForCapture: unregisterInboxShortcutForCapture,
     restoreShortcutAfterCapture: () => restoreInboxShortcutAfterCapture(openQuickInbox),
     appIconPath,
+    scheduleRecurrenceCheck: scheduleRecurrenceForegroundCheck,
     refreshReminders: refreshReminderScheduler,
     refreshSyncTransport: refreshConfiguredSyncTransport,
     suspendSyncTransport,
     loadSyncConnection: loadSyncConnectionInfo,
     configureS3Sync,
-    configureICloudSync,
     listRemoteSyncWorkspaces,
     importRemoteSyncWorkspace,
     deleteRemoteSyncWorkspace,
@@ -254,7 +318,7 @@ app.whenReady().then(async () => {
     requestSyncNow,
     loadSyncRuntimeState,
     disconnectSyncConnection,
-    ...(kernelWriter ? { kernelWriter } : {})
+    kernelWriter
   })
   initializeSyncRuntime((changes) => {
     if (changes.some((change) => change.entityType === 'card' || change.entityType === 'board'
@@ -268,37 +332,34 @@ app.whenReady().then(async () => {
     const target = mainWindow
     if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return
     target.webContents.send('sync:state-changed', state)
-  }, app.getPath('userData'), kernelWriter || undefined)
+  }, app.getPath('userData'), kernelWriter, () => getPurchaseStatus().isPro)
+  onEntitlementChanged(isPro => {
+    if (!isPro) suspendSyncTransport()
+    else void refreshConfiguredSyncTransport().catch(error => console.error('Could not resume sync', error))
+  })
+  installMacHelpMenu()
   createMainWindow(appIconPath)
-  startReminderScheduler((cardId) => {
+  startReminderScheduler((cardId, action) => {
     showMainWindow(() => createMainWindow(appIconPath))
     const target = mainWindow
     if (!target || target.isDestroyed()) return
-    const send = (): void => target.webContents.send('reminder:open-card', cardId)
+    const send = (): void => target.webContents.send('reminder:open-card', cardId, action)
     if (target.webContents.isLoadingMainFrame()) target.webContents.once('did-finish-load', send)
     else send()
   }, () => {
     const target = mainWindow
     if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return
     target.webContents.send('reminder:activity-changed')
-  })
-  scheduleKernelRecurrenceForegroundCheck()
-  scheduleKernelRecurrenceMinuteCheck()
-  if (!app.isPackaged && process.env.YISHANKANBAN_KERNEL_SHADOW_READ === '1') {
-    const kernelExecutable = join(app.getAppPath(), 'build/native/yishankanban-kernel')
-    setTimeout(() => {
-      void runKernelShadowRead(kernelExecutable)
-        .then(() => console.info('[kernel] shadow read passed'))
-        .catch((error) => console.error('[kernel] shadow read failed', error))
-    }, 3_000)
-  }
+  }, kernelWriter)
+  scheduleRecurrenceForegroundCheck()
+  scheduleRecurrenceMinuteCheck()
   // Credential lookup and transport setup are deliberately after first-window
   // creation. Installing a transport schedules, rather than awaits, network I/O.
   void refreshConfiguredSyncTransport().catch((error) => console.error('Could not configure workspace sync', error))
   if (!app.isPackaged) console.info(`[startup] main window requested in ${(performance.now() - startupReadyAt).toFixed(1)}ms`)
 
   registerInboxShortcut(initialState.shortcuts.inbox, openQuickInbox)
-  const initialFocusDockState = initialState.focus
+  const initialFocusDockState = initialState.focus && !initialState.focus.untimed
     ? initialState.focus.running ? 'running' : 'paused'
     : 'none'
   setDockFocusMenu(initialFocusDockState, performDockAction)
@@ -313,11 +374,12 @@ app.whenReady().then(async () => {
     }
   }, 1000))
 
+  powerMonitor.on('resume', handleSystemResume)
   let purchaseFocusRefreshTimer: ReturnType<typeof setTimeout> | null = null
   app.on('browser-window-focus', () => {
     foregroundSettlingUntil = Date.now() + 300
     noteSyncForegroundTransition()
-    scheduleKernelRecurrenceForegroundCheck()
+    scheduleRecurrenceForegroundCheck()
     // Notification actions can be performed while the app is backgrounded or
     // closed. Drain them as soon as the app returns, and refill macOS's bounded
     // pending-notification queue after any reminders that fired meanwhile.
@@ -332,8 +394,8 @@ app.whenReady().then(async () => {
   })
   app.on('browser-window-blur', () => {
     noteSyncBackgroundTransition()
-    if (kernelRecurrenceForegroundTimer) clearTimeout(kernelRecurrenceForegroundTimer)
-    kernelRecurrenceForegroundTimer = null
+    if (recurrenceForegroundTimer) clearTimeout(recurrenceForegroundTimer)
+    recurrenceForegroundTimer = null
     if (!purchaseFocusRefreshTimer) return
     clearTimeout(purchaseFocusRefreshTimer)
     purchaseFocusRefreshTimer = null
@@ -342,7 +404,7 @@ app.whenReady().then(async () => {
   app.on('second-instance', () => showMainWindow(() => createMainWindow(appIconPath)))
 
   app.on('activate', () => {
-    if (!mainWindow || mainWindow.isDestroyed()) createMainWindow(appIconPath)
+    showWindow()
     refreshReminderScheduler()
   })
 }).catch((error) => {
@@ -358,7 +420,8 @@ app.on('before-quit', () => {
 app.on('will-quit', () => {
   // The save handshake may cancel quitting. Keep writers and schedulers alive
   // until closure is actually approved, including while final drafts drain.
-  stopKernelRecurrenceScheduler()
+  powerMonitor.off('resume', handleSystemResume)
+  stopRecurrenceScheduler()
   stopReminderScheduler()
   if (kernelWriter) void kernelWriter.dispose()
   const { statusBarTimer: liveTimer } = { statusBarTimer: statusBarTimer }

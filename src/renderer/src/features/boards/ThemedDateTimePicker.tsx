@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useFloatingMenu } from '../../hooks/useContextMenuPosition'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { localize, useLanguage } from '../../contexts/LanguageContext'
 
@@ -34,13 +35,12 @@ function PickerIcon({ type }: { type: 'date' | 'time' }): React.JSX.Element {
 export default function ThemedDateTimePicker({ type, value, disabled = false, ariaLabel, onChange }: ThemedDateTimePickerProps): React.JSX.Element {
   const { language } = useLanguage()
   const triggerRef = useRef<HTMLButtonElement | null>(null)
-  const popoverRef = useRef<HTMLDivElement | null>(null)
   const [open, setOpen] = useState(false)
   const selectedDate = useMemo(() => parseDate(value), [value])
   const [viewMonth, setViewMonth] = useState(() => new Date(selectedDate.getFullYear(), selectedDate.getMonth(), 1))
   const [draftHour, setDraftHour] = useState(() => Number(value.slice(0, 2)) || 0)
   const [draftMinute, setDraftMinute] = useState(() => Number(value.slice(3, 5)) || 0)
-  const [position, setPosition] = useState({ left: 8, top: 8 })
+  const popoverRef = useFloatingMenu<HTMLDivElement>(open ? triggerRef : null, 'start', 'below')
 
   useEffect(() => {
     if (!open) return
@@ -51,17 +51,6 @@ export default function ThemedDateTimePicker({ type, value, disabled = false, ar
     }
   }, [open, selectedDate, type, value])
 
-  useLayoutEffect(() => {
-    if (!open || !triggerRef.current || !popoverRef.current) return
-    const trigger = triggerRef.current.getBoundingClientRect()
-    const panel = popoverRef.current.getBoundingClientRect()
-    const left = Math.min(window.innerWidth - panel.width - 8, Math.max(8, trigger.left))
-    const below = trigger.bottom + 6
-    const top = below + panel.height <= window.innerHeight - 8
-      ? below
-      : Math.max(8, trigger.top - panel.height - 6)
-    setPosition({ left, top })
-  }, [open, type, viewMonth])
 
   useEffect(() => {
     if (!open) return
@@ -114,7 +103,7 @@ export default function ThemedDateTimePicker({ type, value, disabled = false, ar
         onClick={() => setOpen((current) => !current)}><PickerIcon type={type} /></button>
     </div>
     {open && createPortal(<div ref={popoverRef}
-      className={`themed-picker-popover app-floating-menu ${type}`} style={position}
+      className={`themed-picker-popover app-floating-menu ${type}`}
       role="dialog" aria-label={ariaLabel} onPointerDown={(event) => event.stopPropagation()}>
       {type === 'date' ? <>
         <header>

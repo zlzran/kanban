@@ -19,7 +19,7 @@ func syncFieldPaths(kind string, payload map[string]any) []string {
 		}
 	}
 	for key, v := range payload {
-		if key == "updatedAt" {
+		if key == "updatedAt" || kind == "note_block" && key == "resolvedNoteFields" {
 			continue
 		}
 		if kind == "board" && key == "filter" || kind == "card" && key == "tagChanges" || kind == "app_state" && key == "patch" {
@@ -48,23 +48,36 @@ func saveFieldRevisions(tx *sql.Tx, kind, id string, revision int64, device stri
 }
 
 func syncFieldConflicts(tx *sql.Tx, kind, id, operation string, base int64, pending, payload map[string]any) ([]string, error) {
+	return syncFieldConflictsWithChoices(tx, kind, id, operation, base, pending, payload, nil, "", 0)
+}
+func syncFieldConflictsWithChoices(tx *sql.Tx, kind, id, operation string, base int64, pending, payload map[string]any, choices map[string]int64, device string, incoming int64) ([]string, error) {
 	changed := map[string]bool{}
 	for _, field := range syncFieldPaths(kind, pending) {
 		changed[field] = true
 	}
 	// Negative base is reserved for explicit conflict resolution.
 	if base >= 0 {
-		rows, err := tx.Query(`SELECT field_path FROM sync_field_revisions WHERE entity_type=? AND entity_id=? AND revision>?`, kind, id, base)
+		rows, err := tx.Query(`SELECT field_path,revision,COALESCE(device_id,'') FROM sync_field_revisions WHERE entity_type=? AND entity_id=? AND revision>?`, kind, id, base)
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var field string
-			if err = rows.Scan(&field); err != nil {
+			var field, source string
+			var revision int64
+			if err = rows.Scan(&field, &revision, &source); err != nil {
 				return nil, err
 			}
-			changed[field] = true
+			// A retry can publish two successive edits based on the same
+			// revision. Pending local fields remain protected above.
+			continuation := kind == "note_block" && operation != "delete" ||
+				operation == "patch" && (kind == "project" || kind == "board" || kind == "card")
+			if continuation && device != "" && source == device && incoming > revision {
+				continue
+			}
+			if revision > choices[field] {
+				changed[field] = true
+			}
 		}
 		if err = rows.Err(); err != nil {
 			return nil, err

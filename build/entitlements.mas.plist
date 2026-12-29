@@ -10,13 +10,8 @@
     <true/>
     <key>com.apple.security.network.client</key>
     <true/>
-    <key>com.apple.developer.icloud-container-identifiers</key>
-    <array>
-      <string>iCloud.com.seanran.yishankanban.sync</string>
-    </array>
-    <key>com.apple.developer.icloud-services</key>
-    <array>
-      <string>CloudKit</string>
-    </array>
+    <!-- The inherited Kernel helper listens only on 127.0.0.1. -->
+    <key>com.apple.security.network.server</key>
+    <true/>
   </dict>
 </plist>

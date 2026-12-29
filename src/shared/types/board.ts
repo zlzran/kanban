@@ -58,12 +58,21 @@ export interface BoardCardPage {
 }
 
 export interface CardLoadContext {
-  /** Kanban metadata plus only the target card's ancestor/descendant branch. */
+  /** Continue active generated children with loadCardChildren and no filters. Null starts the first page. */
+  rulePages?: Array<{ ruleId: string; nextCursor: BoardCardPageCursor | null; total: number }>
   board: Board
 }
 
 /** Exact target-scoped facts for blocker decisions and card menus. */
 export interface CardExecutionContext {
+  /** Non-persisted Kernel snapshot, target first. Absent on desktop storage reads. */
+  executionPath?: Array<{
+    cardId: string
+    availableAt?: string
+    parentBlock?: 'done' | 'staged' | 'deleted' | 'paused' | 'abandoned' | 'cycle'
+    previousId?: string
+    frontSort?: number
+  }>
   /** Target ancestor chain plus only the preceding cards that can block it. */
   board: Board
   hierarchy: CardHierarchySummary

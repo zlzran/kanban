@@ -62,15 +62,16 @@ type HabitWithStats struct {
 }
 
 type HabitCheckin struct {
-	HabitID       string  `json:"habitId"`
-	Date          string  `json:"date"`
-	Value         float64 `json:"value"`
-	Completed     bool    `json:"completed"`
-	Note          string  `json:"note"`
-	CompletedAt   *string `json:"completedAt"`
-	UpdatedAt     string  `json:"updatedAt"`
-	RecordVersion int64   `json:"recordVersion"`
-	SyncRevision  int64   `json:"syncRevision"`
+	TargetAtCheckin *float64 `json:"targetAtCheckin"`
+	HabitID         string   `json:"habitId"`
+	Date            string   `json:"date"`
+	Value           float64  `json:"value"`
+	Completed       bool     `json:"completed"`
+	Note            string   `json:"note"`
+	CompletedAt     *string  `json:"completedAt"`
+	UpdatedAt       string   `json:"updatedAt"`
+	RecordVersion   int64    `json:"recordVersion"`
+	SyncRevision    int64    `json:"syncRevision"`
 }
 
 type HabitPage struct {
@@ -89,6 +90,21 @@ type HabitCheckinMutationResult struct {
 }
 
 func (repository *Repository) LoadHabitPage(start, end, statisticsRange, statisticsEnd string) (HabitPage, error) {
+	return repository.ScopedHabitPage(start, end, statisticsRange, statisticsEnd, HabitScope{})
+}
+
+func (repository *Repository) ScopedHabitPage(start, end, statisticsRange, statisticsEnd string, scope HabitScope) (HabitPage, error) {
+	if len(scope.ProjectIDs) > 1000 {
+		return HabitPage{}, ErrInvalidScopedRead
+	}
+	predicate, ids := scope.filter("project_id")
+	joined, _ := scope.filter("h.project_id")
+	if scope.HabitID != "" {
+		predicate += " AND id=?"
+		joined += " AND h.id=?"
+		ids = append(ids, scope.HabitID)
+	}
+	checkFilter := " AND habit_id IN (SELECT id FROM habits WHERE archived_at IS NULL AND deleted_at IS NULL" + predicate + ")"
 	if !validHabitDate(start) || !validHabitDate(end) || start > end {
 		return HabitPage{}, ErrInvalidTaskCard
 	}
@@ -98,7 +114,7 @@ func (repository *Repository) LoadHabitPage(start, end, statisticsRange, statist
 	if !validHabitDate(statisticsEnd) {
 		statisticsEnd = end
 	}
-	rows, err := repository.db.Query(`SELECT id,title,kind,target_value,unit,color,weekdays_json,month_days_json,start_date,end_date,project_id,archived_at,deleted_at,created_at,updated_at,record_version,sync_revision FROM habits WHERE archived_at IS NULL AND deleted_at IS NULL ORDER BY created_at,id`)
+	rows, err := repository.db.Query(`SELECT id,title,kind,target_value,unit,color,weekdays_json,month_days_json,start_date,end_date,project_id,archived_at,deleted_at,created_at,updated_at,record_version,sync_revision FROM habits WHERE archived_at IS NULL AND deleted_at IS NULL`+predicate+` ORDER BY created_at,id`, ids...)
 	if err != nil {
 		return HabitPage{}, err
 	}
@@ -114,7 +130,7 @@ func (repository *Repository) LoadHabitPage(start, end, statisticsRange, statist
 	if err = rows.Close(); err != nil {
 		return HabitPage{}, err
 	}
-	checkRows, err := repository.db.Query(`SELECT habit_id,date,value,completed,note,completed_at,updated_at,record_version,sync_revision FROM habit_checkins WHERE date BETWEEN ? AND ? ORDER BY date,habit_id`, start, end)
+	checkRows, err := repository.db.Query(`SELECT habit_id,date,value,completed,note,completed_at,updated_at,record_version,sync_revision,target_at_checkin FROM habit_checkins WHERE date BETWEEN ? AND ?`+checkFilter+` ORDER BY date,habit_id`, append([]any{start, end}, ids...)...)
 	if err != nil {
 		return HabitPage{}, err
 	}
@@ -130,37 +146,39 @@ func (repository *Repository) LoadHabitPage(start, end, statisticsRange, statist
 	if err = checkRows.Close(); err != nil {
 		return HabitPage{}, err
 	}
+	today := time.Now().Format(time.DateOnly)
+	statisticsEnd = min(statisticsEnd, today)
 	statisticsStart := habitStatisticsStart(statisticsEnd, statisticsRange)
-	completedRows, err := repository.db.Query(`SELECT hc.habit_id,hc.date,hc.value,hc.completed FROM habit_checkins hc JOIN habits h ON h.id=hc.habit_id WHERE hc.date BETWEEN ? AND ? AND h.archived_at IS NULL AND h.deleted_at IS NULL ORDER BY hc.date`, statisticsStart, statisticsEnd)
+	result := HabitPage{Habits: make([]HabitWithStats, len(habits)), Checkins: checkins}
+	byID := make(map[string]*habitAccumulator, len(habits))
+	for i, h := range habits {
+		result.Habits[i].Habit = h
+		byID[h.ID] = newHabitAccumulator(&result.Habits[i], today, statisticsStart, statisticsEnd)
+	}
+	// Stream completions for streaks, plus partial values only in the requested window.
+	facts, err := repository.db.Query(`SELECT hc.habit_id,hc.date,hc.value,hc.completed FROM habit_checkins hc JOIN habits h ON h.id=hc.habit_id
+		WHERE h.archived_at IS NULL AND h.deleted_at IS NULL AND hc.date<=?
+		AND (hc.completed=1 OR (hc.value>0 AND hc.date BETWEEN ? AND ?))`+joined+` ORDER BY hc.habit_id,hc.date`, append([]any{today, statisticsStart, statisticsEnd}, ids...)...)
 	if err != nil {
 		return HabitPage{}, err
 	}
-	completed := map[string]map[string]bool{}
-	values := map[string]map[string]float64{}
-	for completedRows.Next() {
-		var habitID, date string
+	defer facts.Close()
+	for facts.Next() {
+		var id, date string
 		var value float64
 		var done bool
-		if err = completedRows.Scan(&habitID, &date, &value, &done); err != nil {
-			completedRows.Close()
+		if err = facts.Scan(&id, &date, &value, &done); err != nil {
 			return HabitPage{}, err
 		}
-		if completed[habitID] == nil {
-			completed[habitID] = map[string]bool{}
-		}
-		if values[habitID] == nil {
-			values[habitID] = map[string]float64{}
-		}
-		values[habitID][date] = value
-		if done {
-			completed[habitID][date] = true
+		if a := byID[id]; a != nil {
+			a.add(date, value, done)
 		}
 	}
-	_ = completedRows.Close()
-	today := time.Now().Format("2006-01-02")
-	result := HabitPage{Habits: make([]HabitWithStats, 0, len(habits)), Checkins: checkins}
-	for _, habit := range habits {
-		result.Habits = append(result.Habits, habitStats(habit, completed[habit.ID], values[habit.ID], today, statisticsRange, statisticsEnd))
+	if err = facts.Err(); err != nil {
+		return HabitPage{}, err
+	}
+	for _, a := range byID {
+		a.finish()
 	}
 	return result, nil
 }
@@ -331,6 +349,9 @@ func (repository *Repository) PermanentlyDeleteHabit(commandID, id string, expec
 		if err != nil {
 			return HabitMutationResult{}, err
 		}
+		if _, err = tx.Exec("DELETE FROM sync_outbox WHERE entity_type='habit_checkin' AND entity_id IN (SELECT habit_id||':'||date FROM habit_checkins WHERE habit_id=?)", id); err != nil {
+			return HabitMutationResult{}, err
+		}
 		result, err := tx.Exec(`DELETE FROM habits WHERE id=? AND record_version=?`, id, expectedVersion)
 		if err != nil {
 			return HabitMutationResult{}, err
@@ -343,7 +364,19 @@ func (repository *Repository) PermanentlyDeleteHabit(commandID, id string, expec
 	})
 }
 
+// HabitCheckinExpectation is a transient edit guard. A missing check-in has
+// value zero, an empty note and the habit's current target.
+type HabitCheckinExpectation struct {
+	Value  float64 `json:"value"`
+	Note   string  `json:"note"`
+	Target float64 `json:"target"`
+}
+
 func (repository *Repository) SetHabitCheckin(commandID, habitID, date string, value float64, note string) (HabitCheckinMutationResult, error) {
+	return repository.SetHabitCheckinChecked(commandID, habitID, date, value, note, nil)
+}
+
+func (repository *Repository) SetHabitCheckinChecked(commandID, habitID, date string, value float64, note string, expected *HabitCheckinExpectation) (HabitCheckinMutationResult, error) {
 	if !repository.writable {
 		return HabitCheckinMutationResult{}, ErrReadOnly
 	}
@@ -353,8 +386,8 @@ func (repository *Repository) SetHabitCheckin(commandID, habitID, date string, v
 	if value < 0 {
 		value = 0
 	}
-	if len(note) > 500 {
-		note = note[:500]
+	if len([]rune(note)) > 500 {
+		note = string([]rune(note)[:500])
 	}
 	tx, err := repository.db.BeginTx(context.Background(), nil)
 	if err != nil {
@@ -373,17 +406,39 @@ func (repository *Repository) SetHabitCheckin(commandID, habitID, date string, v
 	if err != nil {
 		return HabitCheckinMutationResult{}, err
 	}
+	if date > time.Now().Format(time.DateOnly) {
+		var allowed bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM app_state WHERE key='schedule_settings'
+			AND json_type(value_json,'$.allowFutureHabitCheckins')='true')`).Scan(&allowed); err != nil {
+			return HabitCheckinMutationResult{}, err
+		}
+		if !allowed {
+			return HabitCheckinMutationResult{}, ErrInvalidTaskCard
+		}
+	}
 	if !habitScheduled(habit, date) {
 		return HabitCheckinMutationResult{}, ErrInvalidTaskCard
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	completed := value >= habit.TargetValue
-	_, err = tx.Exec(`INSERT INTO habit_checkins(habit_id,date,value,completed,note,completed_at,updated_at,record_version,sync_revision) VALUES(?,?,?,?,?,?,?,1,0) ON CONFLICT(habit_id,date) DO UPDATE SET value=excluded.value,completed=excluded.completed,note=excluded.note,completed_at=CASE WHEN excluded.completed=1 THEN COALESCE(habit_checkins.completed_at,excluded.completed_at) ELSE NULL END,updated_at=excluded.updated_at,record_version=habit_checkins.record_version+1`, habitID, date, value, boolInt(completed), note, func() any {
+	target := habit.TargetValue
+	previous, readErr := readHabitCheckin(tx, habitID, date)
+	if readErr == nil {
+		if previous.TargetAtCheckin != nil {
+			target = *previous.TargetAtCheckin
+		}
+	} else if !errors.Is(readErr, sql.ErrNoRows) {
+		return HabitCheckinMutationResult{}, readErr
+	}
+	if expected != nil && (expected.Target != target || expected.Value != previous.Value || expected.Note != previous.Note) {
+		return HabitCheckinMutationResult{}, ErrConflict
+	}
+	completed := value >= target
+	_, err = tx.Exec(`INSERT INTO habit_checkins(habit_id,date,value,completed,note,completed_at,updated_at,record_version,sync_revision,target_at_checkin) VALUES(?,?,?,?,?,?,?,1,0,?) ON CONFLICT(habit_id,date) DO UPDATE SET target_at_checkin=excluded.target_at_checkin,value=excluded.value,completed=excluded.completed,note=excluded.note,completed_at=CASE WHEN excluded.completed=1 THEN COALESCE(habit_checkins.completed_at,excluded.completed_at) ELSE NULL END,updated_at=excluded.updated_at,record_version=habit_checkins.record_version+1`, habitID, date, value, boolInt(completed), note, func() any {
 		if completed {
 			return now
 		}
 		return nil
-	}(), now)
+	}(), now, target)
 	if err != nil {
 		return HabitCheckinMutationResult{}, err
 	}
@@ -395,7 +450,7 @@ func (repository *Repository) SetHabitCheckin(commandID, habitID, date string, v
 	if err = enqueueGenericSync(tx, "habit_checkin", entityID, "upsert", checkin, checkin.SyncRevision, checkin.RecordVersion); err != nil {
 		return HabitCheckinMutationResult{}, err
 	}
-	event, err := insertEvent(tx, commandID, "habit_checkin", entityID, "updated", []string{"value", "completed", "note", "completedAt"}, now)
+	event, err := insertEvent(tx, commandID, "habit_checkin", entityID, "updated", []string{"value", "completed", "note", "completedAt", "targetAtCheckin"}, now)
 	if err != nil {
 		return HabitCheckinMutationResult{}, err
 	}
@@ -411,6 +466,9 @@ func (repository *Repository) SetHabitCheckin(commandID, habitID, date string, v
 }
 
 func (repository *Repository) habitCommand(commandID string, action func(*sql.Tx) (HabitMutationResult, error)) (HabitMutationResult, error) {
+	if repository.batchTx != nil {
+		return action(repository.batchTx)
+	}
 	tx, err := repository.db.BeginTx(context.Background(), nil)
 	if err != nil {
 		return HabitMutationResult{}, err
@@ -428,8 +486,15 @@ func (repository *Repository) habitCommand(commandID string, action func(*sql.Tx
 	if !errors.Is(err, sql.ErrNoRows) {
 		return HabitMutationResult{}, err
 	}
+	checkQuota, err := habitCountGuard(tx, repository.freeEdition)
+	if err != nil {
+		return HabitMutationResult{}, err
+	}
 	result, err := action(tx)
 	if err != nil {
+		return HabitMutationResult{}, err
+	}
+	if err = checkQuota(); err != nil {
 		return HabitMutationResult{}, err
 	}
 	encoded, _ := json.Marshal(result)
@@ -459,7 +524,7 @@ func storedHabitCheckinResult(tx *sql.Tx, commandID string) (HabitCheckinMutatio
 }
 func normalizeHabitInput(input HabitInput) (HabitInput, error) {
 	input.Title = strings.TrimSpace(input.Title)
-	if input.Title == "" || len(input.Title) > 100 || !validHabitDate(input.StartDate) {
+	if input.Title == "" || len([]rune(input.Title)) > 100 || !validHabitDate(input.StartDate) {
 		return input, ErrInvalidTaskCard
 	}
 	if input.Kind != "boolean" && input.Kind != "count" && input.Kind != "duration" {
@@ -555,82 +620,6 @@ func habitStatisticsStart(end, statisticsRange string) string {
 	return value.AddDate(0, 0, -days).Format("2006-01-02")
 }
 
-func habitStats(h Habit, completed map[string]bool, values map[string]float64, today, statisticsRange, statisticsEnd string) HabitWithStats {
-	result := HabitWithStats{Habit: h}
-	cursor, _ := time.Parse("2006-01-02", today)
-	first := true
-	for i := 0; i < 3660; i++ {
-		key := cursor.Format("2006-01-02")
-		if habitScheduled(h, key) {
-			if completed[key] {
-				result.CurrentStreak++
-			} else if !(first && key == today) {
-				break
-			}
-			first = false
-		}
-		cursor = cursor.AddDate(0, 0, -1)
-	}
-	start, _ := time.Parse("2006-01-02", h.StartDate)
-	end, _ := time.Parse("2006-01-02", today)
-	var running int64
-	for cursor, i := start, 0; !cursor.After(end) && i < 36600; cursor, i = cursor.AddDate(0, 0, 1), i+1 {
-		key := cursor.Format("2006-01-02")
-		if !habitScheduled(h, key) {
-			continue
-		}
-		if completed[key] {
-			running++
-			if running > result.LongestStreak {
-				result.LongestStreak = running
-			}
-		} else {
-			running = 0
-		}
-	}
-	planned, done := 0, 0
-	todayTime, _ := time.Parse("2006-01-02", today)
-	for i := 0; i < 30; i++ {
-		key := todayTime.AddDate(0, 0, -i).Format("2006-01-02")
-		if habitScheduled(h, key) {
-			planned++
-			if completed[key] {
-				done++
-			}
-		}
-	}
-	if planned > 0 {
-		result.CompletionRate30 = float64(done) / float64(planned)
-	}
-	effectiveEnd := statisticsEnd
-	if h.EndDate != nil && *h.EndDate < effectiveEnd {
-		effectiveEnd = *h.EndDate
-	}
-	effectiveStart := habitStatisticsStart(effectiveEnd, statisticsRange)
-	if effectiveStart < h.StartDate {
-		effectiveStart = h.StartDate
-	}
-	startRange, _ := time.Parse("2006-01-02", effectiveStart)
-	endRange, _ := time.Parse("2006-01-02", effectiveEnd)
-	for cursor, i := startRange, 0; !cursor.After(endRange) && i < 36600; cursor, i = cursor.AddDate(0, 0, 1), i+1 {
-		key := cursor.Format("2006-01-02")
-		if !habitScheduled(h, key) {
-			continue
-		}
-		result.StatisticsPlannedDays++
-		if completed[key] {
-			result.StatisticsCompletedDays++
-		}
-		if values[key] > 0 {
-			result.StatisticsTotalValue += values[key]
-		}
-	}
-	if result.StatisticsPlannedDays > 0 {
-		result.StatisticsCompletionRate = float64(result.StatisticsCompletedDays) / float64(result.StatisticsPlannedDays)
-		result.StatisticsAverageValue = result.StatisticsTotalValue / float64(result.StatisticsPlannedDays)
-	}
-	return result
-}
 func habitSyncPayload(h Habit) map[string]any {
 	return map[string]any{"title": h.Title, "kind": h.Kind, "targetValue": h.TargetValue, "unit": h.Unit, "color": h.Color, "weekdays": h.Weekdays, "monthDays": h.MonthDays, "startDate": h.StartDate, "endDate": h.EndDate, "projectId": h.ProjectID, "archivedAt": h.ArchivedAt, "deletedAt": h.DeletedAt, "createdAt": h.CreatedAt, "updatedAt": h.UpdatedAt}
 }
@@ -660,11 +649,11 @@ func scanHabitCheckin(row rowScanner) (HabitCheckin, error) {
 	var c HabitCheckin
 	var completed int64
 	var completedAt sql.NullString
-	err := row.Scan(&c.HabitID, &c.Date, &c.Value, &completed, &c.Note, &completedAt, &c.UpdatedAt, &c.RecordVersion, &c.SyncRevision)
+	err := row.Scan(&c.HabitID, &c.Date, &c.Value, &completed, &c.Note, &completedAt, &c.UpdatedAt, &c.RecordVersion, &c.SyncRevision, &c.TargetAtCheckin)
 	c.Completed = completed != 0
 	c.CompletedAt = nullableString(completedAt)
 	return c, err
 }
 func readHabitCheckin(query interface{ QueryRow(string, ...any) *sql.Row }, habitID, date string) (HabitCheckin, error) {
-	return scanHabitCheckin(query.QueryRow(`SELECT habit_id,date,value,completed,note,completed_at,updated_at,record_version,sync_revision FROM habit_checkins WHERE habit_id=? AND date=?`, habitID, date))
+	return scanHabitCheckin(query.QueryRow(`SELECT habit_id,date,value,completed,note,completed_at,updated_at,record_version,sync_revision,target_at_checkin FROM habit_checkins WHERE habit_id=? AND date=?`, habitID, date))
 }

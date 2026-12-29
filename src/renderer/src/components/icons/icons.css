@@ -1,5 +1,7 @@
 .yishan-icon { display: inline-flex; align-items: center; justify-content: center; vertical-align: -.125em; line-height: 1; }
 .yishan-icon > svg { display: block; flex: none; }
-.note-block-toolbar .anticon.yishan-icon, .notes-outline-toolbar button .yishan-icon { font-size: 16px; }
-.card-actions .card-action-button:not(.waiting-action-badge, .repeat-instance-action-badge) svg { width: 15px; height: 15px; }
+.note-block-toolbar .anticon.yishan-icon,
+.notes-outline-toggle .yishan-icon,
+.notes-outline-toolbar button .yishan-icon { font-size: 16px; }
+.card-actions .card-action-button:not(.repeat-instance-action-badge) svg { width: 15px; height: 15px; }
 .app-bottom-bar button > svg { width: 16px; height: 16px; }

@@ -1,3 +1,4 @@
+import { useFloatingMenu } from '../../hooks/useContextMenuPosition'
 import { localize, localizeCardStatus } from '../../contexts/LanguageContext'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -14,10 +15,9 @@ interface BoardStatusFilterActionProps {
 
 export default function BoardStatusFilterAction({ value, managementOpen, onOpen, onChange }: BoardStatusFilterActionProps): React.JSX.Element {
   const [open, setOpen] = useState(false)
-  const [position, setPosition] = useState({ left: 8, top: 8 })
   const containerRef = useRef<HTMLDivElement | null>(null)
   const buttonRef = useRef<HTMLButtonElement | null>(null)
-  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const popoverRef = useFloatingMenu<HTMLDivElement>(open ? buttonRef : null, 'end', 'below')
 
   useEffect(() => { if (managementOpen) setOpen(false) }, [managementOpen])
   useEffect(() => {
@@ -26,29 +26,19 @@ export default function BoardStatusFilterAction({ value, managementOpen, onOpen,
       const target = event.target as Node
       if (!containerRef.current?.contains(target) && !popoverRef.current?.contains(target)) setOpen(false)
     }
-    const closeOnViewportChange = (): void => setOpen(false)
+    const closeOnViewportChange = (event: Event): void => {
+      if (!popoverRef.current?.contains(event.target as Node)) setOpen(false)
+    }
     document.addEventListener('pointerdown', close, true)
     document.addEventListener('scroll', closeOnViewportChange, true)
-    window.addEventListener('resize', closeOnViewportChange)
     return () => {
       document.removeEventListener('pointerdown', close, true)
       document.removeEventListener('scroll', closeOnViewportChange, true)
-      window.removeEventListener('resize', closeOnViewportChange)
     }
   }, [open])
 
   function toggle(): void {
     if (open) { setOpen(false); return }
-    const rect = buttonRef.current?.getBoundingClientRect()
-    if (!rect) return
-    const width = 140
-    const estimatedHeight = 190
-    setPosition({
-      left: Math.min(window.innerWidth - width - 8, Math.max(8, rect.right - width)),
-      top: rect.bottom + 6 + estimatedHeight <= window.innerHeight - 8
-        ? rect.bottom + 6
-        : Math.max(8, rect.top - estimatedHeight - 6)
-    })
     onOpen()
     setOpen(true)
   }
@@ -57,7 +47,7 @@ export default function BoardStatusFilterAction({ value, managementOpen, onOpen,
     <button ref={buttonRef} className={open ? 'icon-button board-display-button active' : 'icon-button board-display-button'}
       onPointerDown={(event) => event.stopPropagation()} onDragStart={(event) => event.preventDefault()}
       onClick={toggle} title={localize("卡片状态", "Card status")} aria-label={localize("卡片状态", "Card status")}><EyeIcon /></button>
-    {open && createPortal(<div ref={popoverRef} className="board-display-popover app-floating-menu" style={position} role="group" aria-label={localize("卡片状态", "Card status")}
+    {open && createPortal(<div ref={popoverRef} className="board-display-popover app-floating-menu" role="group" aria-label={localize("卡片状态", "Card status")}
       onPointerDown={(event) => event.stopPropagation()}>
       <strong>{localize("卡片状态", "Card status")}</strong>
       {CARD_FILTER_OPTIONS.map((option) => <label key={option.value}>

@@ -1,17 +1,26 @@
+import { tagParentIssue } from './tagHierarchy'
+import { isOverdueRange } from '../../shared/utils/overdueRange'
+import { MAX_FOCUS_SESSIONS, findFocus, focusItems, finishFocus } from '../../shared/utils/focusSessions'
+import { newCard } from '../../shared/normalizers/state'
+import { homeMetadata, refreshHomeLabel } from './noteHome'
+import { readNoteSnapshots } from './noteSnapshots'
+import { hasNote, refreshNoteProjection } from './noteProjection'
+import { storedRecurrencePolicy } from '../../shared/utils/datetime'
 // Entity-scoped SQLite writers. No function in this module replaces a workspace.
 import { currentDatabase, inImmediateTransaction } from './connection'
 import { isDeepStrictEqual } from 'node:util'
 import { cardTypeOf } from '../../shared/utils/cardModel'
+import { distributeTodoText, taskFieldsFromTodoText, isNoteGeneratedTaskOwnedByBlock } from '../../shared/utils/noteTaskBinding'
 import type { CardRow, StoredCard, StoredFocus, StoredState } from './types'
 import { mainLocalize } from '../system/localize'
 import { INBOX_BOARD_ID, INBOX_BOARD_TITLE, PROJECT_INBOX_BOARD_PREFIX, isPersistedAppView, isProjectInboxBoardId } from '../../shared/constants'
-import type { BoardCard, BoardMutationPatch, CardMutationBatch, CardMutationBatchResult, CardMutationPatch, CardMutationResult, FocusRecord, NoteBlock, NoteBlockDocument, NoteReferenceTarget, ProjectMutationPatch, SaveNoteBlockDocumentInput, StoredNoteDocument, TagMutationPatch, WorkspaceMutationBatch, WorkspaceMutationBatchResult } from '../../shared/types'
+import type { BoardCard, BoardMutationPatch, CardMutationBatch, CardMutationBatchResult, CardMutationPatch, CardMutationResult, FocusRecord, NoteBlock, NoteBlockDocument, NoteReferenceTarget, ProjectMutationPatch, SaveNoteBlockDocumentInput, SavedNoteDocument, TagMutationPatch, WorkspaceMutationBatch, WorkspaceMutationBatchResult } from '../../shared/types'
 import { flattenNoteBlockDocument, indexNoteBlockDocument, parseNoteBlockDocument, projectNoteBlockDocument } from '../../shared/utils/noteBlocks'
 import { storedCardFromRow } from './reader'
 import { enqueueSyncChange } from './syncOutbox'
 import { randomUUID } from 'node:crypto'
 import { normalizeVisitHistory } from './visitHistory'
-import { reconcileCardReminders } from './reminders'
+import { applyReminderDefaults, reconcileCardReminders } from './reminders'
 import { ensureNoteVersionSchema } from './schema'
 
 const NOTE_BLOCK_FOLDS_PREFIX = 'note_block_folds:'
@@ -45,9 +54,9 @@ function loadNoteDocumentForVersion(target: ReturnType<typeof currentDatabase>, 
   format: 'blocks_v1'; schemaVersion: number; documentJson: string
   markdown: string; plainText: string; revision: number
 } | null {
-  const row = target.prepare(`SELECT c.content,d.format,d.schema_version,d.document_json,d.markdown_projection,
-    d.plain_text_projection,d.revision FROM cards c LEFT JOIN note_documents d ON d.note_id=c.id WHERE c.id=?`)
-    .get(noteId) as { content: string; format: string | null; schema_version: number | null; document_json: string | null
+  const row = target.prepare(`SELECT d.format,d.schema_version,d.document_json,d.markdown_projection,
+    d.plain_text_projection,d.revision FROM note_documents d WHERE d.note_id=?`)
+    .get(noteId) as { format: string | null; schema_version: number | null; document_json: string | null
       markdown_projection: string | null; plain_text_projection: string | null; revision: number | null } | undefined
   if (!row || row.format !== 'blocks_v1' || !row.document_json) return null
   return {
@@ -203,12 +212,25 @@ export function saveRecentNoteReferences(value: unknown): boolean {
   return true
 }
 
-export function saveNavigationState(lastProjectId: unknown, lastView: unknown): boolean {
+export function saveNavigationState(lastProjectId: unknown, lastView: unknown, closedProjectIds?: unknown, pinnedProjectIds?: unknown): boolean {
   if (lastProjectId !== null && typeof lastProjectId !== 'string') throw new TypeError('Invalid project navigation state')
   if (!isPersistedAppView(lastView)) throw new TypeError('Invalid view navigation state')
   const target = currentDatabase()
-  const value = JSON.stringify({ lastProjectId, lastView })
   const current = target.prepare("SELECT value_json FROM app_state WHERE key = 'navigation'").get() as { value_json?: string } | undefined
+  let navigation: Record<string, unknown> = {}
+  try {
+    const previous = JSON.parse(current?.value_json || '{}')
+    if (previous && typeof previous === 'object' && !Array.isArray(previous)) navigation = previous
+  } catch { /* A malformed navigation record has no usable preferences. */ }
+  if (closedProjectIds !== undefined) {
+    if (!Array.isArray(closedProjectIds) || !closedProjectIds.every(id => typeof id === 'string')) throw new TypeError('Invalid project tabs')
+    navigation.closedProjectIds = [...new Set(closedProjectIds)]
+  }
+  if (pinnedProjectIds !== undefined) {
+    if (!Array.isArray(pinnedProjectIds) || !pinnedProjectIds.every(id => typeof id === 'string')) throw new TypeError('Invalid project tabs')
+    navigation.pinnedProjectIds = [...new Set(pinnedProjectIds)]
+  }
+  const value = JSON.stringify({ ...navigation, lastProjectId, lastView })
   if (current?.value_json === value) return true
   const now = new Date().toISOString()
   target.prepare(`
@@ -219,18 +241,34 @@ export function saveNavigationState(lastProjectId: unknown, lastView: unknown): 
   return true
 }
 
-export function saveVisitHistory(value: unknown): boolean {
-  const history = normalizeVisitHistory(value)
+let visitRequest = 0
+
+export async function saveVisitHistory(value: unknown): Promise<boolean> {
+  const encoded = JSON.stringify(normalizeVisitHistory(value))
   const target = currentDatabase()
-  const encoded = JSON.stringify(history)
-  const current = target.prepare("SELECT value_json FROM app_state WHERE key = 'visit_history'").get() as { value_json?: string } | undefined
-  if (current?.value_json === encoded) return true
-  target.prepare(`
-    INSERT INTO app_state (key, value_json, updated_at) VALUES ('visit_history', ?, ?)
-    ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at,
-      record_version=app_state.record_version + 1
-  `).run(encoded, new Date().toISOString())
-  return true
+  const request = ++visitRequest
+  // Never hold Electron's event loop waiting for a Kernel write transaction.
+  for (let attempt = 0; ; attempt++) {
+    if (request !== visitRequest) return true
+    if (target !== currentDatabase()) return false
+    const timeout = target.prepare('PRAGMA busy_timeout').get()?.timeout
+    try {
+      target.exec('PRAGMA busy_timeout=0')
+      const current = target.prepare("SELECT value_json FROM app_state WHERE key = 'visit_history'").get() as { value_json?: string } | undefined
+      if (current?.value_json === encoded) return true
+      target.prepare(`
+        INSERT INTO app_state (key, value_json, updated_at) VALUES ('visit_history', ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at,
+          record_version=app_state.record_version + 1
+      `).run(encoded, new Date().toISOString())
+      return true
+    } catch (error) {
+      if (((Number((error as { errcode?: number }).errcode) & 255) !== 5) || attempt >= 32) throw error
+    } finally {
+      target.exec(`PRAGMA busy_timeout=${Number(timeout ?? 5000)}`)
+    }
+    await new Promise(resolve => setTimeout(resolve, Math.min(250, 10 * 2 ** attempt)))
+  }
 }
 
 function patchSyncableAppState(key: string, value: unknown): boolean {
@@ -258,7 +296,7 @@ function patchSyncableAppState(key: string, value: unknown): boolean {
 }
 
 const APP_SETTING_KEYS = new Set([
-  'board_display_settings', 'theme_settings', 'shortcuts', 'focus_settings', 'schedule_settings', 'note_task_destination',
+  'board_display_settings', 'theme_settings', 'shortcuts', 'tag_preferences', 'focus_settings', 'schedule_settings', 'note_task_destination',
   'assignment_destinations'
 ])
 
@@ -291,9 +329,9 @@ export function saveCardContent(cardId: unknown, content: unknown): BoardCard {
     if (current && (current.card_type === 'note' || current.kind === 'note')) {
       throw new Error(mainLocalize('笔记内容必须通过块编辑器保存', 'Note content must be saved through the block editor.'))
     }
-    const result = target.prepare(`UPDATE cards SET content = ?, updated_at = ?, record_version = record_version + 1 WHERE id = ?`)
-      .run(content, updatedAt, cardId)
-    if (result.changes !== 1) throw new Error(mainLocalize('找不到需要保存的笔记', 'The note to save could not be found'))
+    const result = target.prepare(`UPDATE cards SET content = ?, updated_at = ?, record_version = record_version + 1 WHERE id = ? RETURNING 1`)
+      .get(content, updatedAt, cardId)
+    if (!result) throw new Error(mainLocalize('找不到需要保存的笔记', 'The note to save could not be found'))
     enqueueSyncChange(target, 'card', cardId, 'patch', { content, updatedAt })
     target.exec('COMMIT')
   } catch (error) {
@@ -303,11 +341,17 @@ export function saveCardContent(cardId: unknown, content: unknown): BoardCard {
   return readCardMutationEntity(cardId)
 }
 
-export function saveNoteBlockDocument(noteId: unknown, value: unknown): StoredNoteDocument {
+export function saveNoteBlockDocument(noteId: unknown, value: unknown): SavedNoteDocument {
   if (typeof noteId !== 'string' || !noteId || !value || typeof value !== 'object' || Array.isArray(value)) {
     throw new TypeError('Invalid note block document input')
   }
   const input = value as SaveNoteBlockDocumentInput
+  if (input.removedBoundTasks !== undefined && (!Array.isArray(input.removedBoundTasks)
+    || input.expectedRevision === undefined || input.removedBoundTasks.some(item => !item
+      || typeof item.blockId !== 'string' || !item.blockId || typeof item.taskId !== 'string' || !item.taskId
+      || (item.expectedVersion !== undefined && (!Number.isSafeInteger(item.expectedVersion) || item.expectedVersion < 1))))) {
+    throw new TypeError('Invalid todo removal')
+  }
   if (typeof input.markdownProjection !== 'string' || typeof input.plainTextProjection !== 'string'
     || input.expectedRevision !== undefined && (!Number.isInteger(input.expectedRevision) || input.expectedRevision < 0)
     || input.createdBoundTasks !== undefined && (!Array.isArray(input.createdBoundTasks) || input.createdBoundTasks.length > 100
@@ -321,38 +365,101 @@ export function saveNoteBlockDocument(noteId: unknown, value: unknown): StoredNo
   const target = currentDatabase()
   ensureNoteVersionSchema(target)
   const updatedAt = new Date().toISOString()
-  const lastAutomatic = target.prepare("SELECT created_at FROM note_versions WHERE note_id=? AND kind='automatic' ORDER BY created_at DESC,id DESC LIMIT 1").get(noteId) as { created_at?: string } | undefined
-  if (!lastAutomatic?.created_at || Date.now() - Date.parse(lastAutomatic.created_at) >= 10 * 60_000) {
-    const previous = loadNoteDocumentForVersion(target, noteId)
-    if (previous) target.prepare(`INSERT INTO note_versions(id,note_id,format,schema_version,document_json,markdown,plain_text,
-      source_revision,kind,name,pinned,content_hash,asset_manifest_json,created_at) VALUES(?,?,?,?,?,?,?,?, 'automatic',NULL,0,?,?,?)`).run(
-      randomUUID(), noteId, previous.format, previous.schemaVersion, previous.documentJson, previous.markdown, previous.plainText,
-      previous.revision, `${previous.format}:${previous.documentJson || ''}:${previous.markdown}`,
-      noteVersionAssetManifest(previous.documentJson || '', previous.markdown), updatedAt)
-  }
   target.exec('BEGIN IMMEDIATE')
   try {
-    const card = target.prepare('SELECT card_type, kind, content FROM cards WHERE id = ?').get(noteId) as {
-      card_type: string; kind: string; content: string
-    } | undefined
-    if (!card || card.card_type !== 'note' && card.kind !== 'note') {
-      throw new Error(mainLocalize('找不到需要保存的笔记', 'The note to save could not be found'))
+    const home = homeMetadata(target, noteId)
+    if (!hasNote(target, noteId)) {
+      if (!home || input.expectedRevision !== 0) throw new Error(mainLocalize('找不到需要保存的笔记', 'The note to save could not be found'))
+      // The incoming document supplies its own stable blocks. Do not create
+      // a temporary paragraph or enqueue it for sync before the real content.
+      insertCards([{ ...newCard(home.boardId, home.parentId, 'note'), id: noteId,
+        title: home.title, titleAutoGenerated: false }], new Map(), noteId)
     }
     const current = target.prepare('SELECT revision FROM note_documents WHERE note_id = ?').get(noteId) as { revision: number } | undefined
     const currentRevision = Math.max(0, Number(current?.revision) || 0)
     if (input.expectedRevision !== undefined && input.expectedRevision !== currentRevision) {
       throw new Error(mainLocalize('笔记已在其他位置更新，请重新加载后再试', 'This note changed elsewhere. Reload it and try again.'))
     }
+    const lastAutomatic = target.prepare("SELECT created_at FROM note_versions WHERE note_id=? AND kind='automatic' ORDER BY created_at DESC,id DESC LIMIT 1").get(noteId) as { created_at?: string } | undefined
+    if (!lastAutomatic?.created_at || Date.now() - Date.parse(lastAutomatic.created_at) >= 10 * 60_000) {
+      const previous = loadNoteDocumentForVersion(target, noteId)
+      if (previous) target.prepare(`INSERT INTO note_versions(id,note_id,format,schema_version,document_json,markdown,plain_text,
+        source_revision,kind,name,pinned,content_hash,asset_manifest_json,created_at) VALUES(?,?,?,?,?,?,?,?, 'automatic',NULL,0,?,?,?)`).run(
+        randomUUID(), noteId, previous.format, previous.schemaVersion, previous.documentJson, previous.markdown, previous.plainText,
+        previous.revision, `${previous.format}:${previous.documentJson || ''}:${previous.markdown}`,
+        noteVersionAssetManifest(previous.documentJson || '', previous.markdown), updatedAt)
+    }
     // The task rows must exist before the document reference index is rebuilt.
     // createCards participates in this existing immediate transaction, so a
     // document failure rolls the generated tasks back as well.
-    if (input.createdBoundTasks?.length) createCards(input.createdBoundTasks)
+    if (input.createdBoundTasks?.length) {
+      const owner = target.prepare('SELECT board_id FROM cards WHERE id=?').get(noteId)
+      const bindings = indexed.references.filter(ref => ref.kind === 'task_binding')
+      const parents = new Map(indexed.blocks.map(block => [block.blockId, block.parentBlockId]))
+      const taskByBlock = new Map(bindings.map(ref => [ref.sourceId, ref.targetId]))
+      const directory = target.prepare(`WITH RECURSIVE chain(id,parent_id,card_type) AS (
+        SELECT id,parent_id,card_type FROM cards WHERE id=?
+        UNION SELECT p.id,p.parent_id,p.card_type FROM cards p JOIN chain c ON p.id=c.parent_id
+          WHERE c.card_type!='directory')
+        SELECT id FROM chain WHERE card_type='directory' LIMIT 1`).get(noteId)
+      const root = typeof directory?.id === 'string' ? directory.id : null
+      const seen = new Set<string>()
+      const generated = input.createdBoundTasks.map(task => {
+        const blockId = task.sourceNoteBlockId!
+        const matches = bindings.filter(ref => ref.targetId === task.id)
+        const cancelled = !matches.length && !indexed.blocks.some(block => block.blockId === blockId)
+          && input.removedBoundTasks?.some(item => item.taskId === task.id && item.blockId === blockId)
+        if (task.boardId !== owner?.board_id || task.id === noteId || task.repeatEnabled || task.repeatInstance
+          || task.generatedByRuleId || task.isDirectory || task.status === 'deleted' || seen.has(blockId)
+          || (!cancelled && (matches.length !== 1 || matches[0].sourceId !== blockId))) {
+          throw new TypeError('Invalid task binding source')
+        }
+        seen.add(blockId)
+        let expectedParent = root
+        const visited = new Set([blockId])
+        for (let ancestor = parents.get(blockId); ancestor; ancestor = parents.get(ancestor)) {
+          if (visited.has(ancestor)) throw new TypeError('Circular task hierarchy')
+          visited.add(ancestor)
+          const parentTask = taskByBlock.get(ancestor)
+          if (parentTask) { expectedParent = parentTask; break }
+        }
+        // A batch can bind a parent and child before the editor has redrawn.
+        // Resolve both against this same document inside the transaction.
+        if (task.parentId !== root && task.parentId !== expectedParent) throw new TypeError('Invalid task parent')
+        return { ...task, parentId: expectedParent }
+      })
+      createCards(generated)
+    }
     const nextRevision = currentRevision + 1
     const previousBoundTaskIds = new Set((target.prepare(`SELECT target_id FROM entity_references
       WHERE source_note_id=? AND target_type='card' AND reference_kind='task_binding'`).all(noteId) as Array<{ target_id: string }>)
       .map((row) => row.target_id))
     const nextBoundTaskIds = new Set(indexed.references.filter((reference) => reference.targetType === 'card' && reference.kind === 'task_binding')
       .map((reference) => reference.targetId))
+    // Capture ownership before deleting the references triggers source_note_missing.
+    const removals = new Map<string, BoardCard>()
+    if (input.removedBoundTasks?.length) {
+      const remaining = new Set(indexed.blocks.map(block => block.blockId))
+      const owned = target.prepare(`SELECT c.* FROM cards c JOIN entity_references r ON r.target_id=c.id
+        WHERE c.id=? AND c.card_type='task' AND c.lifecycle_status='normal' AND c.status<>'deleted'
+          AND c.deleted_at IS NULL AND r.source_note_id=? AND r.source_id=?
+          AND NOT EXISTS (SELECT 1 FROM note_documents d, json_tree(d.document_json) j
+            WHERE d.note_id=r.source_note_id AND j.type='object'
+              AND json_extract(j.value,'$.id')=r.source_id AND json_extract(j.value,'$.props.bindingState')='manual')
+          AND r.target_type='card' AND r.reference_kind='task_binding'`)
+      for (const { taskId, blockId, expectedVersion } of input.removedBoundTasks) {
+        if (remaining.has(blockId) || nextBoundTaskIds.has(taskId)) continue
+        // A newly generated task can precede the first persisted block index.
+        const created = input.createdBoundTasks?.some(task => task.id === taskId && task.sourceNoteBlockId === blockId)
+        const row = (created ? target.prepare("SELECT * FROM cards WHERE id=? AND card_type='task' AND lifecycle_status='normal'").get(taskId)
+          : owned.get(taskId, noteId, blockId)) as CardRow | undefined
+        if (!row) continue
+        const task = storedCardFromRow(row, []) as BoardCard
+        if (!isNoteGeneratedTaskOwnedByBlock(task, noteId, blockId, taskId)) continue
+        if (expectedVersion !== undefined && task.recordVersion !== expectedVersion) throw new Error('BOUND_TASK_CHANGED')
+        removals.set(taskId, task)
+      }
+    }
     target.prepare(`
       INSERT INTO note_documents
         (note_id, format, schema_version, document_json, markdown_projection, plain_text_projection, revision, updated_at)
@@ -420,8 +527,7 @@ export function saveNoteBlockDocument(noteId: unknown, value: unknown): StoredNo
     for (const reference of indexed.references) insertReference.run(
       reference.sourceType, reference.sourceId, noteId, reference.targetType, reference.targetId, reference.kind, updatedAt
     )
-    target.prepare('UPDATE cards SET content = ?, updated_at = ?, record_version = record_version + 1 WHERE id = ?')
-      .run(input.markdownProjection, updatedAt, noteId)
+    refreshNoteProjection(target, noteId, input.markdownProjection, updatedAt)
     // Once a note has block rows, those rows are the sync authority. Keep the
     // note_document operation metadata-only so edits to separate blocks merge
     // without also producing a redundant whole-document conflict.
@@ -432,6 +538,15 @@ export function saveNoteBlockDocument(noteId: unknown, value: unknown): StoredNo
     // cards.content is a local compatibility projection for block notes. Remote
     // peers derive it from merged note_block rows, so it must not compete as a
     // second sync authority.
+    const deletedBoundTasks: BoardCard[] = []
+    for (const task of removals.values()) {
+      const result = patchCard(task.id, {
+        status: 'deleted', lifecycleStatus: 'deleted', statusBeforeDelete: task.status, statusChangedAt: updatedAt
+      }, task.recordVersion)
+      if (result.status === 'conflict') throw new Error('BOUND_TASK_CHANGED')
+      deletedBoundTasks.push(result.card)
+    }
+    const [note] = readNoteSnapshots(target, [noteId])
     target.exec('COMMIT')
     return {
       noteId,
@@ -442,104 +557,11 @@ export function saveNoteBlockDocument(noteId: unknown, value: unknown): StoredNo
       plainTextProjection: input.plainTextProjection,
       revision: nextRevision,
       updatedAt,
-      card: readCardMutationEntity(noteId),
+      note,
+      ...(deletedBoundTasks.length ? { deletedBoundTasks } : {}),
       affectedSourceTaskIds: [...new Set([...previousBoundTaskIds, ...nextBoundTaskIds])]
         .filter((taskId) => previousBoundTaskIds.has(taskId) !== nextBoundTaskIds.has(taskId))
     }
-  } catch (error) {
-    try { target.exec('ROLLBACK') } catch { /* transaction already closed */ }
-    throw error
-  }
-}
-
-const cardReferenceKinds = new Set(['inline', 'embed', 'supporting_note', 'outcome_note', 'related'])
-const semanticCardReferenceKinds = new Set(['supporting_note', 'outcome_note', 'related'])
-function cardRelationId(sourceCardId: string, targetType: string, targetId: string, kind: string): string {
-  return `relation-v1:${sourceCardId}:${targetType}:${targetId}:${kind}`
-}
-
-export function addCardReference(cardId: unknown, targetType: unknown, targetId: unknown, kindValue: unknown = 'inline'): boolean {
-  const referenceKind = typeof kindValue === 'string' && cardReferenceKinds.has(kindValue) ? kindValue : null
-  if (typeof cardId !== 'string' || !cardId || typeof targetId !== 'string' || !targetId
-    || targetType !== 'note' && targetType !== 'note_block' && targetType !== 'card' || !referenceKind) {
-    throw new TypeError('Invalid card reference')
-  }
-  const target = currentDatabase()
-  const now = new Date().toISOString()
-  target.exec('BEGIN IMMEDIATE')
-  try {
-    const source = target.prepare("SELECT card_type FROM cards WHERE id = ? AND deleted_at IS NULL AND lifecycle_status = 'normal'").get(cardId) as {
-      card_type: string
-    } | undefined
-    if (!source || source.card_type !== 'task') throw new Error(mainLocalize('找不到需要添加引用的任务', 'The task to reference from could not be found'))
-    if ((referenceKind === 'supporting_note' || referenceKind === 'outcome_note') && targetType !== 'note' && targetType !== 'note_block') {
-      throw new TypeError('A task note relation must target a note')
-    }
-    const destination = targetType === 'note_block'
-      ? target.prepare('SELECT 1 FROM note_blocks WHERE block_id = ?').get(targetId)
-      : target.prepare(`SELECT 1 FROM cards WHERE id = ? AND deleted_at IS NULL AND lifecycle_status = 'normal'
-          AND (? = 'card' OR card_type = 'note')`).get(targetId, targetType)
-    if (!destination) throw new Error(mainLocalize('引用目标已不存在', 'The reference target no longer exists'))
-    target.prepare(`INSERT OR IGNORE INTO entity_references
-      (source_type, source_id, source_note_id, target_type, target_id, reference_kind, created_at)
-      VALUES ('card', ?, NULL, ?, ?, ?, ?)`).run(cardId, targetType, targetId, referenceKind, now)
-    if (semanticCardReferenceKinds.has(referenceKind)) {
-      const relationId = cardRelationId(cardId, targetType, targetId, referenceKind)
-      const existed = target.prepare('SELECT 1 FROM card_relations WHERE id = ?').get(relationId)
-      target.prepare(`INSERT INTO card_relations
-        (id, source_card_id, target_type, target_id, relation_kind, deleted_at, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET deleted_at=NULL, updated_at=excluded.updated_at,
-          record_version=card_relations.record_version + 1`).run(
-        relationId, cardId, targetType, targetId, referenceKind, now, now)
-      enqueueSyncChange(target, 'card_relation', relationId, existed ? 'patch' : 'upsert', {
-        sourceCardId: cardId, targetType, targetId, relationKind: referenceKind,
-        deletedAt: null, createdAt: now, updatedAt: now
-      })
-    }
-    target.prepare(`UPDATE cards SET reference_count = (
-      SELECT COUNT(*) FROM entity_references WHERE source_type = 'card' AND source_id = ?
-    ) WHERE id = ?`).run(cardId, cardId)
-    target.exec('COMMIT')
-    return true
-  } catch (error) {
-    try { target.exec('ROLLBACK') } catch { /* transaction already closed */ }
-    throw error
-  }
-}
-
-export function removeCardReference(cardId: unknown, targetType: unknown, targetId: unknown, kindValue: unknown = null): boolean {
-  const referenceKind = typeof kindValue === 'string' && cardReferenceKinds.has(kindValue) ? kindValue : null
-  if (typeof cardId !== 'string' || !cardId || typeof targetId !== 'string' || !targetId
-    || targetType !== 'note' && targetType !== 'note_block' && targetType !== 'card'
-    || kindValue !== null && kindValue !== undefined && !referenceKind) {
-    throw new TypeError('Invalid card reference')
-  }
-  const target = currentDatabase()
-  const now = new Date().toISOString()
-  target.exec('BEGIN IMMEDIATE')
-  try {
-    if (referenceKind) target.prepare(`DELETE FROM entity_references
-      WHERE source_type = 'card' AND source_id = ? AND target_type = ? AND target_id = ? AND reference_kind = ?`)
-      .run(cardId, targetType, targetId, referenceKind)
-    else target.prepare(`DELETE FROM entity_references
-      WHERE source_type = 'card' AND source_id = ? AND target_type = ? AND target_id = ?`)
-      .run(cardId, targetType, targetId)
-    const semanticKinds = referenceKind ? [referenceKind].filter((kind) => semanticCardReferenceKinds.has(kind))
-      : [...semanticCardReferenceKinds]
-    for (const kind of semanticKinds) {
-      const relationId = cardRelationId(cardId, targetType, targetId, kind)
-      const changed = target.prepare(`UPDATE card_relations SET deleted_at=?, updated_at=?,
-        record_version=record_version + 1 WHERE id=? AND deleted_at IS NULL`).run(now, now, relationId)
-      if (changed.changes) enqueueSyncChange(target, 'card_relation', relationId, 'patch', {
-        sourceCardId: cardId, targetType, targetId, relationKind: kind, deletedAt: now, updatedAt: now
-      })
-    }
-    target.prepare(`UPDATE cards SET reference_count = (
-      SELECT COUNT(*) FROM entity_references WHERE source_type = 'card' AND source_id = ?
-    ) WHERE id = ?`).run(cardId, cardId)
-    target.exec('COMMIT')
-    return true
   } catch (error) {
     try { target.exec('ROLLBACK') } catch { /* transaction already closed */ }
     throw error
@@ -630,9 +652,11 @@ export function createTag(value: unknown): boolean {
   `)
   return inImmediateTransaction(target, () => {
     const now = new Date().toISOString()
-    insert.run(tag.id, tag.title, Number(Boolean(tag.titleAutoGenerated)), tag.parentId, tag.sort,
+    if (!tag.title.trim() || tagParentIssue(target, tag.id, tag.parentId)) throw new TypeError('Invalid tag')
+    const sort = Number(target.prepare('SELECT MAX(?,COALESCE(MAX(sort)+1,0)) AS rank FROM tags WHERE parent_id IS ? AND deleted_at IS NULL').get(tag.sort, tag.parentId)?.rank)
+    insert.run(tag.id, tag.title, Number(Boolean(tag.titleAutoGenerated)), tag.parentId, sort,
       tag.createdAt || now, tag.updatedAt || now, tag.deletedAt || null)
-    enqueueSyncChange(target, 'tag', tag.id, 'upsert', { ...tag })
+    enqueueSyncChange(target, 'tag', tag.id, 'upsert', { ...tag, sort })
     return true
   })
 }
@@ -640,8 +664,9 @@ export function createTag(value: unknown): boolean {
 export function patchTag(tagIdValue: unknown, patchValue: unknown): boolean {
   if (typeof tagIdValue !== 'string' || !tagIdValue || !patchValue || typeof patchValue !== 'object' || Array.isArray(patchValue)) throw new TypeError('Invalid tag patch')
   const tagId = tagIdValue
-  const patch = patchValue as TagMutationPatch
-  const columns: Record<keyof TagMutationPatch, string> = {
+  type StoredPatch = Pick<TagMutationPatch,'title'|'titleAutoGenerated'|'parentId'|'sort'|'deletedAt'>
+  const patch = patchValue as StoredPatch
+  const columns: Record<keyof StoredPatch, string> = {
     title: 'title', titleAutoGenerated: 'title_auto_generated', parentId: 'parent_id', sort: 'sort', deletedAt: 'deleted_at'
   }
   if (Object.keys(patch).some((key) => !(key in columns))) throw new TypeError('Invalid tag patch field')
@@ -651,7 +676,7 @@ export function patchTag(tagIdValue: unknown, patchValue: unknown): boolean {
   const target = currentDatabase()
   const current = target.prepare('SELECT * FROM tags WHERE id = ?').get(tagId) as Record<string, unknown> | undefined
   if (!current) throw new Error(mainLocalize('找不到需要更新的标签', 'The tag to update could not be found.'))
-  for (const [key, raw] of Object.entries(patch) as Array<[keyof TagMutationPatch, unknown]>) {
+  for (const [key, raw] of Object.entries(patch) as Array<[keyof StoredPatch, unknown]>) {
     const value = key === 'titleAutoGenerated' ? Number(Boolean(raw)) : key === 'sort' ? Number(raw) || 0 : raw == null ? null : String(raw)
     if (sqliteValuesEqual(current[columns[key]], value)) continue
     assignments.push(`${columns[key]} = ?`); values.push(value)
@@ -660,6 +685,8 @@ export function patchTag(tagIdValue: unknown, patchValue: unknown): boolean {
   if (!assignments.length) return true
   const updatedAt = new Date().toISOString()
   return inImmediateTransaction(target, () => {
+    if ('parentId' in effectivePatch && tagParentIssue(target, tagId, effectivePatch.parentId)) throw new TypeError('Invalid tag parent')
+    if ('title' in effectivePatch && !effectivePatch.title?.trim()) throw new TypeError('Invalid tag title')
     const result = target.prepare(`UPDATE tags SET ${assignments.join(', ')}, updated_at = ?, record_version = record_version + 1 WHERE id = ?`)
       .run(...values, updatedAt, tagId)
     if (result.changes !== 1) throw new Error(mainLocalize('找不到需要更新的标签', 'The tag to update could not be found.'))
@@ -790,6 +817,7 @@ export function patchBoard(boardIdValue: unknown, patchValue: unknown): boolean 
     const result = target.prepare(`UPDATE boards SET ${assignments.join(', ')}, updated_at = ?, record_version = record_version + 1 WHERE id = ?`)
       .run(...values, updatedAt, boardId)
     if (result.changes !== 1) throw new Error(mainLocalize('找不到需要更新的看板', 'The kanban to update could not be found.'))
+    if ('title' in effectivePatch) refreshHomeLabel(target, 'board', boardId)
     enqueueSyncChange(target, 'board', boardId, 'patch', { ...effectivePatch, updatedAt })
     return true
   })
@@ -797,7 +825,11 @@ export function patchBoard(boardIdValue: unknown, patchValue: unknown): boolean 
 
 /** Persist metadata-only edits for existing cards without serializing the workspace. */
 /** Insert new cards only. Existing ids are rejected instead of overwritten. */
-export function createCards(value: unknown): boolean {
+export function createCards(value: unknown, paragraphs: ReadonlyMap<string, string> = new Map()): boolean {
+  return insertCards(value, paragraphs)
+}
+
+function insertCards(value: unknown, paragraphs: ReadonlyMap<string, string>, initializingHome?: string): boolean {
   if (!Array.isArray(value) || value.length > 500) throw new TypeError('Invalid card batch')
   const cards = value as StoredCard[]
   if (cards.some((card) => !card || typeof card !== 'object' || typeof card.id !== 'string' || !card.id
@@ -812,8 +844,8 @@ export function createCards(value: unknown): boolean {
       title=excluded.title, title_auto_generated=1, deleted_at=NULL, updated_at=excluded.updated_at
   `)
   const insert = target.prepare(`
-    INSERT INTO cards (id, board_id, parent_id, title, title_auto_generated, content, kind, card_type, content_mode, execution_status, lifecycle_status, generated_by_rule_id, source_note_id, source_note_block_id, source_note_missing, note_archived_at, status, status_before_delete, status_changed_at, flagged, due_at, trigger_at, available_at, started_at, repeat_enabled, repeat_paused, repeat_paused_at, repeat_instance, is_directory, repeat_interval, repeat_unit, repeat_start, repeat_weekdays, repeat_month_days, repeat_auto_abandon_enabled, repeat_auto_abandon_after, repeat_due_enabled, repeat_due_interval, repeat_due_unit, repeat_cycle_interval, repeat_cycle_unit, child_mode, sort, focus_minutes, pomodoro_count, created_at, updated_at, deleted_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+    INSERT INTO cards (id, board_id, parent_id, title, title_auto_generated, content, kind, card_type, content_mode, execution_status, lifecycle_status, generated_by_rule_id, source_note_id, source_note_block_id, source_note_missing, note_archived_at, status, status_before_delete, status_changed_at, flagged, due_at, trigger_at, available_at, started_at, repeat_enabled, repeat_paused, repeat_paused_at, repeat_instance, is_directory, repeat_interval, repeat_unit, repeat_start, repeat_policy, repeat_weekdays, repeat_month_days, repeat_auto_abandon_enabled, repeat_auto_abandon_after, repeat_due_enabled, repeat_due_interval, repeat_due_unit, repeat_cycle_interval, repeat_cycle_unit, child_mode, sort, focus_minutes, pomodoro_count, created_at, updated_at, deleted_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
   `)
   const cardExists = target.prepare('SELECT 1 FROM cards WHERE id = ?')
   const readStructuralCard = target.prepare('SELECT board_id, card_type, kind, repeat_enabled FROM cards WHERE id = ?')
@@ -825,17 +857,17 @@ export function createCards(value: unknown): boolean {
     WHERE EXISTS (SELECT 1 FROM note_blocks WHERE block_id = ? AND note_id = ?)`)
   const insertNewNoteDocument = target.prepare(`INSERT INTO note_documents
     (note_id, format, schema_version, document_json, markdown_projection, plain_text_projection, revision, updated_at)
-    VALUES (?, 'blocks_v1', 1, ?, '', '', 0, ?)`)
+    VALUES (?, 'blocks_v1', 1, ?, ?, ?, 0, ?)`)
   const insertNewNoteBlock = target.prepare(`INSERT INTO note_blocks
     (block_id, note_id, parent_block_id, block_type, sort, text_preview, updated_at)
-    VALUES (?, ?, NULL, 'paragraph', 0, '', ?)`)
+    VALUES (?, ?, NULL, 'paragraph', 0, ?, ?)`)
   const insertNewNoteSyncBlock = target.prepare(`INSERT INTO note_block_sync
     (block_id, note_id, parent_block_id, block_type, sort, block_json, deleted_at, updated_at)
     VALUES (?, ?, NULL, 'paragraph', 0, ?, NULL, ?)`)
   return inImmediateTransaction(target, () => {
     const now = new Date().toISOString()
     for (const boardId of new Set(cards.map((card) => card.boardId))) {
-      if (boardId !== INBOX_BOARD_ID && !isProjectInboxBoardId(boardId)) continue
+      if (initializingHome || (boardId !== INBOX_BOARD_ID && !isProjectInboxBoardId(boardId))) continue
       const projectId = boardId === INBOX_BOARD_ID ? '' : boardId.slice(PROJECT_INBOX_BOARD_PREFIX.length)
       if (projectId && !target.prepare('SELECT 1 FROM projects WHERE id = ? AND archived_at IS NULL AND deleted_at IS NULL').get(projectId)) {
         throw new Error(mainLocalize('找不到项目收件箱所属的项目', 'The project for this project inbox could not be found.'))
@@ -851,6 +883,7 @@ export function createCards(value: unknown): boolean {
         repeatEnabled: cardType === 'recurrence_rule',
         isDirectory: cardType === 'directory' || cardType === 'recurrence_rule'
       }
+      storedRecurrencePolicy(card.repeatPolicy)
       if (cardExists.get(card.id)) {
         throw new Error(mainLocalize('不能用新增操作覆盖已有卡片', 'A create operation cannot replace an existing card.'))
       }
@@ -873,7 +906,7 @@ export function createCards(value: unknown): boolean {
           card.status || 'in_progress', card.statusBeforeDelete || null, card.statusChangedAt || null, Number(Boolean(card.flagged)),
           card.repeatEnabled ? null : card.dueAt, card.triggerAt || null, card.repeatEnabled ? null : card.availableAt || null, card.startedAt || null,
           Number(Boolean(card.repeatEnabled)), Number(Boolean(card.repeatEnabled && card.repeatPaused)), card.repeatEnabled && card.repeatPaused ? card.repeatPausedAt || null : null,
-          Number(Boolean(card.repeatInstance)), Number(Boolean(card.isDirectory || card.repeatEnabled)), Math.max(1, card.repeatInterval || 1), card.repeatUnit || 'day', card.repeatStart || null,
+          Number(Boolean(card.repeatInstance)), Number(Boolean(card.isDirectory || card.repeatEnabled)), Math.max(1, card.repeatInterval || 1), card.repeatUnit || 'day', card.repeatStart || null, card.repeatPolicy ?? null,
           JSON.stringify(card.repeatWeekdays || []), JSON.stringify(card.repeatMonthDays || []), Number(Boolean(card.repeatAutoAbandonEnabled)),
           Math.max(1, Math.floor(Number(card.repeatAutoAbandonAfter) || 1)), Number(Boolean(card.repeatDueEnabled)),
           Math.max(1, Math.floor(Number(card.repeatDueInterval) || 1)), card.repeatDueUnit || 'hour', card.repeatCycleInterval, card.repeatCycleUnit,
@@ -886,12 +919,16 @@ export function createCards(value: unknown): boolean {
         insertTaskBinding.run(card.sourceNoteBlockId, card.sourceNoteId, card.id, now, card.sourceNoteBlockId, card.sourceNoteId)
       }
       enqueueSyncChange(target, 'card', card.id, 'upsert', { ...card })
-      if (kind === 'note' && !(card.content || '').trim()) {
+      if (kind === 'note' && card.id !== initializingHome && !(card.content || '').trim()) {
         const blockId = randomUUID()
-        const document = { version: 1, documentId: card.id, blocks: [{ id: blockId, type: 'paragraph' }] }
+        const text = paragraphs.get(card.id) ?? ''
+        const document = { version: 1 as const, documentId: card.id, blocks: [{ id: blockId, type: 'paragraph' as const,
+          ...(text ? { content: [{ type: 'text' as const, text }] } : {}) }] }
+        const projection = projectNoteBlockDocument(document)
         const noteUpdatedAt = card.updatedAt || now
-        insertNewNoteDocument.run(card.id, JSON.stringify(document), noteUpdatedAt)
-        insertNewNoteBlock.run(blockId, card.id, noteUpdatedAt)
+        insertNewNoteDocument.run(card.id, JSON.stringify(document), projection.markdownProjection, projection.plainTextProjection, noteUpdatedAt)
+        insertNewNoteBlock.run(blockId, card.id, text ? indexNoteBlockDocument(card.id, document).blocks[0].textPreview : '', noteUpdatedAt)
+        if (text) refreshNoteProjection(target, card.id, projection.markdownProjection, noteUpdatedAt)
         insertNewNoteSyncBlock.run(blockId, card.id, JSON.stringify(document.blocks[0]), noteUpdatedAt)
         enqueueSyncChange(target, 'note_document', card.id, 'upsert', {
           format: 'blocks_v1', schemaVersion: 1, updatedAt: noteUpdatedAt
@@ -902,12 +939,16 @@ export function createCards(value: unknown): boolean {
         })
       }
       if (card.repeatInstance && card.generatedByRuleId) reconcileCardReminders(target, card.id)
+      else if (cardType === 'task' && (card.availableAt || card.dueAt)) {
+        applyReminderDefaults(target, card.id, Boolean(card.availableAt), Boolean(card.dueAt), now)
+        reconcileCardReminders(target, card.id)
+      }
     }
     return true
   })
 }
 
-const CARD_PATCH_COLUMNS: Record<Exclude<keyof CardMutationPatch, 'addTagIds' | 'removeTagIds'>, string> = {
+const CARD_PATCH_COLUMNS: Record<Exclude<keyof CardMutationPatch, 'addTagIds' | 'removeTagIds' | 'restoreInheritance'>, string> = {
   title: 'title',
   titleAutoGenerated: 'title_auto_generated',
   content: 'content',
@@ -934,6 +975,7 @@ const CARD_PATCH_COLUMNS: Record<Exclude<keyof CardMutationPatch, 'addTagIds' | 
   repeatInterval: 'repeat_interval',
   repeatUnit: 'repeat_unit',
   repeatStart: 'repeat_start',
+  repeatPolicy: 'repeat_policy',
   repeatWeekdays: 'repeat_weekdays',
   repeatMonthDays: 'repeat_month_days',
   repeatAutoAbandonEnabled: 'repeat_auto_abandon_enabled',
@@ -951,7 +993,7 @@ const CARD_PATCH_COLUMNS: Record<Exclude<keyof CardMutationPatch, 'addTagIds' | 
 function readCardMutationEntity(cardId: string): BoardCard {
   const target = currentDatabase()
   const row = target.prepare(`
-    SELECT c.*,
+    SELECT c.*, (SELECT COUNT(*) FROM reminders r WHERE r.card_id=c.id) AS reminder_count,
       (SELECT COUNT(*) FROM cards child WHERE child.parent_id = c.id
         AND child.deleted_at IS NULL AND child.lifecycle_status = 'normal'
         AND child.status <> 'deleted' AND child.note_archived_at IS NULL) AS direct_child_count
@@ -978,7 +1020,13 @@ function noteBlockText(block: NoteBlock): string {
 
 function replaceNoteBlockPrimaryText(block: NoteBlock, text: string): NoteBlock {
   if (block.content?.length || !block.children?.length) {
-    return { ...block, content: text ? [{ type: 'text', text }] : [] }
+    const content = block.content ?? []
+    const runs = content.filter(item => item.type === 'text').map(item => item.text)
+    if (!runs.length) return text ? { ...block, content: [...content, { type: 'text', text }] } : block
+    const values = distributeTodoText(runs, text)
+    let index = 0
+    return { ...block, content: content.map(item => item.type === 'text'
+      ? { ...item, text: values[index++] } : item).filter(item => item.type !== 'text' || item.text) }
   }
   const [first, ...rest] = block.children
   return { ...block, children: [replaceNoteBlockPrimaryText(first, text), ...rest] }
@@ -1019,7 +1067,7 @@ function syncTaskMutationToSourceNote(
       const children = block.children?.length ? visit(block.children) : block.children
       return children === block.children ? block : { ...block, children }
     }
-    if (block.type !== 'task_list_item') return block
+    if (block.type !== 'task_list_item' || block.props?.boundTaskId !== cardId) return block
     changed = true
     const deleted = card.lifecycle_status === 'deleted' || card.status === 'deleted'
     if (deleted) return {
@@ -1027,12 +1075,18 @@ function syncTaskMutationToSourceNote(
       props: { ...(block.props || {}), boundTaskId: null, boundTaskTitle: card.title, bindingState: 'deleted' }
     }
     const previousText = noteBlockText(block)
-    const withText = replaceNoteBlockPrimaryText(block, taskTodoText(card.title, card.content, previousText))
+    // A note-originated edit already has the intended text. Preserve the
+    // separator, inline formatting and attachments when mirroring metadata.
+    const primary = block.content?.length ? block : block.children?.[0] ?? block
+    const text = (primary.content || []).map(inline => inline.type === 'text' ? inline.text : '').join('').trim()
+    const { title, content } = taskFieldsFromTodoText(text)
+    const withText = title === card.title && content === card.content
+      ? block : replaceNoteBlockPrimaryText(block, taskTodoText(card.title, card.content, previousText))
     return {
       ...withText,
       props: {
         ...(withText.props || {}), checked: card.status === 'done', boundTaskId: cardId,
-        boundTaskTitle: card.title, bindingState: 'active',
+        boundTaskTitle: card.title, bindingState: block.props?.bindingState === 'manual' ? 'manual' : 'active',
         ...(card.status !== 'done' ? { reopenStatus: card.status === 'abandoned' ? 'abandoned' : card.status } : {})
       }
     }
@@ -1072,8 +1126,7 @@ function syncTaskMutationToSourceNote(
       AND target_type='card' AND target_id=? AND reference_kind='task_binding'`)
       .run(card.source_note_block_id, cardId)
   }
-  target.prepare('UPDATE cards SET content=?,updated_at=?,record_version=record_version + 1 WHERE id=?')
-    .run(projection.markdownProjection, updatedAt, card.source_note_id)
+  refreshNoteProjection(target, card.source_note_id, projection.markdownProjection, updatedAt)
   enqueueSyncChange(target, 'note_document', card.source_note_id, 'patch', { format: 'blocks_v1', schemaVersion: 1, updatedAt })
   return nextRevision
 }
@@ -1110,6 +1163,7 @@ export function patchCard(cardIdValue: unknown, patchValue: unknown, expectedVer
   }
   const cardId = cardIdValue
   const patch = patchValue as CardMutationPatch
+  if (patch.repeatPolicy !== undefined) storedRecurrencePolicy(patch.repeatPolicy)
   const patchKeys = Object.keys(patch)
   if (patchKeys.some((key) => key !== 'addTagIds' && key !== 'removeTagIds' && !(key in CARD_PATCH_COLUMNS))) throw new TypeError('Invalid card mutation field')
   for (const tagIds of [patch.addTagIds, patch.removeTagIds]) {
@@ -1119,49 +1173,51 @@ export function patchCard(cardIdValue: unknown, patchValue: unknown, expectedVer
   const expectedVersion = expectedVersionValue == null ? null : Number(expectedVersionValue)
   if (expectedVersion !== null && (!Number.isInteger(expectedVersion) || expectedVersion < 1)) throw new TypeError('Invalid card version')
   const target = currentDatabase()
-  const current = target.prepare('SELECT * FROM cards WHERE id = ?').get(cardId) as Record<string, unknown> | undefined
-  if (!current) throw new Error(mainLocalize('找不到需要更新的卡片', 'The card to update could not be found'))
-  if (expectedVersion !== null && Number(current.record_version) !== expectedVersion) {
-    return { status: 'conflict', card: readCardMutationEntity(cardId) }
-  }
-  if ('content' in patch && (current.card_type === 'note' || current.kind === 'note')) {
-    throw new Error(mainLocalize('笔记内容必须通过块编辑器保存', 'Note content must be saved through the block editor.'))
-  }
-  const assignments: string[] = []
-  const values: Array<string | number | null> = []
-  const effectiveFieldPatch: Record<string, unknown> = {}
-  for (const [key, column] of Object.entries(CARD_PATCH_COLUMNS) as Array<[Exclude<keyof CardMutationPatch, 'addTagIds' | 'removeTagIds'>, string]>) {
-    if (!(key in patch)) continue
-    const value = patch[key]
-    const sqlValue = value == null ? null
-      : Array.isArray(value) ? JSON.stringify(value)
-        : typeof value === 'boolean' ? Number(value) : value as string | number
-    if (sqliteValuesEqual(current[column], sqlValue)) continue
-    assignments.push(`${column} = ?`)
-    values.push(sqlValue)
-    effectiveFieldPatch[key] = value
-  }
-  const currentTagIds = new Set((target.prepare('SELECT tag_id FROM card_tags WHERE card_id = ?').all(cardId) as Array<{ tag_id: string }>)
-    .map((row) => row.tag_id))
-  const addTagIds = [...new Set(patch.addTagIds || [])].filter((tagId) => !currentTagIds.has(tagId))
-  const removeTagIds = [...new Set(patch.removeTagIds || [])]
-    .filter((tagId) => !addTagIds.includes(tagId) && currentTagIds.has(tagId))
-  if (!assignments.length && !addTagIds.length && !removeTagIds.length) return { status: 'applied', card: readCardMutationEntity(cardId) }
-  const updatedAt = new Date().toISOString()
-  let sourceNoteRevision: number | undefined
-  let affectedSourceTaskIds: string[] = []
-  let affectedRecurrenceTaskIds: string[] = []
-  inImmediateTransaction(target, () => {
+  // Acquire the writer lock before reading the version or computing field/tag deltas.
+  // A batch already owns this transaction and must retain control of its commit.
+  return inImmediateTransaction(target, (): CardMutationResult => {
+    const current = target.prepare('SELECT * FROM cards WHERE id = ?').get(cardId) as Record<string, unknown> | undefined
+    if (!current) throw new Error(mainLocalize('找不到需要更新的卡片', 'The card to update could not be found'))
+    if (expectedVersion !== null && Number(current.record_version) !== expectedVersion) {
+      return { status: 'conflict', card: readCardMutationEntity(cardId) }
+    }
+    if ('content' in patch && (current.card_type === 'note' || current.kind === 'note')) {
+      throw new Error(mainLocalize('笔记内容必须通过块编辑器保存', 'Note content must be saved through the block editor.'))
+    }
+    const assignments: string[] = []
+    const values: Array<string | number | null> = []
+    const effectiveFieldPatch: Record<string, unknown> = {}
+    for (const [key, column] of Object.entries(CARD_PATCH_COLUMNS) as Array<[Exclude<keyof CardMutationPatch, 'addTagIds' | 'removeTagIds' | 'restoreInheritance'>, string]>) {
+      if (!(key in patch)) continue
+      const value = patch[key]
+      const sqlValue = value == null ? null
+        : Array.isArray(value) ? JSON.stringify(value)
+          : typeof value === 'boolean' ? Number(value) : value as string | number
+      if (sqliteValuesEqual(current[column], sqlValue)) continue
+      assignments.push(`${column} = ?`)
+      values.push(sqlValue)
+      effectiveFieldPatch[key] = value
+    }
+    const currentTagIds = new Set((target.prepare('SELECT tag_id FROM card_tags WHERE card_id = ?').all(cardId) as Array<{ tag_id: string }>)
+      .map((row) => row.tag_id))
+    const addTagIds = [...new Set(patch.addTagIds || [])].filter((tagId) => !currentTagIds.has(tagId))
+    const removeTagIds = [...new Set(patch.removeTagIds || [])]
+      .filter((tagId) => !addTagIds.includes(tagId) && currentTagIds.has(tagId))
+    if (!assignments.length && !addTagIds.length && !removeTagIds.length) return { status: 'applied', card: readCardMutationEntity(cardId) }
+    const updatedAt = new Date().toISOString()
+    let sourceNoteRevision: number | undefined
+    let affectedSourceTaskIds: string[] = []
+    let affectedRecurrenceTaskIds: string[] = []
     if (assignments.length) {
-      const result = target.prepare(`UPDATE cards SET ${assignments.join(', ')}, updated_at = ?, record_version = record_version + 1 WHERE id = ?`)
-        .run(...values, updatedAt, cardId)
-      if (result.changes !== 1) {
+      const result = target.prepare(`UPDATE cards SET ${assignments.join(', ')}, updated_at = ?, record_version = record_version + 1 WHERE id = ? RETURNING 1`)
+        .get(...values, updatedAt, cardId)
+      if (!result) {
         throw new Error(mainLocalize('找不到需要更新的卡片', 'The card to update could not be found'))
       }
     } else {
-      const result = target.prepare(`UPDATE cards SET updated_at = ?, record_version = record_version + 1 WHERE id = ?`)
-        .run(updatedAt, cardId)
-      if (result.changes !== 1) {
+      const result = target.prepare(`UPDATE cards SET updated_at = ?, record_version = record_version + 1 WHERE id = ? RETURNING 1`)
+        .get(updatedAt, cardId)
+      if (!result) {
         throw new Error(mainLocalize('找不到需要更新的卡片', 'The card to update could not be found'))
       }
     }
@@ -1184,6 +1240,7 @@ export function patchCard(cardIdValue: unknown, patchValue: unknown, expectedVer
         }
       }
     }
+    if ('title' in effectiveFieldPatch && current.card_type === 'directory') refreshHomeLabel(target, 'card', cardId)
     const tagChanges = Object.fromEntries([
       ...removeTagIds.map((tagId) => [tagId, false] as const),
       ...addTagIds.map((tagId) => [tagId, true] as const)
@@ -1191,7 +1248,9 @@ export function patchCard(cardIdValue: unknown, patchValue: unknown, expectedVer
     enqueueSyncChange(target, 'card', cardId, 'patch', {
       ...effectiveFieldPatch, ...(Object.keys(tagChanges).length ? { tagChanges } : {}), updatedAt
     })
-    if (['availableAt', 'dueAt', 'status', 'executionStatus', 'lifecycleStatus'].some((key) => key in effectiveFieldPatch)) {
+    if (['availableAt', 'dueAt', 'triggerAt', 'status', 'executionStatus', 'lifecycleStatus', 'cardType', 'parentId', 'boardId', 'generatedByRuleId'].some((key) => key in effectiveFieldPatch)) {
+      applyReminderDefaults(target, cardId, !current.available_at && Boolean(effectiveFieldPatch.availableAt),
+        !current.due_at && Boolean(effectiveFieldPatch.dueAt), updatedAt)
       reconcileCardReminders(target, cardId)
     }
     sourceNoteRevision = syncTaskMutationToSourceNote(target, cardId, patch, updatedAt)
@@ -1205,13 +1264,13 @@ export function patchCard(cardIdValue: unknown, patchValue: unknown, expectedVer
       target.prepare(`DELETE FROM entity_references WHERE source_note_id=?
         AND target_type='card' AND reference_kind='task_binding'`).run(cardId)
     }
+    return {
+      status: 'applied', card: readCardMutationEntity(cardId),
+      ...(sourceNoteRevision !== undefined ? { sourceNoteRevision } : {}),
+      ...(affectedSourceTaskIds.length ? { affectedSourceTaskIds } : {}),
+      ...(affectedRecurrenceTaskIds.length ? { affectedRecurrenceTaskIds } : {})
+    }
   })
-  return {
-    status: 'applied', card: readCardMutationEntity(cardId),
-    ...(sourceNoteRevision !== undefined ? { sourceNoteRevision } : {}),
-    ...(affectedSourceTaskIds.length ? { affectedSourceTaskIds } : {}),
-    ...(affectedRecurrenceTaskIds.length ? { affectedRecurrenceTaskIds } : {})
-  }
 }
 
 /** Apply related card patches and creations as one all-or-nothing SQLite commit. */
@@ -1281,6 +1340,28 @@ export function applyWorkspaceMutationBatch(value: unknown): WorkspaceMutationBa
   }
   const target = currentDatabase()
   return inImmediateTransaction(target, () => {
+    if (batch.historyBoardIds !== undefined) {
+      const conflict = (): never => { throw new Error('HISTORY_CONFLICT') }
+      const ids = new Set(batch.cards.deletes || [])
+      if (ids.size) {
+        const children = target.prepare('SELECT id FROM cards WHERE parent_id = ? OR generated_by_rule_id = ?')
+        for (const id of ids) {
+          for (const child of children.all(id, id)) if (!ids.has(String(child.id))) conflict()
+        }
+      }
+      for (const { type, id } of batch.permanentDeletes || []) {
+        if (type === 'project') {
+          const known = new Set(batch.historyBoardIds)
+          for (const board of target.prepare('SELECT id FROM boards WHERE project_id=?').all(id)) {
+            if (!known.has(String(board.id))) conflict()
+          }
+          if (target.prepare('SELECT 1 FROM cards WHERE board_id IN (SELECT id FROM boards WHERE project_id=?) LIMIT 1').get(id)) conflict()
+        }
+        if (type === 'board' && target.prepare('SELECT 1 FROM cards WHERE board_id=? LIMIT 1').get(id)) conflict()
+        if (type === 'tag' && (target.prepare('SELECT 1 FROM tags WHERE parent_id=? LIMIT 1').get(id)
+          || target.prepare('SELECT 1 FROM card_tags WHERE tag_id=? LIMIT 1').get(id))) conflict()
+      }
+    }
     for (const item of batch.projectLifecycles || []) {
       saveProjectLifecycle(item.projectId, item.archivedAt, item.deletedAt)
     }
@@ -1347,10 +1428,10 @@ export function recordFocusCredit(value: unknown): boolean {
   target.exec('BEGIN IMMEDIATE')
   try {
     const inserted = target.prepare(`
-      INSERT INTO focus_records (id, target_type, target_id, project_id, completed_at, minutes, pomodoros)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO focus_records (id, target_type, target_id, project_id, completed_at, minutes, pomodoros, journal)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO NOTHING
-    `).run(record.id, targetType, record.targetId, record.projectId || null, record.completedAt, record.minutes, record.pomodoros)
+    `).run(record.id, targetType, record.targetId, record.projectId || null, record.completedAt, record.minutes, record.pomodoros, record.journal ?? null)
     if (inserted.changes === 0) {
       target.exec('COMMIT')
       return true
@@ -1386,7 +1467,7 @@ export function assignGlobalFocusRecord(recordIdValue: unknown, targetTypeValue:
   const target = currentDatabase()
   const existing = target.prepare(`
     SELECT id, target_type AS targetType, target_id AS targetId, project_id AS projectId,
-      completed_at AS completedAt, minutes, pomodoros
+      completed_at AS completedAt, minutes, pomodoros, journal
     FROM focus_records WHERE id = ?
   `).get(recordId) as FocusRecord | undefined
   if (!existing) throw new Error('Focus record not found')
@@ -1604,10 +1685,11 @@ export function patchPageFilterSettings(value: unknown): boolean {
   const allowed = new Set([
     'sidebarOrder', 'sidebarPinned', 'projectFocusEnabled', 'projectFocusIds', 'collapsedCardIds', 'nowSkippedUntil', 'nowTodayDate', 'nowTodayCardIds', 'nowBoardOrder', 'nowBoardHeights', 'nowPrimaryCardId', 'nowPrimaryExpiresAt', 'habitView', 'settingsLocation', 'scheduleTab', 'calendarView', 'calendarProjectIds', 'scheduleProjectIds', 'overdueProjectIds', 'statisticsProjectIds',
     'focusedProjectFilters', 'habitProjectIds', 'habitStatisticsRange',
-    'calendarFilter', 'scheduleFilter', 'overdueFilter', 'calendarFlaggedOnly', 'scheduleFlaggedOnly', 'overdueFlaggedOnly',
+    'calendarFilter', 'scheduleFilter', 'overdueFilter', 'calendarFlaggedOnly', 'scheduleFlaggedOnly', 'overdueFlaggedOnly', 'overdueRange',
     'importantProjectIds', 'tagProjectIds', 'tagFilter', 'childDisplaySettings', 'mergeRepeats', 'search'
   ])
   if (Object.keys(patch).some((key) => !allowed.has(key))) throw new TypeError('Invalid page filter settings patch field')
+  if (patch.overdueRange !== undefined && !isOverdueRange(patch.overdueRange)) throw new TypeError('Invalid overdue range')
   const sidebarIds = new Set(['boards', 'inbox', 'now', 'overdue', 'habits', 'tags', 'statistics'])
   for (const key of ['sidebarOrder', 'sidebarPinned'] as const) {
     const value = patch[key]
@@ -1669,8 +1751,8 @@ export function patchPageFilterSettings(value: unknown): boolean {
       throw new TypeError('Invalid settings location')
     }
     const location = patch.settingsLocation as Record<string, unknown>
-    if (!['data', 'sync', 'display', 'shortcuts', 'card', 'system'].includes(String(location.tab))
-      || (location.dataTab !== undefined && location.dataTab !== 'archived' && location.dataTab !== 'deleted')) {
+    if (!['data', 'sync', 'display', 'shortcuts', 'card', 'system', 'reminders'].includes(String(location.tab))
+      || (location.dataTab !== undefined && location.dataTab !== 'workspace' && location.dataTab !== 'cloud' && location.dataTab !== 'archived' && location.dataTab !== 'deleted')) {
       throw new TypeError('Invalid settings location')
     }
   }
@@ -1683,13 +1765,17 @@ export function saveFocusState(value: unknown): boolean {
   if (value !== null) {
     if (!value || typeof value !== 'object') return false
     const candidate = value as Partial<StoredFocus>
-    if (typeof candidate.cardId !== 'string' || !candidate.cardId
+    if ((candidate.pausedSessions !== undefined && !Array.isArray(candidate.pausedSessions)) || typeof candidate.cardId !== 'string' || !candidate.cardId
       || typeof candidate.running !== 'boolean' || !Number.isFinite(candidate.startedAt)
       || !Number.isFinite(candidate.endsAt) || !Number.isFinite(candidate.remainingMs)
       || !Number.isFinite(candidate.durationMs)) return false
     focus = {
       cardId: candidate.cardId,
-      targetType: candidate.targetType === 'board' || candidate.targetType === 'project' ? candidate.targetType : 'card',
+      targetType: candidate.targetType === 'board' || candidate.targetType === 'project' || candidate.targetType === 'global' ? candidate.targetType : 'card',
+      ...(candidate.sessionId ? { sessionId: candidate.sessionId } : {}),
+      ...(candidate.untimed ? { untimed: true } : {}),
+      ...(candidate.pausedSessions?.length ? { pausedSessions: candidate.pausedSessions } : {}),
+      ...(candidate.elapsedMs != null ? { elapsedMs: candidate.elapsedMs } : {}),
       startedAt: Number(candidate.startedAt), endsAt: Number(candidate.endsAt),
       remainingMs: Number(candidate.remainingMs), durationMs: Number(candidate.durationMs), running: candidate.running
     }
@@ -1697,14 +1783,29 @@ export function saveFocusState(value: unknown): boolean {
   const target = currentDatabase()
   const serialized = JSON.stringify(focus)
   const current = target.prepare("SELECT value_json FROM app_state WHERE key = 'focus'").get() as { value_json?: string } | undefined
-  if (current?.value_json === serialized) return true
+  if (focus && focusItems(focus).length > MAX_FOCUS_SESSIONS) {
+    // An older queue can be reduced or resumed, never expanded.
+    try {
+      const prior = JSON.parse(current?.value_json || 'null')
+      if (focusItems(focus).some(item => !findFocus(prior, item.cardId, item.targetType))) return false
+    } catch { return false }
+  }
+  if (current?.value_json === serialized || (!current && focus === null)) return true
   const now = new Date().toISOString()
-  target.prepare(`
-    INSERT INTO app_state (key, value_json, updated_at) VALUES ('focus', ?, ?)
-    ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at,
-      record_version=app_state.record_version + 1
-  `).run(serialized, now)
-  return true
+  target.exec('SAVEPOINT write_focus_queue')
+  try {
+    target.prepare(`
+      INSERT INTO app_state (key, value_json, updated_at) VALUES ('focus', ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at,
+        record_version=app_state.record_version + 1
+    `).run(serialized, now)
+    enqueueSyncChange(target, 'app_state', 'focus', 'upsert', { value: focus, updatedAt: now })
+    target.exec('RELEASE write_focus_queue')
+    return true
+  } catch (error) {
+    target.exec('ROLLBACK TO write_focus_queue; RELEASE write_focus_queue')
+    throw error
+  }
 }
 
 export function completeFocusSession(value: unknown): boolean {
@@ -1718,7 +1819,7 @@ export function completeFocusSession(value: unknown): boolean {
   const focusRow = target.prepare("SELECT value_json FROM app_state WHERE key = 'focus'").get() as { value_json: string } | undefined
   let storedFocus: Partial<StoredFocus> | null = null
   try { storedFocus = focusRow ? JSON.parse(focusRow.value_json) as Partial<StoredFocus> : null } catch { return false }
-  if (storedFocus?.cardId !== focus.cardId || storedFocus.endsAt !== focus.endsAt) return false
+  if (storedFocus?.elapsedMs != null || storedFocus?.cardId !== focus.cardId || storedFocus.endsAt !== focus.endsAt) return false
   const minutes = Math.max(0, Number(focus.durationMs) / 60_000)
   const projectId = targetType === 'project'
     ? focus.cardId
@@ -1746,62 +1847,9 @@ export function completeFocusSession(value: unknown): boolean {
         .run(minutes, focus.completedAt, focus.cardId)
     }
     if (targetType !== 'global') enqueueSyncChange(target, targetType, focus.cardId, 'patch', { focusMinutesDelta: minutes, pomodoroCountDelta: 1, updatedAt: focus.completedAt })
-    target.prepare(`
-      INSERT INTO app_state (key, value_json, updated_at) VALUES ('focus', 'null', ?)
-      ON CONFLICT(key) DO UPDATE SET value_json='null', updated_at=excluded.updated_at,
-        record_version=app_state.record_version + 1
-    `).run(focus.completedAt)
+    if (!saveFocusState(finishFocus(storedFocus as StoredFocus, storedFocus as StoredFocus))) throw new Error('Invalid focus queue')
     target.exec('COMMIT')
     return true
-  } catch (error) {
-    target.exec('ROLLBACK')
-    throw error
-  }
-}
-
-export function addQuickInboxCard(titleValue: string, contentValue: string): StoredCard {
-  const title = titleValue.trim()
-  if (!title) throw new Error(mainLocalize('标题不能为空', 'Title cannot be empty'))
-  const content = contentValue.trim()
-  const target = currentDatabase()
-  const now = new Date().toISOString()
-  const boardId = INBOX_BOARD_ID
-  const cardId = crypto.randomUUID()
-  target.exec('BEGIN IMMEDIATE')
-  try {
-    target.prepare(`
-      INSERT INTO boards
-        (id, project_id, title, title_auto_generated, color, sort, filter_staged, filter_in_progress, filter_done, filter_deleted, created_at, updated_at, deleted_at)
-      VALUES (?, '', ?, 1, '#aeb1b9', -1, 1, 1, 0, 0, ?, ?, NULL)
-      ON CONFLICT(id) DO UPDATE SET title_auto_generated=1, deleted_at=NULL, updated_at=excluded.updated_at
-    `).run(boardId, INBOX_BOARD_TITLE, now, now)
-    const sort = (target.prepare(
-      'SELECT COALESCE(MIN(sort), 0) - 1 AS sort FROM cards WHERE board_id = ? AND deleted_at IS NULL'
-    ).get(boardId) as { sort: number }).sort
-    target.prepare(`
-      INSERT INTO cards
-        (id, board_id, parent_id, title, title_auto_generated, content, status, flagged, due_at, trigger_at,
-         available_at, started_at, repeat_enabled, repeat_instance, is_directory, repeat_interval, repeat_unit,
-         repeat_auto_abandon_enabled, repeat_auto_abandon_after, repeat_due_enabled, repeat_due_interval, repeat_due_unit,
-         repeat_cycle_interval, repeat_cycle_unit, sort, focus_minutes,
-         pomodoro_count, created_at, updated_at, deleted_at)
-      VALUES (?, ?, NULL, ?, 0, ?, 'in_progress', 0, NULL, NULL, NULL, ?, 0, 0, 0, 1, 'day', 0, 1, 0, 1, 'hour', NULL, NULL, ?, 0, 0, ?, ?, NULL)
-    `).run(cardId, boardId, title, content, now, sort, now, now)
-    enqueueSyncChange(target, 'card', cardId, 'upsert', { id: cardId, boardId, parentId: null, title, content, sort, createdAt: now, updatedAt: now })
-    target.exec('COMMIT')
-    return {
-      id: cardId, boardId, parentId: null, title, titleAutoGenerated: false, content, status: 'in_progress', flagged: false,
-      kind: 'task', noteArchivedAt: null,
-      dueAt: null, triggerAt: null, availableAt: null, startedAt: now,
-      repeatEnabled: false, repeatPaused: false, repeatPausedAt: null, repeatInstance: false, isDirectory: false, repeatInterval: 1, repeatUnit: 'day', repeatStart: null,
-      repeatWeekdays: [], repeatMonthDays: [],
-      repeatAutoAbandonEnabled: false, repeatAutoAbandonAfter: 1,
-      repeatDueEnabled: false, repeatDueInterval: 1, repeatDueUnit: 'hour',
-      repeatCycleInterval: null, repeatCycleUnit: null,
-      tagIds: [],
-      childMode: 'parallel', sort,
-      focusMinutes: 0, pomodoroCount: 0, statusBeforeDelete: null, statusChangedAt: null, createdAt: now, updatedAt: now
-    }
   } catch (error) {
     target.exec('ROLLBACK')
     throw error

@@ -84,6 +84,7 @@ function previewReminderSettings(value: string | undefined): string | null {
     const items = specs.flatMap((spec) => {
       if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return []
       const item = spec as Record<string, unknown>
+      if (item.anchor === 'at' && typeof item.at === 'string') return [`at:${item.at}`]
       return (item.anchor === 'start' || item.anchor === 'due') && Number.isFinite(Number(item.offsetMinutes))
         ? [`${item.anchor}:${Number(item.offsetMinutes)}`] : []
     })

@@ -1,6 +1,7 @@
 export type ReferenceNavigationTarget = {
   targetType: 'note' | 'note_block' | 'card'
   targetId: string
+  taskSource?: { noteId?: string | null; missing?: boolean; beforeOpen?: () => void }
 }
 
 type BlockReveal = { noteId: string; blockId: string }

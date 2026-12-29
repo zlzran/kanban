@@ -1,5 +1,16 @@
 # YishanKanban Kernel on iOS
 
+## Shared development workflow
+
+Build both targets from the same checkout. The Mac HTTP server and the embedded iOS service route operations through `kernel/internal/dispatch`. The workspace implementation and migrations live in the mainline tree. The iOS framework is a build product.
+
+1. Declare each operation in `contracts/kernel/v1/schema.json`. Use `x-operations` for HTTP operations and `x-embedded-operations` for embedded-only calls.
+2. Run `npm run generate:kernel-contracts`. Swift calls use the generated `KernelOperation` enum. Only the transport sends its raw wire value.
+3. Run `npm run check:kernel-contracts` to verify registrations and business parity. Add representative read or write comparisons in `kernel/mobilebridge` for shared behavior.
+4. Run `npm run check:cross-platform` and rebuild with `npm run build:kernel:ios` before testing native integration. Use the disposable simulator procedure below.
+
+The framework records a digest of the Go sources, module files, SQL and contract. A build with changing inputs leaves the previous framework in place. The app and release checks verify this digest before invoking Xcode. Rebuild after changing any of these inputs.
+
 The iOS implementation is split into these artifacts:
 
 - `build/ios/Mobilebridge.xcframework`: the same Go Kernel workspace/use-case code compiled for iOS device and simulator;
@@ -39,9 +50,10 @@ The initial database schema comes from a fresh in-memory Mac workspace. After sc
 
 ### Simulator round trip
 
-From the repository root, build the mobile framework first. The following commands use a simulator-only compilation flag, a temporary simulator and an in-memory Mac storage instance. The test launches the app, creates a workspace, receives the task through a local HTTP S3 fixture, renames it on the Mac side and sends eight more tasks back. It validates the simulator database and saves two screenshots. The fixture binds only to loopback. It does not verify a hosted provider's authentication or run the Electron UI.
+From the repository root, build the mobile framework first. The following commands use a simulator-only compilation flag, a temporary simulator and a temporary Mac workspace opened by the desktop Go Kernel. The test launches the app, creates a workspace, receives the task through a local HTTP S3 fixture, renames it on the Mac side and sends eight more tasks back. It validates the simulator database and saves two screenshots. The fixture binds only to loopback. It does not verify a hosted provider's authentication or run the Electron UI.
 
 ```sh
+npm run build:kernel
 npm run test:contracts
 xcodebuild -project native/ios/YishanKanbanIOS/YishanKanbanIOS.xcodeproj \
   -scheme YishanKanbanIOS -configuration Debug -sdk iphonesimulator \
@@ -52,6 +64,8 @@ node scripts/test-ios-loopback.cjs \
   com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro \
   com.apple.CoreSimulator.SimRuntime.iOS-18-3 /tmp/yk-loop.png
 ```
+
+Append `--columns` after the screenshot path to run the hierarchy and kanban regression flow in that disposable simulator. It checks child filters, sequential/parallel execution, temporary search navigation, moving the entire kanban to a second project, undo, redo and returning to the source hierarchy. The extra code is compiled only with `YISHAN_SMOKE` for the simulator. The flow exercises model operations through the embedded Kernel. Touch interactions still require UI tests.
 
 For the tablet layout use `com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-8GB` and a separate screenshot path.
 
@@ -65,19 +79,9 @@ Bootstrap recovery publishes the database only after metadata, a durable bootstr
 
 The iOS block editor uses the shared `props` fields for headings and task checks. Failure to capture the latest WebView draft blocks normal dismissal; the user must retry or explicitly choose to discard unsaved edits.
 
-## iCloud / CloudKit sync
-
-iCloud synchronization is intentionally disabled in the current product. The
-transport implementation remains in the repository for possible future work,
-but the iOS target does not register for remote notifications and does not
-declare APNs, CloudKit, or iCloud-container entitlements. Current releases expose
-and restore only S3 synchronization. Do not enable the dormant capabilities in
-the App ID or provisioning profile unless the product decision is explicitly
-reversed and the release checks are updated with it.
-
 ## StoreKit and release checks
 
-The iOS target uses the same non-consumable product identifier as macOS: `com.seanran.yishankanban.pro`. Create that product in App Store Connect and attach it to the iOS app before testing against the sandbox. The settings page reads the localized price through StoreKit 2, supports purchase and restore, verifies current entitlements on launch/foreground, and treats revoked transactions as free. Free mode limits a device to two remembered workspaces, three projects per workspace, and 100 non-generated cards per project; existing data is never deleted when entitlement is absent.
+The iOS target uses its own non-consumable product identifier `com.seanran.yishankanban.ios.pro`. Create that product in App Store Connect and attach it to the iOS app before testing against the sandbox. The settings page reads the localized price through StoreKit 2, supports purchase and restore, verifies current entitlements on launch/foreground, and treats revoked transactions as free. Free mode limits a device to two remembered workspaces, three projects and three active habits per workspace, and five non-deleted user kanbans per project. Cards and notes are unlimited. Sync and new private projects require iPhone Pro; existing data is never deleted when entitlement is absent.
 
 Run `npm run check:ios:release` before archiving. It verifies bundle/version metadata, the privacy manifest, StoreKit identifier consistency, generated Kernel contracts, SwiftUI type checking, and the unsigned simulator build. Archive/signing, App Store privacy answers, screenshots, export-compliance answers, and TestFlight review still require the matching App Store Connect account.
 

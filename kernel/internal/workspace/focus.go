@@ -13,6 +13,7 @@ import (
 )
 
 type FocusRecord struct {
+	Journal     *string `json:"journal,omitempty"`
 	ID          string  `json:"id"`
 	TargetType  string  `json:"targetType"`
 	TargetID    string  `json:"targetId"`
@@ -23,27 +24,35 @@ type FocusRecord struct {
 }
 
 type FocusCreditResult struct {
-	Applied bool          `json:"applied"`
-	Events  []ChangeEvent `json:"events"`
+	BelowMinimum bool          `json:"belowMinimum,omitempty"`
+	Applied      bool          `json:"applied"`
+	Events       []ChangeEvent `json:"events"`
 }
 
 type FocusCompletion struct {
-	RecordID    string  `json:"recordId"`
-	CardID      string  `json:"cardId"`
-	TargetType  string  `json:"targetType"`
-	EndsAt      float64 `json:"endsAt"`
-	DurationMS  float64 `json:"durationMs"`
-	CompletedAt string  `json:"completedAt"`
+	Paused      bool             `json:"paused,omitempty"`
+	Allocation  *FocusAllocation `json:"allocation,omitempty"`
+	Journal     *string          `json:"journal,omitempty"`
+	RecordID    string           `json:"recordId"`
+	CardID      string           `json:"cardId"`
+	TargetType  string           `json:"targetType"`
+	EndsAt      float64          `json:"endsAt"`
+	DurationMS  float64          `json:"durationMs"`
+	CompletedAt string           `json:"completedAt"`
 }
 
 type FocusState struct {
-	CardID      string  `json:"cardId"`
-	TargetType  string  `json:"targetType"`
-	StartedAt   float64 `json:"startedAt"`
-	EndsAt      float64 `json:"endsAt"`
-	RemainingMS float64 `json:"remainingMs"`
-	DurationMS  float64 `json:"durationMs"`
-	Running     bool    `json:"running"`
+	SessionID      string       `json:"sessionId,omitempty"`
+	Untimed        bool         `json:"untimed,omitempty"`
+	PausedSessions []FocusState `json:"pausedSessions,omitempty"`
+	ElapsedMS      *float64     `json:"elapsedMs,omitempty"`
+	CardID         string       `json:"cardId"`
+	TargetType     string       `json:"targetType"`
+	StartedAt      float64      `json:"startedAt"`
+	EndsAt         float64      `json:"endsAt"`
+	RemainingMS    float64      `json:"remainingMs"`
+	DurationMS     float64      `json:"durationMs"`
+	Running        bool         `json:"running"`
 }
 
 type FocusStateResult struct {
@@ -65,6 +74,18 @@ func (repository *Repository) LoadFocusState() (*FocusState, error) {
 		return nil, ErrInvalidTaskCard
 	}
 	return &state, nil
+}
+
+// Persist the queue and enqueue one atomic replacement. An explicit null ends the last session.
+func storeFocusQueue(tx *sql.Tx, raw []byte, at string) error {
+	var revision, version int64
+	err := tx.QueryRow(`INSERT INTO app_state(key,value_json,updated_at) VALUES('focus',?,?)
+ ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at,
+ record_version=app_state.record_version+1 RETURNING sync_revision,record_version`, string(raw), at).Scan(&revision, &version)
+	if err != nil {
+		return err
+	}
+	return enqueueGenericSync(tx, "app_state", "focus", "upsert", map[string]any{"value": json.RawMessage(raw), "updatedAt": at}, revision, version)
 }
 
 func (repository *Repository) SaveFocusState(commandID string, focus *FocusState) (FocusStateResult, error) {
@@ -103,12 +124,13 @@ func (repository *Repository) SaveFocusState(commandID string, focus *FocusState
 	} else if err != nil {
 		return FocusStateResult{}, err
 	}
+	if focus != nil && !withinFocusLimit(current, *focus) {
+		return FocusStateResult{}, ErrInvalidTaskCard
+	}
 	if current != string(encodedFocus) {
 		result.Changed = true
 		now := time.Now().UTC().Format(time.RFC3339Nano)
-		if _, err = tx.Exec(`INSERT INTO app_state(key,value_json,updated_at) VALUES('focus',?,?)
-			ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at,
-			record_version=app_state.record_version+1`, string(encodedFocus), now); err != nil {
+		if err = storeFocusQueue(tx, encodedFocus, now); err != nil {
 			return FocusStateResult{}, err
 		}
 	}
@@ -123,8 +145,69 @@ func (repository *Repository) SaveFocusState(commandID string, focus *FocusState
 	return result, nil
 }
 
+// Accept an oversized legacy queue only while resuming or removing its items.
+func withinFocusLimit(raw string, next FocusState) bool {
+	const maxSessions = 60
+	if len(next.PausedSessions) < maxSessions {
+		return true
+	}
+	var old FocusState
+	if json.Unmarshal([]byte(raw), &old) != nil || !validFocusState(old) {
+		return false
+	}
+	key := func(f FocusState) [2]string {
+		if f.TargetType == "" {
+			f.TargetType = "card"
+		}
+		return [2]string{f.TargetType, f.CardID}
+	}
+	allowed := map[[2]string]bool{key(old): true}
+	for _, f := range old.PausedSessions {
+		allowed[key(f)] = true
+	}
+	for _, f := range append([]FocusState{next}, next.PausedSessions...) {
+		if !allowed[key(f)] {
+			return false
+		}
+	}
+	return true
+}
+
 func validFocusState(focus FocusState) bool {
-	return focus.CardID != "" && (focus.TargetType == "" || focus.TargetType == "card" || focus.TargetType == "board" || focus.TargetType == "project" || focus.TargetType == "global") &&
+	seen := make(map[[2]string]bool)
+	for _, item := range append([]FocusState{focus}, focus.PausedSessions...) {
+		kind := item.TargetType
+		if kind == "" {
+			kind = "card"
+		}
+		key := [2]string{kind, item.CardID}
+		if seen[key] || !validFocusClock(item) {
+			return false
+		}
+		seen[key] = true
+	}
+	for _, item := range focus.PausedSessions {
+		if item.Running || len(item.PausedSessions) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func nextPausedFocus(current FocusState) *FocusState {
+	if len(current.PausedSessions) == 0 {
+		return nil
+	}
+	next := current.PausedSessions[0]
+	next.PausedSessions = current.PausedSessions[1:]
+	return &next
+}
+
+func validFocusClock(focus FocusState) bool {
+	if focus.Untimed && (focus.TargetType != "card" || focus.Running || focus.ElapsedMS != nil || focus.RemainingMS != 0 || focus.DurationMS != 0 || focus.StartedAt != focus.EndsAt) {
+		return false
+	}
+	return (focus.ElapsedMS == nil || (finiteNumber(*focus.ElapsedMS) && *focus.ElapsedMS >= 0)) && focus.CardID != "" && (focus.TargetType == "" || focus.TargetType == "card" || focus.TargetType == "board" || focus.TargetType == "project" || focus.TargetType == "global") &&
 		finiteNumber(focus.StartedAt) && finiteNumber(focus.EndsAt) && finiteNumber(focus.RemainingMS) && finiteNumber(focus.DurationMS)
 }
 
@@ -180,9 +263,9 @@ func applyFocusCredit(tx *sql.Tx, commandID string, record FocusRecord) (FocusCr
 		if record.TargetType == "global" {
 			record.ProjectID = nil
 			if _, err := tx.Exec(`INSERT INTO focus_records
-				(id,target_type,target_id,project_id,completed_at,minutes,pomodoros,record_version,sync_revision)
-				VALUES(?,?,?,NULL,?,?,?,1,0)`, record.ID, record.TargetType, record.TargetID,
-				record.CompletedAt, record.Minutes, record.Pomodoros); err != nil {
+				(id,target_type,target_id,project_id,completed_at,minutes,pomodoros,journal,record_version,sync_revision)
+				VALUES(?,?,?,NULL,?,?,?,?,1,0)`, record.ID, record.TargetType, record.TargetID,
+				record.CompletedAt, record.Minutes, record.Pomodoros, record.Journal); err != nil {
 				return FocusCreditResult{}, err
 			}
 			if err := enqueueGenericSync(tx, "focus_record", record.ID, "upsert", record, 0, 1); err != nil {
@@ -195,7 +278,7 @@ func applyFocusCredit(tx *sql.Tx, commandID string, record FocusRecord) (FocusCr
 			result.Events = append(result.Events, *focusEvent)
 			return result, nil
 		}
-		table, entityType := focusTargetTable(record.TargetType)
+
 		var boardID, projectID sql.NullString
 		lookup := `SELECT id,NULL,NULL FROM projects WHERE id=?`
 		if record.TargetType == "board" {
@@ -214,45 +297,13 @@ func applyFocusCredit(tx *sql.Tx, commandID string, record FocusRecord) (FocusCr
 		}
 		record.ProjectID = nullableString(projectID)
 		_, err := tx.Exec(`INSERT INTO focus_records
-			(id,target_type,target_id,project_id,completed_at,minutes,pomodoros,record_version,sync_revision)
-			VALUES(?,?,?,?,?,?,?,1,0)`, record.ID, record.TargetType, record.TargetID, nullableArgument(projectID),
-			record.CompletedAt, record.Minutes, record.Pomodoros)
+			(id,target_type,target_id,project_id,completed_at,minutes,pomodoros,journal,record_version,sync_revision)
+			VALUES(?,?,?,?,?,?,?,?,1,0)`, record.ID, record.TargetType, record.TargetID, nullableArgument(projectID),
+			record.CompletedAt, record.Minutes, record.Pomodoros, record.Journal)
 		if err != nil {
 			return FocusCreditResult{}, err
 		}
-		update, updateErr := tx.Exec(`UPDATE `+table+` SET focus_minutes=focus_minutes+?,pomodoro_count=pomodoro_count+?,
-			record_version=record_version+1,updated_at=? WHERE id=?`, record.Minutes, record.Pomodoros, record.CompletedAt, record.TargetID)
-		if updateErr != nil {
-			return FocusCreditResult{}, updateErr
-		}
-		if changed, _ := update.RowsAffected(); changed != 1 {
-			return FocusCreditResult{}, ErrConflict
-		}
-		if err = enqueueGenericSync(tx, "focus_record", record.ID, "upsert", record, 0, 1); err != nil {
-			return FocusCreditResult{}, err
-		}
-		patch := map[string]any{"focusMinutesDelta": record.Minutes, "pomodoroCountDelta": record.Pomodoros, "updatedAt": record.CompletedAt}
-		var version, revision int64
-		if err = tx.QueryRow(`SELECT record_version,sync_revision FROM `+table+` WHERE id=?`, record.TargetID).Scan(&version, &revision); err != nil {
-			return FocusCreditResult{}, err
-		}
-		syncType := entityType
-		if syncType == "kanban" {
-			syncType = "board"
-		}
-		if err = enqueueGenericSync(tx, syncType, record.TargetID, "patch", patch, revision, version); err != nil {
-			return FocusCreditResult{}, err
-		}
-		focusEvent, eventErr := insertScopedEvent(tx, commandID, "focus_record", record.ID, "created", []string{"*"}, projectID, boardID, record.CompletedAt)
-		if eventErr != nil {
-			return FocusCreditResult{}, eventErr
-		}
-		targetEvent, eventErr := insertScopedEvent(tx, commandID, entityType, record.TargetID, "updated",
-			[]string{"focusMinutes", "pomodoroCount"}, projectID, boardID, record.CompletedAt)
-		if eventErr != nil {
-			return FocusCreditResult{}, eventErr
-		}
-		result.Events = append(result.Events, *focusEvent, *targetEvent)
+		return creditTarget(tx, commandID, record, projectID, boardID, record.CompletedAt, 0, 1, "created")
 	}
 	return result, nil
 }
@@ -288,29 +339,66 @@ func (repository *Repository) CompleteFocusSession(commandID string, completion 
 	}
 	var focusJSON string
 	matched := false
+	var current FocusState
+	var nextState *FocusState
 	if err = tx.QueryRow(`SELECT value_json FROM app_state WHERE key='focus'`).Scan(&focusJSON); err == nil {
-		var current struct {
-			CardID string  `json:"cardId"`
-			EndsAt float64 `json:"endsAt"`
-		}
-		if json.Unmarshal([]byte(focusJSON), &current) == nil {
-			matched = current.CardID == completion.CardID && current.EndsAt == completion.EndsAt
+		if json.Unmarshal([]byte(focusJSON), &current) == nil && validFocusState(current) {
+			if current.TargetType == "" {
+				current.TargetType = "card"
+			}
+			matches := func(item FocusState) bool {
+				return item.CardID == completion.CardID && item.EndsAt == completion.EndsAt &&
+					item.TargetType == completion.TargetType && item.DurationMS == completion.DurationMS && (item.Untimed || item.DurationMS > 0)
+			}
+			if completion.Paused {
+				for i, item := range current.PausedSessions {
+					if !item.Running && matches(item) {
+						head := current
+						head.PausedSessions = append(head.PausedSessions[:i:i], head.PausedSessions[i+1:]...)
+						nextState = &head
+						current = item
+						matched = true
+						break
+					}
+				}
+			} else if matches(current) {
+				matched = true
+				nextState = nextPausedFocus(current)
+			}
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return FocusCreditResult{}, err
 	}
 	result := FocusCreditResult{Applied: false, Events: []ChangeEvent{}}
 	if matched {
-		result, err = applyFocusCredit(tx, commandID, FocusRecord{
-			ID: completion.RecordID, TargetType: completion.TargetType, TargetID: completion.CardID,
-			CompletedAt: completion.CompletedAt, Minutes: completion.DurationMS / 60000, Pomodoros: 1,
-		})
-		if err != nil {
-			return FocusCreditResult{}, err
+		elapsed, eligible := focusElapsed(current, completion.CompletedAt)
+		if !eligible {
+			result.Applied = true
+			result.BelowMinimum = true
+		} else {
+			targetType, targetID := current.TargetType, current.CardID
+			if a := completion.Allocation; a != nil {
+				if current.Untimed || current.Running && current.TargetType != "global" {
+					return FocusCreditResult{}, ErrInvalidTaskCard
+				}
+				if err := repository.validateAllocation(tx, *a); err != nil {
+					return FocusCreditResult{}, err
+				}
+				targetType, targetID = a.Type, a.ID
+			}
+			result, err = applyFocusCredit(tx, commandID, FocusRecord{
+				ID: completion.RecordID, Journal: completion.Journal, TargetType: targetType, TargetID: targetID,
+				CompletedAt: completion.CompletedAt, Minutes: elapsed / 60000, Pomodoros: 1,
+			})
+			if err != nil {
+				return FocusCreditResult{}, err
+			}
 		}
-		if _, err = tx.Exec(`INSERT INTO app_state(key,value_json,updated_at) VALUES('focus','null',?)
-			ON CONFLICT(key) DO UPDATE SET value_json='null',updated_at=excluded.updated_at,
-			record_version=app_state.record_version+1`, completion.CompletedAt); err != nil {
+		next, encodeErr := json.Marshal(nextState)
+		if encodeErr != nil {
+			return FocusCreditResult{}, encodeErr
+		}
+		if err = storeFocusQueue(tx, next, completion.CompletedAt); err != nil {
 			return FocusCreditResult{}, err
 		}
 	}
@@ -336,6 +424,9 @@ func focusTargetTable(targetType string) (string, string) {
 }
 
 func enqueueGenericSync(tx *sql.Tx, entityType, entityID, operation string, payload any, revision, version int64) error {
+	if handled, err := captureLocalV2(tx, entityType, entityID, operation, payload); handled {
+		return err
+	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -380,3 +471,142 @@ func insertScopedEvent(tx *sql.Tx, commandID, entityType, entityID, operation st
 
 // Kept local so focus commands do not depend on a platform cancellation source.
 func contextBackground() context.Context { return context.Background() }
+
+func creditTarget(tx *sql.Tx, commandID string, record FocusRecord, projectID, boardID sql.NullString, stamp string, base, recordVersion int64, operation string) (FocusCreditResult, error) {
+	table, entityType := focusTargetTable(record.TargetType)
+	result := FocusCreditResult{Applied: true, Events: []ChangeEvent{}}
+	changed, updateErr := updateOneItem(tx, `UPDATE `+table+` SET focus_minutes=focus_minutes+?,pomodoro_count=pomodoro_count+?,
+			record_version=record_version+1,updated_at=? WHERE id=?`, record.Minutes, record.Pomodoros, stamp, record.TargetID)
+	if updateErr != nil {
+		return FocusCreditResult{}, updateErr
+	}
+	if !changed {
+		return FocusCreditResult{}, ErrConflict
+	}
+	if err := enqueueGenericSync(tx, "focus_record", record.ID, "upsert", record, base, recordVersion); err != nil {
+		return FocusCreditResult{}, err
+	}
+	patch := map[string]any{"focusMinutesDelta": record.Minutes, "pomodoroCountDelta": record.Pomodoros, "updatedAt": stamp}
+	var version, revision int64
+	if err := tx.QueryRow(`SELECT record_version,sync_revision FROM `+table+` WHERE id=?`, record.TargetID).Scan(&version, &revision); err != nil {
+		return FocusCreditResult{}, err
+	}
+	syncType := entityType
+	if syncType == "kanban" {
+		syncType = "board"
+	}
+	if err := enqueueGenericSync(tx, syncType, record.TargetID, "patch", patch, revision, version); err != nil {
+		return FocusCreditResult{}, err
+	}
+	focusEvent, eventErr := insertScopedEvent(tx, commandID, "focus_record", record.ID, operation, []string{"*"}, projectID, boardID, stamp)
+	if eventErr != nil {
+		return FocusCreditResult{}, eventErr
+	}
+	targetEvent, eventErr := insertScopedEvent(tx, commandID, entityType, record.TargetID, "updated",
+		[]string{"focusMinutes", "pomodoroCount"}, projectID, boardID, stamp)
+	if eventErr != nil {
+		return FocusCreditResult{}, eventErr
+	}
+	result.Events = append(result.Events, *focusEvent, *targetEvent)
+	return result, nil
+}
+
+type FocusAssignment struct {
+	CommandID  string `json:"commandId"`
+	RecordID   string `json:"recordId"`
+	TargetType string `json:"targetType"`
+	TargetID   string `json:"targetId"`
+}
+
+// A global record can transition to a concrete target only once. The record
+// itself remains the idempotency key across clients and process restarts.
+func (r *Repository) AssignFocus(q FocusAssignment) (FocusRecord, error) {
+	var v FocusRecord
+	if !r.writable {
+		return v, ErrReadOnly
+	}
+	if !validCommandID(q.CommandID) || q.RecordID == "" || q.TargetID == "" {
+		return v, ErrInvalidTaskCard
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		return v, err
+	}
+	defer tx.Rollback()
+	var base, version int64
+	v.ID = q.RecordID
+	err = tx.QueryRow("SELECT target_type,COALESCE(target_id,''),project_id,completed_at,minutes,pomodoros,journal,sync_revision,record_version FROM focus_records WHERE id=?", v.ID).Scan(&v.TargetType, &v.TargetID, &v.ProjectID, &v.CompletedAt, &v.Minutes, &v.Pomodoros, &v.Journal, &base, &version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return v, ErrNotFound
+	}
+	if err != nil {
+		return v, err
+	}
+	var lookup string
+	switch q.TargetType {
+	case "project":
+		lookup = "SELECT id,NULL FROM projects WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL"
+	case "board":
+		lookup = `SELECT b.project_id,b.id FROM boards b JOIN projects p ON p.id=b.project_id WHERE b.id=? AND b.deleted_at IS NULL AND b.status='active' AND p.archived_at IS NULL AND p.deleted_at IS NULL`
+	case "card":
+		lookup = `SELECT NULLIF(b.project_id,''),b.id FROM cards c JOIN boards b ON b.id=c.board_id LEFT JOIN projects p ON p.id=b.project_id WHERE c.id=? AND c.card_type='task' AND c.deleted_at IS NULL AND c.lifecycle_status='normal' AND c.status!='deleted' AND b.deleted_at IS NULL AND b.status='active' AND (b.project_id='' OR (p.id IS NOT NULL AND p.archived_at IS NULL AND p.deleted_at IS NULL))`
+	default:
+		return v, ErrInvalidTaskCard
+	}
+	if v.TargetType != "global" {
+		if v.TargetType == q.TargetType && v.TargetID == q.TargetID {
+			return v, nil
+		}
+		return v, ErrConflict
+	}
+	var project, board sql.NullString
+	err = tx.QueryRow(lookup, q.TargetID).Scan(&project, &board)
+	if errors.Is(err, sql.ErrNoRows) {
+		return v, ErrNotFound
+	}
+	if err != nil {
+		return v, err
+	}
+	v.TargetType, v.TargetID, v.ProjectID = q.TargetType, q.TargetID, nullableString(project)
+	res, err := tx.Exec("UPDATE focus_records SET target_type=?,target_id=?,project_id=?,record_version=record_version+1 WHERE id=? AND target_type='global' AND record_version=?", v.TargetType, v.TargetID, v.ProjectID, v.ID, version)
+	if err != nil {
+		return v, err
+	}
+	if n, e := res.RowsAffected(); e != nil || n != 1 {
+		return v, ErrConflict
+	}
+	if _, err = creditTarget(tx, q.CommandID, v, project, board, time.Now().UTC().Format(time.RFC3339Nano), base, version+1, "updated"); err != nil {
+		return v, err
+	}
+	return v, tx.Commit()
+}
+
+// Both clock modes count one session after one active minute.
+const minimumFocusMS = 60_000
+
+func focusElapsed(current FocusState, completedAt string) (float64, bool) {
+	if current.Untimed {
+		return 0, true
+	}
+	var now float64
+	if current.Running {
+		finished, ok := parseScheduleTimestamp(&completedAt)
+		if !ok {
+			return 0, false
+		}
+		now = float64(finished.UnixMilli())
+	}
+	if current.ElapsedMS != nil {
+		elapsed := *current.ElapsedMS
+		if current.Running {
+			elapsed += math.Max(0, now-current.StartedAt)
+		}
+		return elapsed, elapsed >= minimumFocusMS
+	}
+	remaining := current.RemainingMS
+	if current.Running {
+		remaining = current.EndsAt - now
+	}
+	elapsed := math.Max(0, current.DurationMS-math.Max(0, remaining))
+	return elapsed, elapsed >= minimumFocusMS
+}

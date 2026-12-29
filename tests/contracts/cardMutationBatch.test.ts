@@ -5,7 +5,7 @@ import { setDatabase } from '../../src/main/storage/connection'
 import { ensureSchema } from '../../src/main/storage/schema'
 import { migrateSchema } from '../../src/main/storage/migrations/runner'
 import { applyCardMutationBatch, applyWorkspaceMutationBatch, createCards, loadRecentNoteReferences, patchCard, saveNoteBlockDocument, saveRecentNoteReferences } from '../../src/main/storage/writer'
-import { searchNoteReferenceTargets } from '../../src/main/storage/reader'
+import { searchNoteReferenceTargets } from '../reference/referenceSearch'
 import { cardFixture } from './cardFixture'
 import { prepareBootstrapCopy } from '../../src/main/storage/sharedPreferences'
 import { loadSyncEntityRows } from '../../src/main/storage/syncBaseline'
@@ -68,7 +68,14 @@ test('device preferences stay local through patch, pull, baseline and bootstrap'
     assert.equal(db.prepare("SELECT value_json FROM app_state WHERE key='shortcuts'").get()?.value_json, '{"open":"cmd+k"}')
     const page = loadSyncEntityRows(db, { phase: 'app_state', lastId: '' })
     assert.deepEqual(page.rows.map(r => r.entityId), ['schedule_settings'])
+    db.exec(`CREATE TABLE local_search_changes(seq INTEGER PRIMARY KEY,id TEXT);
+      CREATE TRIGGER local_search_v1_notes_UPDATE AFTER UPDATE ON boards BEGIN DELETE FROM local_search_changes; END;
+      CREATE TABLE local_stats_revision(board TEXT, rev INTEGER);
+      CREATE TABLE local_stats_chunks(board TEXT, part INTEGER, rev INTEGER);
+      CREATE TRIGGER local_stats_v2_boards_UPDATE AFTER UPDATE ON boards BEGIN DELETE FROM local_stats_revision; END;`)
     prepareBootstrapCopy(db)
+    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name GLOB 'local_search_*'").get(), undefined)
+    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name GLOB 'local_stats_*'").get(), undefined)
     assert.deepEqual(db.prepare('SELECT key FROM app_state').all().map(row => row.key), ['schedule_settings'])
     assert.equal(db.prepare('SELECT 1 FROM sync_outbox').get(), undefined)
   } finally { setDatabase(null); db.close() }
@@ -93,6 +100,19 @@ test('recent note references persist as a bounded workspace app-state record', (
     setDatabase(null)
     database.close()
   }
+})
+
+test('undo cannot purge a container or parent with unobserved descendants', () => {
+  const db = batchDatabase()
+  try {
+    createCards([cardFixture({ id: 'later', boardId: 'kanban-1', parentId: 'card-1' })])
+    const batch = { historyBoardIds: ['kanban-1'], cards: { patches: [], creates: [] } }
+    assert.throws(() => applyWorkspaceMutationBatch({ ...batch, cards: { ...batch.cards, deletes: ['card-1'] } }), /HISTORY_CONFLICT/)
+    for (const [type, id] of [['project', 'project'], ['board', 'kanban-1']]) {
+      assert.throws(() => applyWorkspaceMutationBatch({ ...batch, permanentDeletes: [{ type, id }] }), /HISTORY_CONFLICT/)
+    }
+    assert.equal(db.prepare('SELECT count(*) AS n FROM cards').get()?.n, 2)
+  } finally { setDatabase(null); db.close() }
 })
 
 test('a failed card mutation batch rolls back every earlier patch', () => {
@@ -140,6 +160,45 @@ test('a stale expected card version rejects the whole mutation batch', () => {
   }
 })
 
+for (const mode of ['normal', 'missing', 'deleted', 'conflict', 'failure', 'detach', 'stale', 'manual'] as const) {
+  test('atomic note todo removal: ' + mode, () => {
+    const db = batchDatabase()
+    try {
+      const note = cardFixture({ id: 'n', kind: 'note', cardType: 'note', contentMode: 'note' })
+      const task = cardFixture({ id: 't', sourceNoteId: 'n', sourceNoteBlockId: 'b' })
+      createCards(mode === 'manual' ? [note, cardFixture({ id: 't' })] : [note])
+      saveNoteBlockDocument('n', {
+        document: { version: 1, documentId: 'n', blocks: [{ id: 'b', type: 'task_list_item', props: { boundTaskId: 't', bindingState: mode === 'manual' ? 'manual' : 'active' } }] },
+        markdownProjection: 'todo', plainTextProjection: 'todo', expectedRevision: 0, createdBoundTasks: mode === 'manual' ? undefined : [task]
+      })
+      if (mode === 'missing') db.exec("DELETE FROM cards WHERE id='t'")
+      if (mode === 'deleted') db.exec("UPDATE cards SET lifecycle_status='deleted',status='deleted' WHERE id='t'")
+      if (mode === 'conflict') db.exec("UPDATE cards SET record_version=2 WHERE id='t'")
+      if (mode === 'stale') db.exec("UPDATE cards SET source_note_block_id='other' WHERE id='t'")
+      if (mode === 'failure') db.exec(`CREATE TRIGGER reject_delete BEFORE UPDATE OF lifecycle_status ON cards
+        WHEN NEW.id='t' BEGIN SELECT RAISE(ABORT,'blocked'); END`)
+      const read = () => ['cards','note_documents','note_blocks','entity_references','note_block_sync','sync_outbox']
+        .map(table => db.prepare('SELECT * FROM ' + table).all())
+      const before = read()
+      const remove = () => saveNoteBlockDocument('n', {
+        document: { version: 1, documentId: 'n', blocks: [{ id: 'p', type: 'paragraph' }] },
+        markdownProjection: '', plainTextProjection: '', expectedRevision: 1,
+        removedBoundTasks: mode === 'detach' ? undefined : [{ blockId: 'b', taskId: 't', expectedVersion: 1 }]
+      })
+      if (mode === 'failure' || mode === 'conflict') {
+        assert.throws(remove, mode === 'failure' ? /blocked/ : /BOUND_TASK_CHANGED/)
+        assert.deepEqual(read(), before)
+      } else {
+        const saved = remove()
+        assert.equal(saved.revision, 2)
+        assert.equal(saved.deletedBoundTasks?.length || 0, mode === 'normal' ? 1 : 0)
+        assert.equal(db.prepare("SELECT lifecycle_status FROM cards WHERE id='t'").get()?.lifecycle_status,
+          mode === 'missing' ? undefined : mode === 'normal' || mode === 'deleted' ? 'deleted' : 'normal')
+      }
+    } finally { setDatabase(null); db.close() }
+  })
+}
+
 test('a generated note task and its stable block binding commit in one transaction', () => {
   const database = batchDatabase()
   try {
@@ -179,9 +238,12 @@ test('a note document save returns the owning card version used by the next fiel
       markdownProjection: 'Updated projection', plainTextProjection: 'Updated projection', expectedRevision: 0
     })
 
-    assert.ok(saved.card)
-    assert.equal(saved.card.recordVersion, database.prepare("SELECT record_version FROM cards WHERE id='note-version'").get()?.record_version)
-    const patched = patchCard(note.id, { title: 'Updated title' }, saved.card.recordVersion)
+    assert.ok(saved.note)
+    assert.equal('card' in saved, false)
+    assert.equal('dueAt' in saved.note, false)
+    assert.equal('repeatEnabled' in saved.note, false)
+    assert.equal(saved.note.metadataVersion, database.prepare("SELECT record_version FROM cards WHERE id='note-version'").get()?.record_version)
+    const patched = patchCard(note.id, { title: 'Updated title' }, saved.note.metadataVersion)
     assert.equal(patched.status, 'applied')
     assert.equal(patched.card.title, 'Updated title')
   } finally {
@@ -218,7 +280,7 @@ test('v1 notes without block properties retain their content and can save the ne
     const before = read()
     const edit = { ...input, expectedRevision: first.revision }
     assert.throws(() => saveNoteBlockDocument(note.id, edit), /no column named block_name/)
-    assert.deepEqual(migrateSchema(database, ensureSchema).appliedVersions, [2])
+    assert.deepEqual(migrateSchema(database, ensureSchema).appliedVersions, [2, 3, 4, 5, 6])
     assert.deepEqual(read(), before)
     const saved = saveNoteBlockDocument(note.id, { ...edit, document: {
       ...edit.document, blocks: [...edit.document.blocks, { id: 'more', type: 'paragraph', metadata: { name: '新增属性' } }]
@@ -443,4 +505,26 @@ test('tag creation participates in the atomic workspace mutation', () => {
     setDatabase(null)
     database.close()
   }
+})
+
+test('a batch resolves nested todos and rejects a mismatched task without leaving an orphan', () => {
+  const db = batchDatabase()
+  try {
+    createCards([cardFixture({ id: 'n', kind: 'note', cardType: 'note', contentMode: 'note' })])
+    const parent = cardFixture({ id: 'parent', sourceNoteId: 'n', sourceNoteBlockId: 'p' })
+    const child = cardFixture({ id: 'child', sourceNoteId: 'n', sourceNoteBlockId: 'c' })
+    const input = {
+      document: { version: 1 as const, documentId: 'n', blocks: [{
+        id: 'p', type: 'task_list_item' as const, props: { boundTaskId: 'parent' },
+        children: [{ id: 'list', type: 'task_list' as const, children: [{
+          id: 'c', type: 'task_list_item' as const, props: { boundTaskId: 'child' }
+        }] }]
+      }] },
+      markdownProjection: 'nested', plainTextProjection: 'nested', expectedRevision: 0
+    }
+    assert.throws(() => saveNoteBlockDocument('n', { ...input, createdBoundTasks: [parent, { ...child, sourceNoteBlockId: 'missing' }] }))
+    assert.equal(db.prepare("SELECT id FROM cards WHERE id IN ('child','parent')").get(), undefined)
+    saveNoteBlockDocument('n', { ...input, createdBoundTasks: [parent, child] })
+    assert.equal(db.prepare("SELECT parent_id FROM cards WHERE id='child'").get()?.parent_id, parent.id)
+  } finally { setDatabase(null); db.close() }
 })

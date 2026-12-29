@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A10000000000000000000040 /* StoreKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000000000000000000040 /* StoreKit.framework */; };
 		A10000000000000000000001 /* YishanKanbanIOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* YishanKanbanIOSApp.swift */; };
 		A10000000000000000000002 /* KernelV1.generated.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* KernelV1.generated.swift */; };
 		A10000000000000000000003 /* KernelTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* KernelTransport.swift */; };
@@ -15,11 +16,15 @@
 		A10000000000000000000006 /* Mobilebridge.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000000000000000000007 /* Mobilebridge.xcframework */; };
 		A10000000000000000000007 /* YishanKanbanS3Sync.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000009 /* YishanKanbanS3Sync.swift */; };
 		A10000000000000000000008 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000010 /* PrivacyInfo.xcprivacy */; };
+		BA0000000000000000000001 /* privacy-en.txt in Resources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000001 /* privacy-en.txt */; };
+		BA0000000000000000000000 /* privacy-zh.txt in Resources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000000 /* privacy-zh.txt */; };
 		A10000000000000000000009 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011 /* Localizable.xcstrings */; };
+		A10000000000000000000039 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000039 /* InfoPlist.xcstrings */; };
 		A10000000000000000000010 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000015 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		A20000000000000000000040 /* StoreKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = StoreKit.framework; path = System/Library/Frameworks/StoreKit.framework; sourceTree = SDKROOT; };
 		A20000000000000000000001 /* YishanKanbanIOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YishanKanbanIOSApp.swift; sourceTree = "<group>"; };
 		A20000000000000000000002 /* KernelV1.generated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelV1.generated.swift; path = ../YishanKanbanKernelContract/Sources/YishanKanbanKernelContract/KernelV1.generated.swift; sourceTree = "<group>"; };
 		A20000000000000000000003 /* KernelTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelTransport.swift; path = ../YishanKanbanKernelContract/Sources/YishanKanbanKernelContract/KernelTransport.swift; sourceTree = "<group>"; };
@@ -30,10 +35,11 @@
 		A20000000000000000000008 /* YishanKanbanIOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = YishanKanbanIOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A20000000000000000000009 /* YishanKanbanS3Sync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = YishanKanbanS3Sync.swift; path = ../YishanKanbanKernelContract/Sources/YishanKanbanIOSFeatures/YishanKanbanS3Sync.swift; sourceTree = "<group>"; };
 		A20000000000000000000010 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		BB0000000000000000000001 /* privacy-en.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = privacy-en.txt; path = ../../../docs/launch/privacy-en.txt; sourceTree = "<group>"; };
+		BB0000000000000000000000 /* privacy-zh.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = privacy-zh.txt; path = ../../../docs/launch/privacy-zh.txt; sourceTree = "<group>"; };
 		A20000000000000000000011 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
-		A20000000000000000000012 /* YishanKanbanCloudKitStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = YishanKanbanCloudKitStore.swift; path = ../../apple/YishanKanbanCloudSync/YishanKanbanCloudKitStore.swift; sourceTree = "<group>"; };
+		A20000000000000000000039 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
 		A20000000000000000000013 /* YishanKanbanIOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = YishanKanbanIOS.entitlements; sourceTree = "<group>"; };
-		A20000000000000000000014 /* YishanKanbanICloudSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YishanKanbanICloudSync.swift; sourceTree = "<group>"; };
 		A20000000000000000000015 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -43,6 +49,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000006 /* Mobilebridge.xcframework in Frameworks */,
+				A10000000000000000000040 /* StoreKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -66,9 +73,11 @@
 				A20000000000000000000015 /* Assets.xcassets */,
 				A20000000000000000000006 /* Info.plist */,
 				A20000000000000000000010 /* PrivacyInfo.xcprivacy */,
+				BB0000000000000000000001 /* privacy-en.txt */,
+				BB0000000000000000000000 /* privacy-zh.txt */,
 				A20000000000000000000011 /* Localizable.xcstrings */,
+				A20000000000000000000039 /* InfoPlist.xcstrings */,
 				A20000000000000000000013 /* YishanKanbanIOS.entitlements */,
-				A20000000000000000000014 /* YishanKanbanICloudSync.swift */,
 			);
 			path = .;
 			sourceTree = "<group>";
@@ -81,7 +90,6 @@
 				A20000000000000000000004 /* YishanKanbanWorkspaceModel.swift */,
 				A20000000000000000000005 /* YishanKanbanWorkspaceView.swift */,
 				A20000000000000000000009 /* YishanKanbanS3Sync.swift */,
-				A20000000000000000000012 /* YishanKanbanCloudKitStore.swift */,
 			);
 			name = Shared;
 			sourceTree = "<group>";
@@ -90,6 +98,7 @@
 			isa = PBXGroup;
 			children = (
 				A20000000000000000000007 /* Mobilebridge.xcframework */,
+				A20000000000000000000040 /* StoreKit.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -112,6 +121,7 @@
 				A30000000000000000000001 /* Sources */,
 				A30000000000000000000002 /* Frameworks */,
 				A30000000000000000000003 /* Resources */,
+				A30000000000000000000004 /* Bundle note editor */,
 			);
 			buildRules = (
 			);
@@ -134,6 +144,11 @@
 				TargetAttributes = {
 					A50000000000000000000001 = {
 						CreatedOnToolsVersion = 16.2;
+						SystemCapabilities = {
+							com.apple.InAppPurchase = {
+								enabled = 1;
+							};
+						};
 					};
 				};
 			};
@@ -156,6 +171,20 @@
 		};
 /* End PBXProject section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		A30000000000000000000004 /* Bundle note editor */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			alwaysOutOfDate = 1;
+			name = "Bundle note editor";
+			outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/NoteEditor.js",);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nexport PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"\ncd \"$SRCROOT/../../..\"\nnode scripts/build-ios-note-editor.mjs \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXResourcesBuildPhase section */
 		A30000000000000000000003 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
@@ -163,7 +192,10 @@
 			files = (
 				A10000000000000000000010 /* Assets.xcassets in Resources */,
 				A10000000000000000000008 /* PrivacyInfo.xcprivacy in Resources */,
+				BA0000000000000000000001 /* privacy-en.txt in Resources */,
+				BA0000000000000000000000 /* privacy-zh.txt in Resources */,
 				A10000000000000000000009 /* Localizable.xcstrings in Resources */,
+				A10000000000000000000039 /* InfoPlist.xcstrings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -210,6 +242,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CODE_SIGN_ENTITLEMENTS = YishanKanbanIOS.entitlements;
 				CURRENT_PROJECT_VERSION = 1;
@@ -237,6 +270,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CODE_SIGN_ENTITLEMENTS = YishanKanbanIOS.entitlements;
 				CURRENT_PROJECT_VERSION = 1;

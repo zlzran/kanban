@@ -1,3 +1,7 @@
+import { createHabit, loadHabitPage, setHabitCheckin } from '../../src/main/storage/habits'
+import { cardFixture } from '../contracts/cardFixture'
+import { homeDocumentId } from '../../src/shared/noteHome'
+import { loadCardReminderSettings, saveCardReminderSettings, reconcileCardReminders } from '../../src/main/storage/reminders'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -5,8 +9,9 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { DatabaseSync } from 'node:sqlite'
-import { loadNoteDocument } from '../../src/main/storage/reader'
-import { saveNoteBlockDocument } from '../../src/main/storage/writer'
+import { applyStagedRemoteChanges } from '../../src/main/storage/remoteSyncApply'
+import { loadNoteDocument, loadBoardStatistics, loadBoardCardPage, loadCardChildren, searchWorkspace } from '../../src/main/storage/reader'
+import { saveNoteBlockDocument, patchCard } from '../../src/main/storage/writer'
 import { parseNoteBlockDocument, projectNoteBlockDocument } from '../../src/shared/utils/noteBlocks'
 import { closeStorage, openDatabase, setDatabase } from '../../src/main/storage/connection'
 import { createBoard, createProject, createTag, patchBoard, patchProject, patchTag } from '../../src/main/storage/writer'
@@ -183,8 +188,61 @@ async function main(): Promise<void> {
 
   const mac = openDatabase(kernelPath)
   setDatabase(mac)
+  const plan = { title: '长跑', kind: 'duration', unit: '分钟', targetValue: 10,
+    weekdays: [0, 1, 2, 3, 4, 5, 6], monthDays: [], startDate: '2024-02-29', color: '#4f9688' }
+  const run = createHabit(plan)
+  setHabitCheckin(run.id, '2024-02-29', 10, '原始目标')
+  const habitURL = `http://${address}/v1/habits/${run.id}`
+  const editedHabit = await fetch(habitURL, { method: 'PUT', headers, body: JSON.stringify({
+    commandId: 'edit-habit-target', expectedRecordVersion: run.recordVersion, payload: { ...plan, targetValue: 30 }
+  }) })
+  assert.equal(editedHabit.status, 200)
+  const stale = { value: 10, note: '过期备注', target: 10 }
+  assert.throws(() => setHabitCheckin(run.id, '2024-02-29', 0, '', stale), /HISTORY_CONFLICT/)
+  const rejected = await fetch(`${habitURL}/checkins/2024-02-29`, { method: 'PUT', headers,
+    body: JSON.stringify({ commandId: 'stale-habit-note', value: 0, note: '', expected: stale }) })
+  assert.equal(rejected.status, 409)
+  for (const date of ['2024-02-29', '2024-03-01']) {
+    const expected = date === '2024-02-29' ? { value: 10, note: '原始目标', target: 10 } : { value: 0, note: '', target: 30 }
+    const check = await fetch(`${habitURL}/checkins/${date}`, { method: 'PUT', headers,
+      body: JSON.stringify({ commandId: 'check-' + date, value: 12, note: '复核', expected }) })
+    assert.equal(check.status, 200)
+  }
+  const result = loadHabitPage('2024-02-29', '2024-03-01')
+  assert.deepEqual(result.checkins.map(c => [c.targetAtCheckin, c.completed]), [[10, true], [30, false]])
+  assert.equal(result.habits[0].statisticsCompletedDays, 1)
+
   mac.exec(`INSERT INTO cards(id,board_id,title,kind,card_type,status,execution_status,sort,created_at,updated_at)
     VALUES('note-a','kanban-1','Note','note','note','in_progress','in_progress',1,datetime('now'),datetime('now'))`)
+  mac.exec(`INSERT INTO cards(id,board_id,title,kind,card_type,status,execution_status,sort,created_at,updated_at)
+    VALUES('fixed-task','kanban-1','Task','task','task','in_progress','in_progress',2,datetime('now'),datetime('now'))`)
+  const specs = saveCardReminderSettings('fixed-task', [
+    { anchor: 'at', at: '2099-05-01T09:00:00.000Z', offsetMinutes: 0 },
+    { anchor: 'due', offsetMinutes: 90 }
+  ])
+  const fixedId = mac.prepare("SELECT id FROM reminders WHERE card_id='fixed-task' AND anchor='at'").get()?.id
+  assert.ok(fixedId)
+  const schedule = await fetch(`http://${address}/v1/cards/fixed-task`, {
+    method: 'PATCH', headers,
+    body: JSON.stringify({ commandId: 'move-reminder-due', expectedRecordVersion: 1, payload: { dueAt: '2099-05-01T12:00:00.000Z' } })
+  })
+  assert.equal(schedule.status, 200)
+  assert.equal(mac.prepare("SELECT id FROM reminders WHERE card_id='fixed-task' AND anchor='at'").get()?.id, fixedId)
+  assert.equal(mac.prepare("SELECT trigger_at FROM reminders WHERE card_id='fixed-task' AND anchor='due'").get()?.trigger_at, '2099-05-01T10:30:00.000Z')
+  reconcileCardReminders(mac, 'fixed-task')
+  assert.deepEqual(loadCardReminderSettings('fixed-task'), specs)
+  assert.equal(mac.prepare("SELECT id FROM reminders WHERE card_id='fixed-task' AND anchor='at'").get()?.id, fixedId)
+  mac.exec(`INSERT INTO app_state(key,value_json,updated_at) VALUES('schedule_settings',
+    '{"defaultStartReminderMinutes":15,"defaultDueReminderMinutes":30}',datetime('now'))
+    ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json`)
+  const start = await fetch(`http://${address}/v1/cards/fixed-task`, {
+    method: 'PATCH', headers,
+    body: JSON.stringify({ commandId: 'add-start-with-default', expectedRecordVersion: 2, payload: { availableAt: '2099-05-01T10:00:00.000Z' } })
+  })
+  assert.equal(start.status, 200)
+  assert.deepEqual(loadCardReminderSettings('fixed-task'), [...specs, { anchor: 'start', offsetMinutes: 15 }])
+  assert.equal(mac.prepare("SELECT trigger_at FROM reminders WHERE card_id='fixed-task' AND anchor='start'").get()?.trigger_at, '2099-05-01T09:45:00.000Z')
+  assert.equal(mac.prepare("SELECT id FROM reminders WHERE card_id='fixed-task' AND anchor='at'").get()?.id, fixedId)
   const imageName = 'a'.repeat(64) + '.png'
   const document = parseNoteBlockDocument({ version: 1, documentId: 'note-a', blocks: [
     { id: 'p', type: 'paragraph', metadata: { name: '正文' }, content: [
@@ -194,7 +252,14 @@ async function main(): Promise<void> {
     ] },
     { id: 'untouched', type: 'paragraph', content: [{ type: 'text', text: 'untouched' }] }
   ] })
+  const ownerVersion = () => mac.prepare("SELECT record_version FROM workspace_items WHERE id='note-a'").get()?.record_version
+  const originalVersion = ownerVersion()
+  assert.ok(mac.prepare("SELECT 1 FROM notes WHERE id='note-a'").get())
+  assert.equal(mac.prepare("SELECT 1 FROM task_cards WHERE id='note-a'").get(), undefined)
   const saved = saveNoteBlockDocument('note-a', { document, ...projectNoteBlockDocument(document) })
+  assert.equal(saved.note.metadataVersion, originalVersion)
+  assert.equal(saved.note.kind, 'note')
+  assert.equal('card' in saved, false)
   const versions = () => mac.prepare("SELECT block_id,record_version FROM note_block_sync WHERE note_id='note-a' ORDER BY block_id").all()
   const before = versions()
   const url = `http://${address}/v1/notes/note-a/document`
@@ -210,8 +275,13 @@ async function main(): Promise<void> {
   const loaded = loadNoteDocument('note-a')
   assert.deepEqual(versions()[1], before[1], 'unchanged Mac block must not be rewritten by Kernel')
   const after = versions()
-  saveNoteBlockDocument('note-a', { document: loaded.document, expectedRevision: loaded.revision,
+  const roundTrip = saveNoteBlockDocument('note-a', { document: loaded.document, expectedRevision: loaded.revision,
     ...projectNoteBlockDocument(loaded.document) })
+  assert.equal(roundTrip.note.metadataVersion, originalVersion)
+  assert.equal(roundTrip.note.markdownProjection, loaded.markdownProjection)
+  assert.equal(ownerVersion(), originalVersion, 'Mac and Kernel projections must not change metadata version')
+  assert.equal(mac.prepare("SELECT markdown_projection FROM notes WHERE id='note-a'").get()?.markdown_projection, loaded.markdownProjection)
+  mac.exec("INSERT INTO cards_fts(cards_fts,rank) VALUES('integrity-check',1)")
   assert.deepEqual(versions(), after, 'Mac must not rewrite blocks solely because Go sorted JSON keys')
   const version = mac.prepare("SELECT asset_manifest_json FROM note_versions WHERE note_id='note-a' AND source_revision=?").get(saved.revision)
   assert.deepEqual(JSON.parse(String(version?.asset_manifest_json)), [imageName])
@@ -229,6 +299,160 @@ async function main(): Promise<void> {
     assert.equal(hit.title, '示例')
     assert.equal(hit.preview, '截图')
   }
+  // Mac detects a competing edit, Kernel chooses a version, Mac reads the
+  // resulting document and the outgoing resolution from the same workspace.
+  const remoteBlock = structuredClone(edited.blocks[0])
+  remoteBlock.content[0].text = 'Chosen on Kernel'
+  mac.prepare(`INSERT INTO sync_inbox(change_id,revision,entity_type,entity_id,operation,payload_json,device_id,changed_at)
+    VALUES('competing-note',42,'note_block','p','patch',?,'peer',?)`)
+    .run(JSON.stringify({ block: remoteBlock }), new Date().toISOString())
+  assert.equal(applyStagedRemoteChanges(mac, 100).conflicts, 1)
+  const conflict = mac.prepare("SELECT id FROM sync_conflicts WHERE change_id='competing-note'").get()!
+  const choice = await fetch(`http://${address}/v1/sync/conflicts/${conflict.id}/resolve`, {
+    method: 'POST', headers, body: JSON.stringify({ resolution: 'use_remote' })
+  })
+  assert.equal(choice.status, 200, await choice.text())
+  const outgoing = mac.prepare("SELECT payload_json,base_revision FROM sync_outbox WHERE entity_type='note_block' AND entity_id='p' AND synced_at IS NULL").get()!
+  const patch = JSON.parse(String(outgoing.payload_json))
+  assert.deepEqual(patch.resolvedNoteFields, { block: 42 })
+  assert.equal(patch.block.content[0].text, 'Chosen on Kernel')
+  assert.match(loadNoteDocument('note-a').plainTextProjection, /Chosen on Kernel/)
+  assert.ok(mac.prepare("SELECT 1 FROM note_blocks WHERE block_id='img' AND memo='备注'").get())
+  mac.exec(`INSERT INTO cards(id,board_id,title,kind,card_type,is_directory,status,execution_status,sort,created_at,updated_at)
+    VALUES('home-folder','kanban-1','Folder','task','directory',1,'in_progress','in_progress',3,datetime('now'),datetime('now'))`)
+  const stats = () => loadBoardStatistics(['kanban-1'])['kanban-1']
+  const beforeHomes = stats()
+  const rootsBefore = loadBoardCardPage('kanban-1', null, 30).rootCount
+  for (const kind of ['directory', 'kanban'] as const) {
+    const id = homeDocumentId(kind, kind === 'directory' ? 'home-folder' : 'kanban-1')
+    const empty = loadNoteDocument(id)
+    assert.equal(empty.revision, 0)
+    assert.equal(mac.prepare('SELECT 1 FROM workspace_items WHERE id=?').get(id), undefined)
+    const doc = empty.document
+    doc.blocks[0].content = [{ type: 'text', text: 'Homepage ' + kind }]
+    const input = { document: doc, expectedRevision: 0, ...projectNoteBlockDocument(doc) }
+    const first = saveNoteBlockDocument(id, input)
+    assert.throws(() => saveNoteBlockDocument(id, input))
+    const url = `http://${address}/v1/notes/${encodeURIComponent(id)}/document`
+    const read = await fetch(url, { headers })
+    assert.equal(read.status, 200)
+    const page = (await read.json()).data.document
+    assert.equal(page.blocks[0].id, doc.blocks[0].id)
+    page.blocks[0].content[0].text = 'Edited homepage ' + kind
+    const written = await fetch(url, { method: 'PUT', headers, body: JSON.stringify({
+      commandId: 'home-roundtrip-' + kind, expectedRevision: first.revision, document: page
+    }) })
+    assert.equal(written.status, 200, await written.text())
+    assert.equal(loadNoteDocument(id).plainTextProjection, 'Edited homepage ' + kind)
+    assert.ok(searchWorkspace('Edited homepage ' + kind, {}, null, 10).results.some(hit => hit.id === id))
+  }
+  assert.deepEqual(stats(), beforeHomes)
+  assert.equal(loadBoardCardPage('kanban-1', null, 30).rootCount, rootsBefore)
+  assert.deepEqual(loadCardChildren('home-folder', null, 30).cards, [])
+  for (const kind of ['directory', 'kanban'] as const) {
+    const id = homeDocumentId(kind, kind === 'directory' ? 'home-folder' : 'kanban-1')
+    const saved = loadNoteDocument(id)
+    const task = cardFixture({ id: 'todo-' + kind, title: 'First', content: 'Details', sourceNoteId: id,
+      sourceNoteBlockId: 'block-' + kind, parentId: kind === 'directory' ? 'home-folder' : null })
+    const doc = saved.document
+    doc.blocks.push({ id: 'block-' + kind, type: 'task_list_item', props: { boundTaskId: task.id },
+      children: [{ id: 'text-' + kind, type: 'paragraph', content: [
+        { type: 'text', text: 'First', marks: [{ type: 'bold' }] },
+        { type: 'math_inline', latex: 'x' }, { type: 'text', text: ' | Details' }
+      ] }] })
+    saveNoteBlockDocument(id, { document: doc, expectedRevision: saved.revision, ...projectNoteBlockDocument(doc), createdBoundTasks: [task] })
+    const result = await fetch(`http://${address}/v1/cards/${task.id}`, {
+      method: 'PATCH', headers, body: JSON.stringify({ commandId: 'rename-' + kind, expectedRecordVersion: 1, payload: { title: 'Other' } })
+    })
+    assert.equal(result.status, 200, await result.text())
+    const primary = () => loadNoteDocument(id).document.blocks[1].children![0].content!
+    assert.deepEqual(primary()[0], { type: 'text', text: 'Other', marks: [{ type: 'bold' }] })
+    patchCard(task.id, { title: 'Final' }, 2)
+    assert.deepEqual(primary(), [{ type: 'text', text: 'Final', marks: [{ type: 'bold' }] },
+      { type: 'math_inline', latex: 'x' }, { type: 'text', text: ' | Details' }])
+    const current = loadNoteDocument(id)
+    const child = cardFixture({ id: 'nested-' + kind, title: 'Child', content: 'Child',
+      sourceNoteId: id, sourceNoteBlockId: 'child-' + kind, parentId: task.parentId })
+    current.document.blocks[1].children!.push({ id: 'children-' + kind, type: 'task_list', children: [{
+      id: child.sourceNoteBlockId!, type: 'task_list_item', props: { boundTaskId: child.id },
+      children: [{ id: 'child-text-' + kind, type: 'paragraph', content: [{ type: 'text', text: 'Child' }] }]
+    }] })
+    const nested = await fetch(`http://${address}/v1/notes/${encodeURIComponent(id)}/document`, {
+      method: 'PUT', headers, body: JSON.stringify({ commandId: 'nested-' + kind, expectedRevision: current.revision,
+        document: current.document, createdBoundTasks: [child] })
+    })
+    assert.equal(nested.status, 200, await nested.text())
+    assert.equal(loadCardChildren(task.id, null, 30).cards[0]?.id, child.id)
+  }
+  const importedId = 'mobile-import'
+  const importedDocument = {
+    version: 1, documentId: importedId, blocks: [
+      { type: 'heading', id: 'mobile-heading', props: { level: 2 }, content: [{ type: 'text', text: 'From iOS' }] },
+      { type: 'paragraph', id: 'mobile-line', content: [
+        { type: 'image', id: 'mobile-image', props: { src: 'yishankanban-attachment://image/' + imageName, alt: 'Photo' } },
+        { type: 'entity_reference', targetType: 'note_block', targetId: 'untouched', label: 'Original' }
+      ] },
+      { type: 'task_list_item', id: 'mobile-todo', content: [{ type: 'text', text: 'Imported task｜body' }] }
+    ]
+  }
+  const importRequest = JSON.stringify({
+    commandId: 'mobile-markdown-import', payload: {
+      cards: { creates: [], patches: [] },
+      outline: { boardId: 'kanban-1', entries: [{ id: importedId, title: 'Imported', text: '' }],
+        documents: { [importedId]: importedDocument } }
+    }
+  })
+  let boundVersions: Record<string, number> = {}
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const receipt = await fetch('http://' + address + '/v1/workspace/mutations', { method: 'POST', headers, body: importRequest })
+    assert.equal(receipt.status, 200, await receipt.clone().text())
+    boundVersions = (await receipt.json()).data.boundVersions
+    assert.equal(Object.keys(boundVersions).length, 1)
+  }
+  const [boundId] = Object.keys(boundVersions)
+  let expectedVersion = 1
+  for (const restore of [false, true]) {
+    const patch = restore ? { lifecycleStatus: 'normal' } : { status: 'deleted' }
+    const receipt = await fetch('http://' + address + '/v1/workspace/mutations', {
+      method: 'POST', headers, body: JSON.stringify({ commandId: restore ? 'mobile-redo' : 'mobile-undo',
+        payload: { cards: { creates: [], createdNoteRevision: 1, boundVersions,
+          patches: [{ cardId: importedId, expectedVersion, patch }] } } })
+    })
+    assert.equal(receipt.status, 200, await receipt.clone().text())
+    const saved = (await receipt.json()).data
+    assert.equal(saved.cards[0].lifecycleStatus, restore ? 'normal' : 'deleted')
+    assert.equal(saved.boundVersions[boundId], boundVersions[boundId] + 1)
+    expectedVersion = saved.cards[0].recordVersion
+    boundVersions = saved.boundVersions
+  }
+  assert.equal(loadNoteDocument(importedId).revision, 1)
+  for (const status of ['done', 'in_progress']) {
+    const receipt = await fetch('http://' + address + '/v1/workspace/mutations', {
+      method: 'POST', headers, body: JSON.stringify({ commandId: 'mobile-bound-' + status,
+        payload: { cards: { creates: [], requireLeafTasks: false, patches: [{
+          cardId: boundId, expectedVersion: boundVersions[boundId],
+          patch: { status, executionStatus: status, lifecycleStatus: 'normal', statusChangedAt: new Date().toISOString() }
+        }] } } })
+    })
+    assert.equal(receipt.status, 200, await receipt.clone().text())
+    const saved = (await receipt.json()).data
+    boundVersions[boundId] = saved.cards[0].recordVersion
+    const todo = loadNoteDocument(importedId).document.blocks[2]
+    assert.equal(todo.props?.checked, status === 'done')
+    assert.equal(todo.props?.boundTaskId, boundId)
+  }
+  const mobile = loadNoteDocument(importedId)
+  assert.equal(mobile.revision, 3)
+  assert.equal(mobile.document.blocks[2].props?.boundTaskId, boundId)
+  assert.deepEqual(mobile.document.blocks[1], importedDocument.blocks[1])
+  mobile.document.blocks[0].content = [{ type: 'text', text: 'Edited on Mac' }]
+  saveNoteBlockDocument(importedId, { document: mobile.document, expectedRevision: mobile.revision,
+    ...projectNoteBlockDocument(mobile.document) })
+  const returned = await fetch('http://' + address + '/v1/notes/' + importedId + '/document', { headers })
+  assert.equal(returned.status, 200)
+  const fromMac = (await returned.json()).data.document
+  assert.equal(fromMac.blocks[0].content[0].text, 'Edited on Mac')
+  assert.deepEqual(fromMac.blocks[1], importedDocument.blocks[1])
   closeStorage()
 
   child.kill('SIGTERM')

@@ -9,7 +9,7 @@ const shapes: Record<IconName, React.JSX.Element> = {
   overdue: <><rect x="3" y="5" width="18" height="16" rx="3" /><path className="rail-cutout" d="M7.5 3v4m9-4v4M3 10h18M7.5 15h3" /></>,
   habits: <><circle cx="12" cy="12" r="9.25" /><path className="rail-cutout" d="m7.5 12 3 3 6-6" /></>,
   tags: <><path d="M3 5a2 2 0 0 1 2-2h7l9 9a1.6 1.6 0 0 1 0 2.2L14.2 21a1.6 1.6 0 0 1-2.2 0l-9-9z" /><circle className="rail-cutout" cx="8" cy="8" r="1.25" /></>,
-  statistics: <path d="M10 3.5a9 9 0 1 0 10.5 10.5H10zM14 2.5V10h7.5A9 9 0 0 0 14 2.5Z" />,
+  statistics: <path strokeWidth="2.5" d="M3 19.5V14M7.5 19.5V9M12 19.5V12M16.5 19.5V4.5M21 19.5V8" />,
   more: <path strokeWidth="3.2" d="M5 12h.01M12 12h.01M19 12h.01" />,
   settings: <><path d="m10 2-1 3-2 .9-3-.4-2 3.4 2.1 2.3v1.6L2 15.1l2 3.4 3-.4 2 .9 1 3h4l1-3 2-.9 3 .4 2-3.4-2.1-2.3v-1.6L22 8.9l-2-3.4-3 .4-2-.9-1-3z" /><circle className="rail-cutout" cx="12" cy="12" r="3.3" /></>
 }

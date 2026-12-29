@@ -3,6 +3,116 @@ import Foundation
 
 public let kernelProtocolVersion: Int = 1
 
+public enum KernelOperation: String, Sendable {
+  case health = "health"
+  case listProjects = "projects.list"
+  case createProject = "projects.create"
+  case patchProject = "projects.patch"
+  case deleteProject = "projects.delete"
+  case listKanbans = "kanbans.list"
+  case createKanban = "kanbans.create"
+  case patchKanban = "kanbans.patch"
+  case deleteKanban = "kanbans.delete"
+  case listRootCards = "cards.root.list"
+  case listCalendarCards = "calendar.cards.list"
+  case listScheduleCards = "schedule.cards.list"
+  case listOverdueCards = "overdue.cards.list"
+  case listImportantCards = "important.cards.list"
+  case listNowCards = "now.cards.list"
+  case listTagCards = "tags.cards.list"
+  case countTagCards = "tags.cards.count"
+  case listTags = "tags.list"
+  case listProjectStatusCards = "project-status.cards.list"
+  case searchWorkspace = "search.query"
+  case listChildCards = "cards.children.list"
+  case cardHierarchySummary = "cards.hierarchy.summary"
+  case cardHierarchyStatistics = "cards.hierarchy.statistics"
+  case kanbanStatistics = "kanbans.statistics"
+  case hasActiveProjectNotes = "projects.has-active-notes"
+  case delayReminder = "reminders.delay"
+  case noteTaskGroups = "notes.task-groups"
+  case workspaceCatalog = "workspace.catalog"
+  case workspaceSummary = "workspace.summary"
+  case deletionImpact = "data-management.deletion-impact"
+  case dataManagementPage = "data-management.list"
+  case cardEntities = "cards.entities.list"
+  case projectCardPath = "cards.project-path"
+  case cardContext = "cards.context.get"
+  case cardExecutionContext = "cards.execution-context.get"
+  case cardExecutionContexts = "cards.execution-contexts.list"
+  case syncConflicts = "sync.conflicts.list"
+  case syncStatus = "sync.status"
+  case resolveSyncConflict = "sync.conflicts.resolve"
+  case searchReferenceTargets = "references.targets.search"
+  case listBacklinks = "references.backlinks.list"
+  case listCardReferences = "references.card.list"
+  case resolveReference = "references.resolve"
+  case setCardReference = "references.card.set"
+  case privacyAccess = "privacy.access"
+  case loadAppState = "app-state.get"
+  case patchAppState = "app-state.patch"
+  case createCards = "cards.create"
+  case noteSnapshots = "notes.metadata"
+  case mutateWorkspace = "workspace.mutate"
+  case mutateCards = "cards.mutate"
+  case patchCard = "cards.patch"
+  case deleteCard = "cards.delete"
+  case restoreCard = "cards.restore"
+  case reorderCards = "cards.reorder"
+  case expandRecurrence = "cards.expand-recurrence"
+  case listDueRecurrence = "recurrence.due"
+  case createTag = "tags.create"
+  case patchTag = "tags.patch"
+  case deleteTag = "tags.delete"
+  case taskStatistics = "statistics.tasks"
+  case focusStatistics = "statistics.focus"
+  case assignFocus = "focus.assign"
+  case planTagMove = "tags.move.plan"
+  case planReminders = "reminders.plan"
+  case recordFocus = "focus.record"
+  case saveFocusState = "focus.state.save"
+  case completeFocus = "focus.complete"
+  case listEvents = "events.list"
+  case eventCursor = "events.cursor"
+  case syncIdentity = "sync.identity"
+  case seedSyncBaseline = "sync.baseline"
+  case validateSyncImage = "sync.image.validate"
+  case syncCheckpointPage = "sync.checkpoint"
+  case noteHistory = "notes.history"
+  case exchangeSyncV2 = "sync.v2.exchange"
+  case claimSyncOperations = "sync.claim"
+  case syncOutbox = "sync.outbox"
+  case ackSyncOutbox = "sync.ack"
+  case deferSyncOutbox = "sync.defer"
+  case syncCursor = "sync.cursor"
+  case stageSyncInbox = "sync.stage"
+  case applyCoreSyncInbox = "sync.apply-core"
+  case syncRuntimeStatus = "sync.runtime-status"
+  case listHabits = "habits.list"
+  case habitStatistics = "statistics.habits"
+  case getCardReminders = "reminders.card.get"
+  case saveCardReminders = "reminders.card.save"
+  case createHabit = "habits.create"
+  case updateHabit = "habits.update"
+  case setHabitLifecycle = "habits.lifecycle"
+  case restoreHabit = "habits.restore"
+  case deleteHabit = "habits.delete"
+  case setHabitCheckin = "habits.checkin"
+  case getNoteDocument = "notes.document.get"
+  case saveNoteDocument = "notes.document.save"
+  case calendarPreviews = "calendar.previews"
+  case focusHistory = "focus.history"
+  case focusChoices = "focus.choices"
+  case focusStateGet = "focus.state.get"
+  case inboxCardsList = "inbox.cards.list"
+  case remindersActivityClear = "reminders.activity.clear"
+  case remindersActivityList = "reminders.activity.list"
+  case remindersActivityRead = "reminders.activity.read"
+  case remindersActivityRecord = "reminders.activity.record"
+  case remindersPendingList = "reminders.pending.list"
+  case syncAdoptReplica = "sync.adopt-replica"
+}
+
 public indirect enum JSONValue: Codable, Sendable {
   case string(String), number(Double), bool(Bool), object([String: JSONValue]), array([JSONValue]), null
   public init(from decoder: Decoder) throws {
@@ -103,9 +213,13 @@ public struct SaveNoteDocumentRequest: Codable, Sendable {
 }
 
 public struct NoteDocumentMutationResult: Codable, Sendable {
+  public let updatedBoundTasks: [BoardCard]?
+  public let deletedBoundTasks: [BoardCard]?
   public let document: NoteDocument
   public let event: KernelChangeEvent?
-  public init(document: NoteDocument, event: KernelChangeEvent?) {
+  public init(updatedBoundTasks: [BoardCard]?, deletedBoundTasks: [BoardCard]?, document: NoteDocument, event: KernelChangeEvent?) {
+    self.updatedBoundTasks = updatedBoundTasks
+    self.deletedBoundTasks = deletedBoundTasks
     self.document = document
     self.event = event
   }
@@ -234,16 +348,18 @@ public struct HabitCheckin: Codable, Sendable {
   public let habitId: String
   public let date: String
   public let value: Double
+  public let targetAtCheckin: Double?
   public let completed: Bool
   public let note: String
   public let completedAt: String?
   public let updatedAt: String
   public let recordVersion: Int64
   public let syncRevision: Int64
-  public init(habitId: String, date: String, value: Double, completed: Bool, note: String, completedAt: String?, updatedAt: String, recordVersion: Int64, syncRevision: Int64) {
+  public init(habitId: String, date: String, value: Double, targetAtCheckin: Double?, completed: Bool, note: String, completedAt: String?, updatedAt: String, recordVersion: Int64, syncRevision: Int64) {
     self.habitId = habitId
     self.date = date
     self.value = value
+    self.targetAtCheckin = targetAtCheckin
     self.completed = completed
     self.note = note
     self.completedAt = completedAt
@@ -284,10 +400,12 @@ public struct SyncIdentity: Codable, Sendable {
   public let workspaceId: String
   public let replicaId: String
   public let workspaceName: String?
-  public init(workspaceId: String, replicaId: String, workspaceName: String?) {
+  public let v2Generation: String?
+  public init(workspaceId: String, replicaId: String, workspaceName: String?, v2Generation: String?) {
     self.workspaceId = workspaceId
     self.replicaId = replicaId
     self.workspaceName = workspaceName
+    self.v2Generation = v2Generation
   }
 }
 
@@ -652,10 +770,12 @@ public struct BoardCard: Codable, Sendable {
   public let repeatPaused: Bool
   public let repeatPausedAt: String?
   public let repeatInstance: Bool
+  public let instanceOverrides: [String]?
   public let isDirectory: Bool
   public let repeatInterval: Int64
   public let repeatUnit: RepeatUnit
   public let repeatStart: String?
+  public let repeatPolicy: String?
   public let repeatWeekdays: [Int64]
   public let repeatMonthDays: [Int64]
   public let repeatAutoAbandonEnabled: Bool
@@ -679,7 +799,7 @@ public struct BoardCard: Codable, Sendable {
   public let directChildCount: Int64?
   public let referenceCount: Int64?
   public let reminderCount: Int64?
-  public init(id: String, boardId: String, parentId: String?, title: String, titleAutoGenerated: Bool, content: String, kind: String, cardType: CardType?, contentMode: String?, executionStatus: CardExecutionStatus?, lifecycleStatus: CardLifecycleStatus?, generatedByRuleId: String?, sourceNoteId: String?, sourceNoteBlockId: String?, sourceNoteMissing: Bool?, noteArchivedAt: String?, status: CardStatus, flagged: Bool, dueAt: String?, triggerAt: String?, availableAt: String?, startedAt: String?, repeatEnabled: Bool, repeatPaused: Bool, repeatPausedAt: String?, repeatInstance: Bool, isDirectory: Bool, repeatInterval: Int64, repeatUnit: RepeatUnit, repeatStart: String?, repeatWeekdays: [Int64], repeatMonthDays: [Int64], repeatAutoAbandonEnabled: Bool, repeatAutoAbandonAfter: Int64, repeatDueEnabled: Bool, repeatDueInterval: Int64, repeatDueUnit: RepeatDueUnit, repeatCycleInterval: Int64?, repeatCycleUnit: RepeatUnit?, tagIds: [String], childMode: String, sort: Double, focusMinutes: Double, pomodoroCount: Double, statusBeforeDelete: String?, statusChangedAt: String?, createdAt: String, updatedAt: String, recordVersion: Int64?, syncRevision: Int64?, directChildCount: Int64?, referenceCount: Int64?, reminderCount: Int64?) {
+  public init(id: String, boardId: String, parentId: String?, title: String, titleAutoGenerated: Bool, content: String, kind: String, cardType: CardType?, contentMode: String?, executionStatus: CardExecutionStatus?, lifecycleStatus: CardLifecycleStatus?, generatedByRuleId: String?, sourceNoteId: String?, sourceNoteBlockId: String?, sourceNoteMissing: Bool?, noteArchivedAt: String?, status: CardStatus, flagged: Bool, dueAt: String?, triggerAt: String?, availableAt: String?, startedAt: String?, repeatEnabled: Bool, repeatPaused: Bool, repeatPausedAt: String?, repeatInstance: Bool, instanceOverrides: [String]? = nil, isDirectory: Bool, repeatInterval: Int64, repeatUnit: RepeatUnit, repeatStart: String?, repeatPolicy: String?, repeatWeekdays: [Int64], repeatMonthDays: [Int64], repeatAutoAbandonEnabled: Bool, repeatAutoAbandonAfter: Int64, repeatDueEnabled: Bool, repeatDueInterval: Int64, repeatDueUnit: RepeatDueUnit, repeatCycleInterval: Int64?, repeatCycleUnit: RepeatUnit?, tagIds: [String], childMode: String, sort: Double, focusMinutes: Double, pomodoroCount: Double, statusBeforeDelete: String?, statusChangedAt: String?, createdAt: String, updatedAt: String, recordVersion: Int64?, syncRevision: Int64?, directChildCount: Int64?, referenceCount: Int64?, reminderCount: Int64?) {
     self.id = id
     self.boardId = boardId
     self.parentId = parentId
@@ -706,10 +826,12 @@ public struct BoardCard: Codable, Sendable {
     self.repeatPaused = repeatPaused
     self.repeatPausedAt = repeatPausedAt
     self.repeatInstance = repeatInstance
+    self.instanceOverrides = instanceOverrides
     self.isDirectory = isDirectory
     self.repeatInterval = repeatInterval
     self.repeatUnit = repeatUnit
     self.repeatStart = repeatStart
+    self.repeatPolicy = repeatPolicy
     self.repeatWeekdays = repeatWeekdays
     self.repeatMonthDays = repeatMonthDays
     self.repeatAutoAbandonEnabled = repeatAutoAbandonEnabled
@@ -764,14 +886,29 @@ public struct GlobalCardPage: Codable, Sendable {
   public let total: Int64
   public let nextCursor: GlobalCardPageCursor?
   public let statusCounts: StatusCounts?
+  public let tagSetCounts: [TagSetCount]?
+  public let calendarTriggerRuns: [String: JSONValue]?
+  public let calendarSlotCounts: [String: JSONValue]?
   public let calendarDayCounts: [String: JSONValue]?
-  public init(cards: [BoardCard], boards: [KanbanShell], total: Int64, nextCursor: GlobalCardPageCursor?, statusCounts: StatusCounts?, calendarDayCounts: [String: JSONValue]?) {
+  public init(cards: [BoardCard], boards: [KanbanShell], total: Int64, nextCursor: GlobalCardPageCursor?, statusCounts: StatusCounts?, tagSetCounts: [TagSetCount]?, calendarTriggerRuns: [String: JSONValue]?, calendarSlotCounts: [String: JSONValue]?, calendarDayCounts: [String: JSONValue]?) {
     self.cards = cards
     self.boards = boards
     self.total = total
     self.nextCursor = nextCursor
     self.statusCounts = statusCounts
+    self.tagSetCounts = tagSetCounts
+    self.calendarTriggerRuns = calendarTriggerRuns
+    self.calendarSlotCounts = calendarSlotCounts
     self.calendarDayCounts = calendarDayCounts
+  }
+}
+
+public struct TagSetCount: Codable, Sendable {
+  public let tagIds: [String]
+  public let count: Int64
+  public init(tagIds: [String], count: Int64) {
+    self.tagIds = tagIds
+    self.count = count
   }
 }
 
@@ -795,15 +932,27 @@ public struct CalendarCardQuery: Codable, Sendable {
   public let statuses: [String]
   public let flaggedOnly: Bool
   public let now: String
+  public let unscheduled: Bool?
+  public let backlogSearch: String?
+  public let excludeRepeats: Bool?
+  public let slotMode: String?
+  public let slotLimit: Int64?
+  public let detailSlot: String?
   public let rangeStart: String
   public let rangeEnd: String
   public let cursor: GlobalCardPageCursor?
   public let limit: Int64
-  public init(projectIds: [String], statuses: [String], flaggedOnly: Bool, now: String, rangeStart: String, rangeEnd: String, cursor: GlobalCardPageCursor?, limit: Int64) {
+  public init(projectIds: [String], statuses: [String], flaggedOnly: Bool, now: String, unscheduled: Bool?, backlogSearch: String?, excludeRepeats: Bool?, slotMode: String?, slotLimit: Int64?, detailSlot: String?, rangeStart: String, rangeEnd: String, cursor: GlobalCardPageCursor?, limit: Int64) {
     self.projectIds = projectIds
     self.statuses = statuses
     self.flaggedOnly = flaggedOnly
     self.now = now
+    self.unscheduled = unscheduled
+    self.backlogSearch = backlogSearch
+    self.excludeRepeats = excludeRepeats
+    self.slotMode = slotMode
+    self.slotLimit = slotLimit
+    self.detailSlot = detailSlot
     self.rangeStart = rangeStart
     self.rangeEnd = rangeEnd
     self.cursor = cursor
@@ -838,14 +987,18 @@ public struct OverdueCardQuery: Codable, Sendable {
   public let flaggedOnly: Bool
   public let mergeRepeats: Bool
   public let now: String
+  public let dueFrom: String?
+  public let dueThrough: String?
   public let cursor: GlobalCardPageCursor?
   public let limit: Int64
-  public init(projectIds: [String], statuses: [String], flaggedOnly: Bool, mergeRepeats: Bool, now: String, cursor: GlobalCardPageCursor?, limit: Int64) {
+  public init(projectIds: [String], statuses: [String], flaggedOnly: Bool, mergeRepeats: Bool, now: String, dueFrom: String?, dueThrough: String?, cursor: GlobalCardPageCursor?, limit: Int64) {
     self.projectIds = projectIds
     self.statuses = statuses
     self.flaggedOnly = flaggedOnly
     self.mergeRepeats = mergeRepeats
     self.now = now
+    self.dueFrom = dueFrom
+    self.dueThrough = dueThrough
     self.cursor = cursor
     self.limit = limit
   }
@@ -868,19 +1021,34 @@ public struct ImportantCardQuery: Codable, Sendable {
   }
 }
 
+public struct NowAction: Codable, Sendable {
+  public let kind: String
+  public let cardId: String
+  public init(kind: String, cardId: String) {
+    self.kind = kind
+    self.cardId = cardId
+  }
+}
+
 public struct NowCardQuery: Codable, Sendable {
   public let projectIds: [String]
   public let now: String
   public let focusCardId: String?
   public let todayCardIds: [String]
   public let skippedCardIds: [String]?
+  public let smartVisible: Bool?
+  public let rotate: Bool?
+  public let batchAction: NowAction?
   public let limit: Int64
-  public init(projectIds: [String], now: String, focusCardId: String?, todayCardIds: [String], skippedCardIds: [String]?, limit: Int64) {
+  public init(projectIds: [String], now: String, focusCardId: String?, todayCardIds: [String], skippedCardIds: [String]?, smartVisible: Bool?, rotate: Bool?, batchAction: NowAction?, limit: Int64) {
     self.projectIds = projectIds
     self.now = now
     self.focusCardId = focusCardId
     self.todayCardIds = todayCardIds
     self.skippedCardIds = skippedCardIds
+    self.smartVisible = smartVisible
+    self.rotate = rotate
+    self.batchAction = batchAction
     self.limit = limit
   }
 }
@@ -901,13 +1069,17 @@ public struct NowCandidate: Codable, Sendable {
 }
 
 public struct NowCardPage: Codable, Sendable {
+  public let smartIds: [String]?
+  public let hasBatchSkips: Bool?
   public let cards: [BoardCard]
   public let boards: [KanbanShell]
   public let candidates: [NowCandidate]
   public let recentNoteIds: [String]
   public let total: Int64
   public let nextCursor: GlobalCardPageCursor?
-  public init(cards: [BoardCard], boards: [KanbanShell], candidates: [NowCandidate], recentNoteIds: [String], total: Int64, nextCursor: GlobalCardPageCursor?) {
+  public init(smartIds: [String]?, hasBatchSkips: Bool?, cards: [BoardCard], boards: [KanbanShell], candidates: [NowCandidate], recentNoteIds: [String], total: Int64, nextCursor: GlobalCardPageCursor?) {
+    self.smartIds = smartIds
+    self.hasBatchSkips = hasBatchSkips
     self.cards = cards
     self.boards = boards
     self.candidates = candidates
@@ -921,16 +1093,22 @@ public struct TagCardQuery: Codable, Sendable {
   public let tagIds: [String]
   public let projectIds: [String]
   public let tagGroups: [[String]]?
+  public let includeTagSetCounts: Bool?
+  public let taggedOnly: Bool?
+  public let untagged: Bool?
   public let excludedTagGroups: [[String]]?
   public let statuses: [String]
   public let matchAll: Bool?
   public let now: String
   public let cursor: GlobalCardPageCursor?
   public let limit: Int64
-  public init(tagIds: [String], projectIds: [String], tagGroups: [[String]]?, excludedTagGroups: [[String]]?, statuses: [String], matchAll: Bool?, now: String, cursor: GlobalCardPageCursor?, limit: Int64) {
+  public init(tagIds: [String], projectIds: [String], tagGroups: [[String]]?, includeTagSetCounts: Bool?, taggedOnly: Bool?, untagged: Bool?, excludedTagGroups: [[String]]?, statuses: [String], matchAll: Bool?, now: String, cursor: GlobalCardPageCursor?, limit: Int64) {
     self.tagIds = tagIds
     self.projectIds = projectIds
     self.tagGroups = tagGroups
+    self.includeTagSetCounts = includeTagSetCounts
+    self.taggedOnly = taggedOnly
+    self.untagged = untagged
     self.excludedTagGroups = excludedTagGroups
     self.statuses = statuses
     self.matchAll = matchAll
@@ -944,14 +1122,16 @@ public struct ProjectStatusCardQuery: Codable, Sendable {
   public let projectId: String
   public let now: String
   public let mergeWaitingRepeats: Bool
+  public let includeTagSetCounts: Bool?
   public let statuses: [String]?
   public let cardTypes: [String]?
   public let cursor: GlobalCardPageCursor?
   public let limit: Int64
-  public init(projectId: String, now: String, mergeWaitingRepeats: Bool, statuses: [String]?, cardTypes: [String]?, cursor: GlobalCardPageCursor?, limit: Int64) {
+  public init(projectId: String, now: String, mergeWaitingRepeats: Bool, includeTagSetCounts: Bool?, statuses: [String]?, cardTypes: [String]?, cursor: GlobalCardPageCursor?, limit: Int64) {
     self.projectId = projectId
     self.now = now
     self.mergeWaitingRepeats = mergeWaitingRepeats
+    self.includeTagSetCounts = includeTagSetCounts
     self.statuses = statuses
     self.cardTypes = cardTypes
     self.cursor = cursor
@@ -960,13 +1140,33 @@ public struct ProjectStatusCardQuery: Codable, Sendable {
 }
 
 public struct SearchFilters: Codable, Sendable {
+  public let cardScope: String?
+  public let sortBy: String?
+  public let dateField: String?
+  public let dateFrom: String?
+  public let dateUntil: String?
+  public let tagIds: [String]?
+  public let kanbanId: String?
+  public let folderId: String?
+  public let noteTag: String?
+  public let projectIds: [String]?
   public let resultTypes: [String]
   public let lifecycles: [String]
   public let cardStatuses: [String]
   public let flaggedOnly: Bool
   public let mergeRepeats: Bool
   public let projectId: String?
-  public init(resultTypes: [String], lifecycles: [String], cardStatuses: [String], flaggedOnly: Bool, mergeRepeats: Bool, projectId: String?) {
+  public init(cardScope: String?, sortBy: String?, dateField: String?, dateFrom: String?, dateUntil: String?, tagIds: [String]?, kanbanId: String?, folderId: String?, noteTag: String?, projectIds: [String]?, resultTypes: [String], lifecycles: [String], cardStatuses: [String], flaggedOnly: Bool, mergeRepeats: Bool, projectId: String?) {
+    self.cardScope = cardScope
+    self.sortBy = sortBy
+    self.dateField = dateField
+    self.dateFrom = dateFrom
+    self.dateUntil = dateUntil
+    self.tagIds = tagIds
+    self.kanbanId = kanbanId
+    self.folderId = folderId
+    self.noteTag = noteTag
+    self.projectIds = projectIds
     self.resultTypes = resultTypes
     self.lifecycles = lifecycles
     self.cardStatuses = cardStatuses
@@ -1003,6 +1203,9 @@ public struct SearchRequest: Codable, Sendable {
 }
 
 public struct SearchResult: Codable, Sendable {
+  public let locationPath: String?
+  public let blockIds: [String]?
+  public let blockExcerpts: [String]?
   public let id: String
   public let type: String
   public let title: String
@@ -1015,7 +1218,10 @@ public struct SearchResult: Codable, Sendable {
   public let cardKind: String?
   public let updatedAt: String?
   public let navigable: Bool
-  public init(id: String, type: String, title: String, titleAutoGenerated: Bool?, content: String, lifecycle: String, projectId: String?, boardId: String?, cardStatus: String?, cardKind: String?, updatedAt: String?, navigable: Bool) {
+  public init(locationPath: String?, blockIds: [String]?, blockExcerpts: [String]?, id: String, type: String, title: String, titleAutoGenerated: Bool?, content: String, lifecycle: String, projectId: String?, boardId: String?, cardStatus: String?, cardKind: String?, updatedAt: String?, navigable: Bool) {
+    self.locationPath = locationPath
+    self.blockIds = blockIds
+    self.blockExcerpts = blockExcerpts
     self.id = id
     self.type = type
     self.title = title
@@ -1031,11 +1237,28 @@ public struct SearchResult: Codable, Sendable {
   }
 }
 
+public struct SearchFacet: Codable, Sendable {
+  public let kind: String
+  public let id: String
+  public let title: String
+  public let projectId: String
+  public let boardId: String
+  public init(kind: String, id: String, title: String, projectId: String, boardId: String) {
+    self.kind = kind
+    self.id = id
+    self.title = title
+    self.projectId = projectId
+    self.boardId = boardId
+  }
+}
+
 public struct SearchPage: Codable, Sendable {
+  public let facets: [SearchFacet]?
   public let results: [SearchResult]
   public let total: Int64
   public let nextCursor: SearchPageCursor?
-  public init(results: [SearchResult], total: Int64, nextCursor: SearchPageCursor?) {
+  public init(facets: [SearchFacet]?, results: [SearchResult], total: Int64, nextCursor: SearchPageCursor?) {
+    self.facets = facets
     self.results = results
     self.total = total
     self.nextCursor = nextCursor
@@ -1097,11 +1320,15 @@ public struct DeletionImpact: Codable, Sendable {
   public let boardNames: [String]
   public let totalCardCount: Int64
   public let uniqueCardCount: Int64
-  public init(boardCount: Int64, boardNames: [String], totalCardCount: Int64, uniqueCardCount: Int64) {
+  public let mergeConflictCount: Int64?
+  public let mergeApproval: String?
+  public init(boardCount: Int64, boardNames: [String], totalCardCount: Int64, uniqueCardCount: Int64, mergeConflictCount: Int64?, mergeApproval: String?) {
     self.boardCount = boardCount
     self.boardNames = boardNames
     self.totalCardCount = totalCardCount
     self.uniqueCardCount = uniqueCardCount
+    self.mergeConflictCount = mergeConflictCount
+    self.mergeApproval = mergeApproval
   }
 }
 
@@ -1160,12 +1387,14 @@ public struct ReferenceTarget: Codable, Sendable {
   public let targetId: String
   public let noteId: String?
   public let title: String
+  public let path: String?
   public let preview: String
-  public init(targetType: String, targetId: String, noteId: String?, title: String, preview: String) {
+  public init(targetType: String, targetId: String, noteId: String?, title: String, path: String?, preview: String) {
     self.targetType = targetType
     self.targetId = targetId
     self.noteId = noteId
     self.title = title
+    self.path = path
     self.preview = preview
   }
 }
@@ -1255,20 +1484,39 @@ public struct CreateCardsCommand: Codable, Sendable {
   }
 }
 
+public struct RecurrenceExpansionRequest: Codable, Sendable {
+  public let commandId: String
+  public let cardId: String
+  public let at: String
+  public let expectedRecordVersion: Int64
+  public let maxChanges: Int64?
+  public init(commandId: String, cardId: String, at: String, expectedRecordVersion: Int64, maxChanges: Int64?) {
+    self.commandId = commandId
+    self.cardId = cardId
+    self.at = at
+    self.expectedRecordVersion = expectedRecordVersion
+    self.maxChanges = maxChanges
+  }
+}
+
 public struct CardBatchMutationResult: Codable, Sendable {
+  public let hasMore: Bool?
   public let cards: [BoardCard]
   public let events: [KernelChangeEvent]
-  public init(cards: [BoardCard], events: [KernelChangeEvent]) {
+  public init(hasMore: Bool?, cards: [BoardCard], events: [KernelChangeEvent]) {
+    self.hasMore = hasMore
     self.cards = cards
     self.events = events
   }
 }
 
 public struct CardMutationResult: Codable, Sendable {
+  public let sourceNoteRevision: Int64?
   public let status: String
   public let card: BoardCard
   public let event: KernelChangeEvent?
-  public init(status: String, card: BoardCard, event: KernelChangeEvent?) {
+  public init(sourceNoteRevision: Int64?, status: String, card: BoardCard, event: KernelChangeEvent?) {
+    self.sourceNoteRevision = sourceNoteRevision
     self.status = status
     self.card = card
     self.event = event
@@ -1303,6 +1551,23 @@ public struct CardLifecycleMutationResult: Codable, Sendable {
   public init(status: String, events: [KernelChangeEvent]) {
     self.status = status
     self.events = events
+  }
+}
+
+public struct ProjectCardPath: Codable, Sendable {
+  public let projectId: String
+  public let projectTitle: String
+  public let boardId: String
+  public let boardTitle: String
+  public let cardId: String
+  public let titles: [String]
+  public init(projectId: String, projectTitle: String, boardId: String, boardTitle: String, cardId: String, titles: [String]) {
+    self.projectId = projectId
+    self.projectTitle = projectTitle
+    self.boardId = boardId
+    self.boardTitle = boardTitle
+    self.cardId = cardId
+    self.titles = titles
   }
 }
 
@@ -1341,13 +1606,15 @@ public struct TagMutationResult: Codable, Sendable {
 }
 
 public struct CardPageRequest: Codable, Sendable {
+  public let independentChildren: Bool?
   public let kanbanId: String
   public let cursor: CardPageCursor?
   public let limit: Int64
   public let statuses: [String]
   public let cardTypes: [String]
   public let now: String
-  public init(kanbanId: String, cursor: CardPageCursor?, limit: Int64, statuses: [String], cardTypes: [String], now: String) {
+  public init(independentChildren: Bool?, kanbanId: String, cursor: CardPageCursor?, limit: Int64, statuses: [String], cardTypes: [String], now: String) {
+    self.independentChildren = independentChildren
     self.kanbanId = kanbanId
     self.cursor = cursor
     self.limit = limit
@@ -1376,6 +1643,6 @@ public struct KernelSuccess<Value: Codable & Sendable>: Codable, Sendable { publ
 public struct KernelFailure: Codable, Sendable { public let ok: Bool; public let error: KernelError }
 
 public enum WorkspacePolicy {
-  public static let schemaVersion = 2
-  public static let sharedPreferences = ["inbox_settings","important_settings","focus_settings","schedule_settings","note_task_destination","assignment_destinations","page_filter_settings","tag_view_settings"]
+  public static let schemaVersion = 6
+  public static let sharedPreferences = ["inbox_settings","important_settings","focus","tag_preferences","focus_settings","schedule_settings","note_task_destination","assignment_destinations","page_filter_settings","tag_view_settings","project_privacy_access"]
 }

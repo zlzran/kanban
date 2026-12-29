@@ -7,12 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"yishankanban/kernel/internal/dispatch"
 
 	"yishankanban/kernel/internal/protocol"
 	"yishankanban/kernel/internal/workspace"
 )
 
-type fakeWorkspace struct{}
+type fakeWorkspace struct{ dispatch.DeviceOperations }
 
 func (fakeWorkspace) Writable() bool { return false }
 
@@ -69,17 +70,17 @@ func (fakeWorkspace) HasActiveProjectNotes(string) (bool, error) { return false,
 func (fakeWorkspace) LoadWorkspaceSummary() (workspace.WorkspaceSummary, error) {
 	return workspace.WorkspaceSummary{}, nil
 }
-func (fakeWorkspace) CountProjectQuotaCards(string) (int64, error) { return 0, nil }
 func (fakeWorkspace) LoadDeletionImpact(string, string) (workspace.DeletionImpact, error) {
 	return workspace.DeletionImpact{}, nil
 }
-func (fakeWorkspace) LoadDataManagementPage(string, int, string, string) (workspace.DataManagementPage, error) {
+func (fakeWorkspace) LoadDataManagementPage(string, int, string, string, *workspace.DataManagementCursor) (workspace.DataManagementPage, error) {
 	return workspace.DataManagementPage{}, nil
 }
 func (fakeWorkspace) LoadCardEntities([]string) ([]workspace.Card, error) {
 	return []workspace.Card{}, nil
 }
-func (fakeWorkspace) LoadCardContext(string) (*workspace.CardLoadContext, error) { return nil, nil }
+func (fakeWorkspace) LoadProjectCardPath(string) (*workspace.ProjectCardPath, error) { return nil, nil }
+func (fakeWorkspace) LoadCardContext(string) (*workspace.CardLoadContext, error)     { return nil, nil }
 func (fakeWorkspace) LoadCardExecutionContext(string, bool) (*workspace.CardExecutionContext, error) {
 	return nil, nil
 }
@@ -107,9 +108,13 @@ func (fakeWorkspace) LoadCardReferences(string) ([]workspace.CardReference, erro
 func (fakeWorkspace) ResolveReferenceTarget(string, string) (*workspace.ReferenceLocation, error) {
 	return nil, nil
 }
-func (fakeWorkspace) SetCardReference(string, string, string, bool) (bool, error) { return true, nil }
-func (fakeWorkspace) LoadAppState(string) (map[string]any, error)                 { return map[string]any{}, nil }
-func (fakeWorkspace) PatchAppState(string, map[string]any) (bool, error)          { return true, nil }
+func (fakeWorkspace) SetCardReferenceCommand(string, string, string, string, bool, string) (bool, error) {
+	return true, nil
+}
+func (fakeWorkspace) LoadAppState(string) (map[string]any, error) { return map[string]any{}, nil }
+func (fakeWorkspace) PatchAppStateChecked(string, string, map[string]any, map[string]any) (bool, error) {
+	return true, nil
+}
 func (fakeWorkspace) ListDueRecurrenceRules(string, string, int) ([]workspace.DueRecurrenceRule, error) {
 	return []workspace.DueRecurrenceRule{}, nil
 }
@@ -119,17 +124,33 @@ func (fakeWorkspace) LoadTaskStatistics(workspace.TaskStatisticsRequest) (worksp
 func (fakeWorkspace) LoadFocusStatistics(workspace.FocusStatisticsRequest) (workspace.FocusStatisticsSummary, error) {
 	return workspace.FocusStatisticsSummary{}, nil
 }
+func (fakeWorkspace) AssignFocus(workspace.FocusAssignment) (workspace.FocusRecord, error) {
+	return workspace.FocusRecord{}, nil
+}
 func (fakeWorkspace) RecordFocusCredit(string, workspace.FocusRecord) (workspace.FocusCreditResult, error) {
 	return workspace.FocusCreditResult{}, workspace.ErrReadOnly
 }
 func (fakeWorkspace) SaveFocusState(string, *workspace.FocusState) (workspace.FocusStateResult, error) {
 	return workspace.FocusStateResult{}, workspace.ErrReadOnly
 }
+func (fakeWorkspace) FocusChoices(string, string, int) ([]workspace.FocusChoice, error) {
+	return []workspace.FocusChoice{}, nil
+}
 func (fakeWorkspace) CompleteFocusSession(string, workspace.FocusCompletion) (workspace.FocusCreditResult, error) {
 	return workspace.FocusCreditResult{}, workspace.ErrReadOnly
 }
 func (fakeWorkspace) SyncIdentity() (workspace.SyncIdentity, error) {
 	return workspace.SyncIdentity{}, nil
+}
+func (fakeWorkspace) SeedSyncBaseline(int) (bool, error) { return false, nil }
+func (fakeWorkspace) CheckpointPage(workspace.CheckpointRequest) (workspace.CheckpointPage, error) {
+	return workspace.CheckpointPage{}, nil
+}
+func (fakeWorkspace) NoteHistory(workspace.NoteHistoryRequest) (workspace.HistoryPage, error) {
+	return workspace.HistoryPage{}, nil
+}
+func (fakeWorkspace) ClaimSyncOperations(int) ([]workspace.SyncOperation, error) {
+	return []workspace.SyncOperation{}, nil
 }
 func (fakeWorkspace) PendingSyncOperations(int) ([]workspace.SyncOperation, error) { return nil, nil }
 func (fakeWorkspace) AcknowledgeSyncOperation(string, int64) error                 { return workspace.ErrReadOnly }
@@ -142,7 +163,16 @@ func (fakeWorkspace) ApplyStagedCoreSync(int) (workspace.SyncApplyResult, error)
 	return workspace.SyncApplyResult{}, workspace.ErrReadOnly
 }
 func (fakeWorkspace) RecordSyncRuntimeStatus(*string) error { return workspace.ErrReadOnly }
-func (fakeWorkspace) LoadHabitPage(string, string, string, string) (workspace.HabitPage, error) {
+func (fakeWorkspace) LoadCardReminderSettings(string) ([]workspace.ReminderSpec, error) {
+	return nil, nil
+}
+func (fakeWorkspace) SaveReminderCommand(string, string, []workspace.ReminderSpec) ([]workspace.Reminder, error) {
+	return nil, nil
+}
+func (fakeWorkspace) HabitStatistics(workspace.HabitStatisticsQuery) (workspace.HabitSummary, error) {
+	return workspace.HabitSummary{}, nil
+}
+func (fakeWorkspace) ScopedHabitPage(string, string, string, string, workspace.HabitScope) (workspace.HabitPage, error) {
 	return workspace.HabitPage{}, nil
 }
 func (fakeWorkspace) CreateHabit(string, workspace.HabitInput) (workspace.HabitMutationResult, error) {
@@ -160,13 +190,13 @@ func (fakeWorkspace) RestoreHabit(string, string, int64) (workspace.HabitMutatio
 func (fakeWorkspace) PermanentlyDeleteHabit(string, string, int64) (workspace.HabitMutationResult, error) {
 	return workspace.HabitMutationResult{}, workspace.ErrReadOnly
 }
-func (fakeWorkspace) SetHabitCheckin(string, string, string, float64, string) (workspace.HabitCheckinMutationResult, error) {
+func (fakeWorkspace) SetHabitCheckinChecked(string, string, string, float64, string, *workspace.HabitCheckinExpectation) (workspace.HabitCheckinMutationResult, error) {
 	return workspace.HabitCheckinMutationResult{}, workspace.ErrReadOnly
 }
 func (fakeWorkspace) LoadNoteDocument(string) (workspace.NoteDocument, error) {
 	return workspace.NoteDocument{}, workspace.ErrNotFound
 }
-func (fakeWorkspace) SaveNoteDocument(string, string, int64, map[string]any) (workspace.NoteDocumentMutationResult, error) {
+func (fakeWorkspace) SaveNoteDocument(string, string, int64, map[string]any, ...workspace.NoteChanges) (workspace.NoteDocumentMutationResult, error) {
 	return workspace.NoteDocumentMutationResult{}, workspace.ErrReadOnly
 }
 func (fakeWorkspace) CreateTag(string, workspace.Tag) (workspace.TagMutationResult, error) {
@@ -196,13 +226,20 @@ func (fakeWorkspace) PatchKanban(string, string, int64, map[string]any) (workspa
 func (fakeWorkspace) PermanentlyDeleteKanban(string, string, int64) (workspace.KanbanMutationResult, error) {
 	return workspace.KanbanMutationResult{}, workspace.ErrReadOnly
 }
+func (fakeWorkspace) NoteSnapshots([]string) ([]map[string]any, error) { return nil, nil }
+func (fakeWorkspace) MutateWorkspace(string, workspace.WorkspaceMutations) (workspace.WorkspaceResult, error) {
+	return workspace.WorkspaceResult{}, nil
+}
+func (fakeWorkspace) MutateTaskCards(string, workspace.TaskMutations) (workspace.CardBatchMutationResult, error) {
+	return workspace.CardBatchMutationResult{}, workspace.ErrReadOnly
+}
 func (fakeWorkspace) CreateTaskCards(string, []workspace.Card) (workspace.CardBatchMutationResult, error) {
 	return workspace.CardBatchMutationResult{}, workspace.ErrReadOnly
 }
 func (fakeWorkspace) PatchTaskCard(string, string, int64, map[string]any) (workspace.CardMutationResult, error) {
 	return workspace.CardMutationResult{}, workspace.ErrReadOnly
 }
-func (fakeWorkspace) ExpandRecurrenceRule(string, string, int64, string) (workspace.CardBatchMutationResult, error) {
+func (fakeWorkspace) ExpandRecurrenceRule(string, string, int64, string, int) (workspace.CardBatchMutationResult, error) {
 	return workspace.CardBatchMutationResult{}, workspace.ErrReadOnly
 }
 func (fakeWorkspace) ReorderTaskCards(string, []workspace.CardPosition) (workspace.CardPositionMutationResult, error) {
@@ -358,3 +395,34 @@ func TestWritableWorkspaceAdvertisesAndServesMutationCommands(t *testing.T) {
 		t.Fatalf("expected tag command success, got %d: %s", response.Code, response.Body.String())
 	}
 }
+
+func TestDispatchRejectsConflictingPathAndMalformedBody(t *testing.T) {
+	handler := New(Config{Token: "secret", Workspace: fakeWorkspace{}})
+	for _, body := range []string{
+		`{"kanbanId":"other","limit":30}`,
+		`{"limit":30}{}`,
+		`{"unknown":true}`,
+		`{"now":"` + string(bytes.Repeat([]byte("x"), 64*1024)) + `"}`,
+	} {
+		request := httptest.NewRequest(http.MethodPost, "/v1/kanbans/kanban-1/root-cards/query", bytes.NewBufferString(body))
+		request.Header.Set("Authorization", "Bearer secret")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("unexpected response %d: %s", response.Code, response.Body.String())
+		}
+	}
+}
+
+func (fakeWorkspace) PrivacyAccess(workspace.PrivacyRequest) (workspace.PrivacyState, error) {
+	return workspace.PrivacyState{}, workspace.ErrInvalidAppState
+}
+
+func (fakeWorkspace) FocusHistory(workspace.FocusHistoryQuery) ([]workspace.FocusJournalEntry, error) {
+	return nil, nil
+}
+
+func (fakeWorkspace) CalendarPreviews(workspace.CalendarPreviewQuery) (workspace.CalendarForecast, error) {
+	return workspace.CalendarForecast{}, nil
+}
+func (fakeWorkspace) NoteSearchFields([]string) (map[string]any, error) { return nil, nil }

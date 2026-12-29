@@ -2,7 +2,7 @@ import { expect, test } from './fixtures'
 
 async function createNamedProjectWithKanban(page: import('@playwright/test').Page, project: string, kanban: string): Promise<void> {
   await page.getByRole('button', { name: '添加项目' }).click()
-  const projectTitle = page.getByRole('textbox', { name: '重命名项目' })
+  const projectTitle = page.getByRole('textbox', { name: '项目名称' })
   await projectTitle.fill(project)
   await projectTitle.press('Enter')
   await page.getByRole('button', { name: '＋ 添加看板' }).click()

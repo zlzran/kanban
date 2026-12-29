@@ -83,6 +83,33 @@ func TestKernelSyncStagesNotesAndAppliesCoreEntities(t *testing.T) {
 		t.Fatalf("note projections diverged: markdown=%q plain=%q content=%q", markdown, plain, content)
 	}
 
+	// An older base represents an offline peer. Matching document metadata
+	// must not create a second conflict alongside the competing paragraph.
+	competing := RemoteSyncChange{ChangeID: "competing-block", Revision: 11, BaseRevision: 1, EntityType: "note_block", EntityID: "block-1", Operation: "patch", DeviceID: "other", ChangedAt: "2026-10-06T00:00:03Z", Payload: map[string]any{"block": map[string]any{"id": "block-1", "type": "paragraph", "content": []any{map[string]any{"type": "text", "text": "Other"}}}}}
+	metadata := batch.Changes[1]
+	metadata.ChangeID = "same-format"
+	metadata.Revision = 11
+	if err = repository.StageRemoteSyncBatch(SyncPullBatch{Changes: []RemoteSyncChange{metadata, competing}}); err != nil {
+		t.Fatal(err)
+	}
+	if r, e := repository.ApplyStagedCoreSync(10); e != nil || r.Conflicts != 1 || r.Applied != 2 {
+		t.Fatalf("unexpected conflicts %#v %v", r, e)
+	}
+	decision := competing
+	decision.ChangeID = "choice"
+	decision.Revision = 12
+	decision.Payload = map[string]any{"block": batch.Changes[2].Payload["block"], "resolvedNoteFields": map[string]any{"block": 11}}
+	if err = repository.StageRemoteSyncBatch(SyncPullBatch{Changes: []RemoteSyncChange{decision}}); err != nil {
+		t.Fatal(err)
+	}
+	if r, e := repository.ApplyStagedCoreSync(10); e != nil || r.Conflicts != 0 || r.Applied != 1 {
+		t.Fatalf("decision failed %#v %v", r, e)
+	}
+	var resolved sql.NullString
+	if err = repository.db.QueryRow("SELECT resolved_at FROM sync_conflicts WHERE change_id='competing-block'").Scan(&resolved); err != nil || !resolved.Valid {
+		t.Fatalf("unresolved choice %v", err)
+	}
+
 	// Force a late failure after the note index has been cleared.
 	if _, err = dbForSyncFailure(repository); err != nil {
 		t.Fatal(err)
@@ -331,5 +358,27 @@ func TestPreferencePatchPreservesLiteralKeysAndSkipsOnlyConflicts(t *testing.T) 
 	got := current["p.1"].(map[string]any)
 	if got["sort"] != "local" || got["visible"] != true || len(current) != 1 {
 		t.Fatalf("unexpected preference merge: %#v", current)
+	}
+}
+
+func TestPendingFractionalOrderAcrossPageBoundary(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`CREATE TABLE sync_outbox(operation_id,entity_type,entity_id,operation,payload_json,base_revision,entity_version,device_id,retry_count,created_at,synced_at,next_attempt_at);
+ INSERT INTO sync_outbox VALUES
+ ('b','board','b','upsert','{}',0,1,'local',0,'2026-01-01T00:00:00.123001Z',NULL,NULL),
+ ('p','project','p','upsert','{}',0,1,'local',0,'2026-01-01T00:00:00.123Z',NULL,NULL),
+ ('a','card','a','upsert','{}',0,1,'local',0,'2026-01-01T00:00:01Z',NULL,NULL);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for limit := 1; limit <= 3; limit++ {
+		rows, err := pendingOperations(db, limit)
+		if err != nil || len(rows) != limit || rows[0].EntityID != "p" {
+			t.Fatalf("%d: %v %v", limit, rows, err)
+		}
 	}
 }

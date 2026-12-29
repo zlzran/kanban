@@ -47,10 +47,12 @@ export interface BoardCard {
   repeatPaused: boolean
   repeatPausedAt: string | null
   repeatInstance: boolean
+  instanceOverrides?: string[]
   isDirectory: boolean
   repeatInterval: number
   repeatUnit: RepeatUnit
   repeatStart: string | null
+  repeatPolicy?: string | null
   repeatWeekdays: number[]
   repeatMonthDays: number[]
   repeatAutoAbandonEnabled: boolean
@@ -77,6 +79,7 @@ export interface BoardCard {
   directChildCount?: number
   /** Persisted narrow metadata; reference details remain on demand. */
   referenceCount?: number
+  reminderCount?: number
 }
 
 export type CardMutationPatch = Partial<Pick<BoardCard,
@@ -84,10 +87,11 @@ export type CardMutationPatch = Partial<Pick<BoardCard,
   | 'noteArchivedAt' | 'status' | 'executionStatus' | 'lifecycleStatus'
   | 'statusBeforeDelete' | 'statusChangedAt' | 'flagged' | 'dueAt' | 'availableAt'
   | 'triggerAt' | 'startedAt' | 'repeatEnabled' | 'repeatPaused' | 'repeatPausedAt'
-  | 'repeatInstance' | 'isDirectory' | 'repeatInterval' | 'repeatUnit' | 'repeatStart'
+  | 'repeatInstance' | 'isDirectory' | 'repeatInterval' | 'repeatUnit' | 'repeatStart' | 'repeatPolicy'
   | 'repeatWeekdays' | 'repeatMonthDays' | 'repeatAutoAbandonEnabled' | 'repeatAutoAbandonAfter'
   | 'repeatDueEnabled' | 'repeatDueInterval' | 'repeatDueUnit' | 'repeatCycleInterval'
   | 'repeatCycleUnit' | 'childMode' | 'focusMinutes' | 'pomodoroCount'>> & {
+  restoreInheritance?: 'title' | 'content' | 'flagged' | 'tagIds' | 'reminders'
   addTagIds?: string[]
   removeTagIds?: string[]
 }
@@ -104,6 +108,7 @@ export interface CardMutationResult {
 }
 
 export interface CardMutationBatch {
+  completeOccurrence?: { ruleId: string; expectedVersion: number; triggerAt: string }
   patches: Array<{ cardId: string; patch: CardMutationPatch; expectedVersion?: number }>
   creates: BoardCard[]
   deletes?: string[]
@@ -119,6 +124,8 @@ export interface CardMutationBatchResult {
 }
 
 export interface WorkspaceMutationBatch {
+  /** Local replay only. When present, deletion must not consume later descendants. */
+  historyBoardIds?: string[]
   cards: CardMutationBatch
   boards?: Array<{ boardId: string; patch: import('./board').BoardMutationPatch }>
   boardCreates?: import('./board').BoardMetadata[]
@@ -141,6 +148,11 @@ export interface WorkspaceMutationBatchResult extends CardMutationBatchResult {
 }
 
 export interface FocusSession {
+  /** Shared parked timers and untimed cards. Missing means empty. */
+  sessionId?: string
+  untimed?: boolean
+  pausedSessions?: FocusSession[]
+  elapsedMs?: number
   cardId: string
   targetType?: 'card' | 'board' | 'project' | 'global'
   startedAt: number
@@ -151,6 +163,7 @@ export interface FocusSession {
 }
 
 export interface FocusRecord {
+  journal?: string | null
   id: string
   targetType: 'card' | 'board' | 'project' | 'global'
   targetId: string

@@ -36,7 +36,7 @@ export async function runSyncCycle(store: LocalSyncStore, transport: SyncTranspo
   const afterPull = pulled.changes.length
     ? await store.applyStaged(limit)
     : { applied: 0, conflicts: 0, changes: [], remaining: false }
-  let hasMore = pulled.hasMore || pending.length === limit || beforePull.remaining || afterPull.remaining
+  let hasMore = pulled.hasMore || pending.length === limit || (pushed > 0 && pushed + deferred < pending.length) || beforePull.remaining || afterPull.remaining
   const maintenancePending = !hasMore && (await transport.maintenance?.(identity) || false)
   if (maintenancePending) hasMore = true
   return {

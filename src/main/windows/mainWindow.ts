@@ -73,6 +73,7 @@ function createWindow(appIconPath: string): BrowserWindow {
     backgroundColor: '#f3f3f2',
     icon: existsSync(appIconPath) ? appIconPath : undefined,
     webPreferences: {
+      devTools: !app.isPackaged,
       // electron-vite bundles this module into out/main/index.js, so runtime
       // asset paths must remain relative to that bundle.
       preload: join(__dirname, '../preload/index.js'),

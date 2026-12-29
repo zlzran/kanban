@@ -22,39 +22,47 @@ export function parseBatchCards(value: string): BatchCardInput[] {
 }
 
 interface BatchAddCardsModalProps {
+  notes?: boolean
   targetName: string
   childMode: boolean
   onClose: () => void
-  onAdd: (items: BatchCardInput[]) => boolean
+  onAdd: (items: BatchCardInput[]) => boolean | Promise<boolean>
 }
 
-export function BatchAddCardsModal({ targetName, childMode, onClose, onAdd }: BatchAddCardsModalProps): React.JSX.Element {
+export function BatchAddCardsModal({ notes, targetName, childMode, onClose, onAdd }: BatchAddCardsModalProps): React.JSX.Element {
   const [value, setValue] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const items = useMemo(() => parseBatchCards(value), [value])
   useEffect(() => textareaRef.current?.focus(), [])
 
-  const submit = (): void => {
-    if (items.length && onAdd(items)) onClose()
+  const [busy, setBusy] = useState(false)
+  const submit = async (): Promise<void> => {
+    if (busy || !items.length) return
+    setBusy(true)
+    try {
+      if (await onAdd(items)) onClose()
+    } finally {
+      setBusy(false)
+    }
   }
 
-  return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+  return <div className="modal-backdrop" onMouseDown={(event) => !busy && event.target === event.currentTarget && onClose()}>
     <section className="board-modal batch-add-cards-modal" onKeyDown={(event) => {
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') submit()
-      if (event.key === 'Escape') onClose()
+      if (!busy && event.key === 'Escape') onClose()
     }}>
-      <header><h2>{childMode ? localize('批量添加子卡片', 'Batch add subcards') : localize('批量添加卡片', 'Batch add cards')}</h2>
-        <button type="button" className="icon-button" onClick={onClose} aria-label={localize('关闭', 'Close')}>×</button></header>
+      <header><h2>{notes ? localize('批量添加笔记', 'Batch add notes') : childMode ? localize('批量添加子卡片', 'Batch add subcards') : localize('批量添加卡片', 'Batch add cards')}</h2>
+        <button type="button" className="icon-button" disabled={busy} onClick={onClose} aria-label={localize('关闭', 'Close')}>×</button></header>
       <div className="modal-body">
         <p className="batch-add-target">{formatLocalized('添加到：{name}', 'Add to: {name}', { name: targetName })}</p>
-        <label>{localize('卡片文本', 'Card text')}
-          <textarea ref={textareaRef} rows={12} value={value} onChange={(event) => setValue(event.target.value)}
-            placeholder={localize('每行一张卡片：标题 | 内容\n没有“|”时整行作为标题', 'One card per line: Title | Details\nWithout “|”, the whole line becomes the title')} />
+        <label>{notes ? localize('笔记文本', 'Note text') : localize('卡片文本', 'Card text')}
+          <textarea disabled={busy} ref={textareaRef} rows={12} value={value} onChange={(event) => setValue(event.target.value)}
+            placeholder={notes ? localize('每行一篇笔记，用 | 分隔标题和正文。', 'One note per line. Use | to separate the title and body.') : localize('每行一个任务，用 | 分隔标题和内容。', 'One task per line. Use | to separate the title and details.')} />
         </label>
-        <small className="field-hint">{formatLocalized('将创建 {count} 张卡片。内容中的其他“|”会被保留。', '{count} card(s) will be created. Additional “|” characters in details are preserved.', { count: items.length })}</small>
+        <small className="field-hint">{notes ? formatLocalized('将创建 {count} 篇笔记。', '{count} note(s) will be created.', { count: items.length }) : formatLocalized('将创建 {count} 张卡片。', '{count} card(s) will be created.', { count: items.length })}</small>
       </div>
-      <footer><button type="button" className="secondary-button" onClick={onClose}>{localize('取消', 'Cancel')}</button>
-        <button type="button" className="primary-button" disabled={!items.length} onClick={submit}>{localize('批量添加', 'Batch add')}</button></footer>
+      <footer><button type="button" className="secondary-button" disabled={busy} onClick={onClose}>{localize('取消', 'Cancel')}</button>
+        <button type="button" className="primary-button" disabled={busy || !items.length} onClick={submit}>{localize('批量添加', 'Batch add')}</button></footer>
     </section>
   </div>
 }

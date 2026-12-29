@@ -1,10 +1,9 @@
-import { expect, test } from './fixtures'
+import { expect, test, createTestProject } from './fixtures'
 import { openProjectView } from './openProjectView'
 import { cardFixture } from '../contracts/cardFixture'
 
 test('Backspace from the following list item stops after the image before deleting it', async ({ mainPage }) => {
-  await mainPage.getByRole('button', { name: '添加项目' }).click()
-  await mainPage.getByRole('textbox', { name: '重命名项目' }).press('Enter')
+  await createTestProject(mainPage)
   const boardId = await mainPage.evaluate(async () => {
     const state = await window.api.loadBoards()
     return state.boards.find(board => board.projectId === state.lastProjectId)!.id

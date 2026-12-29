@@ -1,17 +1,26 @@
+import type { TagPlacement } from '../../../shared/types/tag'
+import { MAX_FOCUS_SESSIONS, startUntimed, findFocus, focusItems, switchFocus, finishFocus, filterFocus } from '../../../shared/utils/focusSessions'
+import { toggleFocusClock, focusElapsedMs, minimumFocusMs, qualifiesForFocusCredit } from '../../../shared/utils/focusClock'
+import { homeDocumentId } from '../../../shared/noteHome'
+import { noteSearchHit } from '../domain/noteSearch'
+import { defaultThemeTemplate } from '../domain/themePresets'
 import type { MutableRefObject, Dispatch, SetStateAction } from 'react'
 import { useMemo, useRef } from 'react'
-import type { BoardState, Board, BoardCard, BoardStatus, CardMutationPatch, ChildMode, Project, CardTag, ChildDisplay, DataManagementItem, DataManagementLocateTarget, SearchResult, ThemePalette, SavedTheme, DatabaseInfo, BoardParentDisplay, BoardFilter, TagViewConfig, FocusAllocationTarget } from '../../../shared/types'
-import { DEFAULT_FILTER, INBOX_FILTER, INBOX_BOARD_ID, INBOX_BOARD_TITLE, DEFAULT_THEME_PALETTE, COLORS, FREE_CARD_LIMIT_PER_PROJECT, FREE_PROJECT_LIMIT, NOTES_VIEW_ID, isInboxBoardId, projectInboxBoardId } from '../../../shared/constants'
+import type { FocusSession, BoardState, Board, BoardCard, BoardStatus, CardMutationPatch, ChildMode, Project, CardTag, ChildDisplay, DataManagementRecord, DataManagementLocateTarget, SearchResult, ThemePalette, SavedTheme, DatabaseInfo, BoardParentDisplay, BoardFilter, TagViewConfig, FocusAllocationTarget } from '../../../shared/types'
+import { DEFAULT_FILTER, INBOX_FILTER, INBOX_BOARD_ID, INBOX_BOARD_TITLE, COLORS, FREE_PROJECT_LIMIT, NOTES_VIEW_ID, isInboxBoardId, projectInboxBoardId } from '../../../shared/constants'
 import { normalizeThemePalette, newCard } from '../../../shared/normalizers'
-import { uid, calculateFocusCredit, canUseStructuralParent, countProjectCards, countWorkspaceProjects, countsTowardCardQuota, createRepeatOccurrenceCard, expandRepeatCards, formatFocusDecimal, nextRepeatOccurrence } from '../../../shared/utils'
-import { canAutoReorderForStart, cardTypeOf, effectiveLifecycleOf, lifecycleStatusOf } from '../../../shared/utils/cardModel'
-import { cardFilterStatus, cardStartBlockersFromExecutionContext, dateTimeInputValue, defaultRepeatStartValue, formatScheduleDateTime } from '../domain/cardLifecycle'
+import { uid, formatDuration, canUseStructuralParent, countWorkspaceProjects, formatFocusDecimal } from '../../../shared/utils'
+import { canAutoReorderForStart, cardTypeOf, lifecycleStatusOf } from '../../../shared/utils/cardModel'
+import { cardFilterStatus, cardStartBlockersFromExecutionContext, dateTimeInputValue, defaultRepeatStartValue } from '../domain/cardLifecycle'
 import { boardListDescription, cardCountDescription } from '../domain/deletionImpact'
-import { showAppAlert, showAppChoice, showAppConfirm, showFocusEndConfirm } from '../components/feedback/AppDialogPopover'
+import { showAppAlert, showAppChoice, showAppConfirm, showFocusEndConfirm, showProjectNameDialog } from '../components/feedback/AppDialogPopover'
 import { formatLocalized, localize, localizeGeneratedName } from '../contexts/LanguageContext'
 import { applyCardPatch } from '../../../application/cards/applyCardPatch'
 import { mergeCardPositions, mergeCommittedCards } from '../domain/mergeCommittedCards'
-import { captureWorkspaceGuard, resetWorkspaceWriteCache, workspaceRepository } from '../platform/electronWorkspaceRepository'
+import { noteOf } from '../domain/noteWorkspaceProjection'
+import { createNoteWorkspace } from './noteWorkspace'
+import { createNoteOperations } from './noteOperations'
+import { captureWorkspaceGuard, prepareNoteDeletion, loadNotePath, locateInactiveNote, manageNote, resetWorkspaceWriteCache, workspaceRepository } from '../platform/electronWorkspaceRepository'
 import { syncService } from '../platform/electronSyncService'
 import { cardMutationPatchBetween } from '../domain/cardMutationPatch'
 import { boardMutationPatchBetween } from '../domain/boardMutationPatch'
@@ -20,7 +29,7 @@ const MAX_CARD_HIERARCHY_DEPTH = 20
 let dataManagementLocateRequestId = 0
 const RECURRENCE_EXPANSION_KEYS = new Set<keyof BoardCard>([
   'status', 'executionStatus', 'repeatEnabled', 'repeatPaused', 'repeatPausedAt',
-  'repeatInterval', 'repeatUnit', 'repeatStart', 'repeatWeekdays', 'repeatMonthDays',
+  'repeatInterval', 'repeatUnit', 'repeatStart', 'repeatWeekdays', 'repeatMonthDays', 'repeatPolicy',
   'repeatAutoAbandonEnabled', 'repeatAutoAbandonAfter', 'repeatDueEnabled',
   'repeatDueInterval', 'repeatDueUnit', 'repeatCycleInterval', 'repeatCycleUnit'
 ])
@@ -29,6 +38,9 @@ const QUERY_CARD_DIRECT_PATCH_KEYS = new Set<keyof BoardCard>([
 ])
 
 export interface BoardAppOperationsCtx {
+  focusDisplayName?: string
+  directFocusSwitch?: boolean
+  countUp: boolean
   state: BoardState | null
   setState: Dispatch<SetStateAction<BoardState | null>>
   purchaseStatus: PurchaseStatus
@@ -37,6 +49,7 @@ export interface BoardAppOperationsCtx {
   activeTags: CardTag[]
   activeTagViewConfig: TagViewConfig | undefined
   allCards: BoardCard[]
+  noteEntriesById: ReadonlyMap<string, import('../../../shared/types/note').NoteEntry>
   cardsById: Map<string, BoardCard>
   boardsById: Map<string, Board>
   boardIdByCardId: Map<string, string>
@@ -46,14 +59,13 @@ export interface BoardAppOperationsCtx {
   dragCardId: string | null
   dragCardTargetId: string | null
   dragCardTargetBoardId: string | null
-  themeEditor: { themeId: string | null; previousActiveThemeId: string; previousDraft: ThemePalette } | null
+  themeEditor: { themeId: string | null; draft: ThemePalette; comparing: boolean } | null
   editingCard: BoardCard | null
   editingBoard: { id: string | null; title: string } | null
   setEditingCard: Dispatch<SetStateAction<BoardCard | null>>
   setEditingCardAnchor: Dispatch<SetStateAction<DOMRect | null>>
   setEditingBoard: Dispatch<SetStateAction<{ id: string | null; title: string } | null>>
-  setInlineEditingCardField: Dispatch<SetStateAction<'title' | 'content'>>
-  setInlineEditingCardId: Dispatch<SetStateAction<string | null>>
+  requestInlineEdit: (id: string, field: 'title' | 'content') => void
   setInlineEditingBoardId: Dispatch<SetStateAction<string | null>>
   setCollapsed: Dispatch<SetStateAction<Set<string>>>
   setChildDisplaySelections: Dispatch<SetStateAction<Record<string, ChildDisplay>>>
@@ -71,15 +83,15 @@ export interface BoardAppOperationsCtx {
   setStorageSwitching: Dispatch<SetStateAction<boolean>>
   setView: Dispatch<SetStateAction<'boards' | 'inbox' | 'now' | 'flagged' | 'overdue' | 'habits' | 'tags' | 'statistics' | 'settings'>>
   setBoardDisplaySelections: Dispatch<SetStateAction<Record<string, BoardParentDisplay>>>
-  setThemeEditor: Dispatch<SetStateAction<{ themeId: string | null; previousActiveThemeId: string; previousDraft: ThemePalette } | null>>
+  setThemeEditor: Dispatch<SetStateAction<{ themeId: string | null; draft: ThemePalette; comparing: boolean } | null>>
   setSearchOpen: Dispatch<SetStateAction<boolean>>
   setLocatedSearchResult: Dispatch<SetStateAction<{ type: SearchResult['type']; id: string; returnable?: boolean } | null>>
   locateDataManagementResult: (target: DataManagementLocateTarget) => void
   onCardStatusChanged: (cardId: string, previousStatus: keyof BoardFilter) => void
   /** Invalidate only direct-child page cursors affected by a hierarchy edit. */
   onCardHierarchyChanged: (parentIds: Array<string | null | undefined>) => void
-  clearOperationHistory: () => void
-  markSnapshotIgnoredNext: () => void
+  clearOperationHistory: (detach?: boolean) => void
+  setSilentState: React.Dispatch<React.SetStateAction<BoardState | null>>
   showNotice: (message: string) => void
   showCardCompletionNotice: (message: string) => void
   showImportantNotice: (message: string) => void
@@ -104,15 +116,17 @@ export interface BoardAppOperations {
     availableAt?: string | null,
     initialPatch?: Partial<Pick<BoardCard, 'title' | 'titleAutoGenerated' | 'content' | 'cardType' | 'isDirectory' | 'dueAt' | 'status' | 'executionStatus' | 'statusChangedAt' | 'flagged' | 'tagIds' | 'sourceNoteId' | 'sourceNoteBlockId'>>,
     onCreated?: (card: BoardCard | null) => void,
-    options?: { autoEditTitle?: boolean; deferPersistence?: boolean }
+    options?: { autoEditTitle?: boolean }
   ) => string
-  convertCardKind: (cardId: string, type: BoardCard['kind'] | 'directory') => Promise<void>
-  addCardsBatch: (boardId: string, parentId: string | null, items: Array<{ title: string; content: string }>, kind?: BoardCard['kind']) => number
+  makeDirectory: (cardId: string) => Promise<void>
+  notes: ReturnType<typeof createNoteOperations>
+  addCardsBatch: (boardId: string, parentId: string | null, items: Array<{ title: string; content: string }>) => number
   openCardEditor: (card: BoardCard, anchor: DOMRect, intent?: 'manage' | 'content') => void
   closeCardEditor: () => void
   addBoard: () => void
   addInboxCard: () => void
   saveBoard: () => void
+  requestAddProject: () => Promise<string | null>
   addProject: (titleValue: string, autoGenerated?: boolean) => string | null
   selectActiveProject: (projectId: string) => void
   renameProject: (projectId: string, titleValue: string) => void
@@ -125,15 +139,13 @@ export interface BoardAppOperations {
   finishBoardDrag: () => void
   setBoardStatus: (boardId: string, status: BoardStatus) => void
   restoreProject: (projectId: string) => void
-  restoreCard: (cardId: string) => void
-  restoreTag: (tagId: string) => void
-  permanentlyDelete: (type: DataManagementItem['type'], id: string) => void
+  permanentlyDelete: (record: DataManagementRecord) => Promise<void>
   toggleCollapse: (cardId: string) => void
   setChildDisplaySelection: (cardId: string, display: ChildDisplay) => void
   addTag: (parentId: string | null, titleValue: string, autoGenerated?: boolean) => string | null
   renameTag: (tagId: string, titleValue: string) => void
   deleteTag: (tagId: string) => Promise<void>
-  reorderTags: (draggedId: string, targetId: string) => void
+  reorderTags: (draggedId: string, targetId: string, placement: TagPlacement) => void
   confirmCardCanStart: (cardId: string) => Promise<{ allowed: boolean; forceTimeIds: Set<string> }>
   cycleCardStatus: (card: BoardCard) => Promise<void>
   moveCard: (cardId: string, targetBoardId: string, beforeId?: string | null, targetParentId?: string | null) => Promise<boolean>
@@ -141,16 +153,17 @@ export interface BoardAppOperations {
   moveCardInTagView: (cardId: string, targetBoardId: string) => Promise<void>
   startCardDrag: (cardId: string | null) => void
   previewCardPosition: (targetBoardId: string, beforeId?: string | null) => void
-  startFocus: (cardId: string) => Promise<void>
+  startFocus: (cardId: string, options?: CardFocusOptions) => Promise<void>
   startBoardFocus: (boardId: string) => void
   startProjectFocus: (projectId: string) => void
   startGlobalFocus: (durationMinutes?: number) => void
   pauseFocus: () => void
-  stopFocus: () => Promise<void>
+  stopFocus: (item?: FocusSession, discard?: boolean) => Promise<boolean>
   selectDatabase: (mode: 'create' | 'choose' | 'default' | 'delete', value?: string, parentDirectory?: string) => Promise<DatabaseInfo | null>
   locateCardInProject: (cardId: string, knownBoardId?: string, returnable?: boolean) => void
+  locateStatisticsTask: (id: string, visible: () => boolean) => Promise<boolean>
   openSearchResult: (result: SearchResult, loadedBoard?: Board, returnable?: boolean) => void
-  openThemeEditor: (themeId: string | null) => void
+  openThemeEditor: (themeId: string | null, copyId?: string) => void
   updateThemeEditorPalette: (palette: ThemePalette) => void
   cancelThemeEditor: () => void
   saveThemeEditor: (titleValue: string) => void
@@ -185,7 +198,9 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
   const reconcileCardFromStorage = async (cardId: string, removeIfMissing = false): Promise<void> => {
     const active = captureWorkspaceGuard()
     try {
-      const context = await workspaceRepository.loadCardContext(cardId)
+      const resident = ctx.cardsById.get(cardId)
+      const context = !removeIfMissing && resident && cardTypeOf(resident) === 'note'
+        ? await loadNotePath(cardId) : await workspaceRepository.loadCardContext(cardId)
       const authoritative = context?.board.cards.find((card) => card.id === cardId)
       ctx.setState((current) => {
         if (!current || !active()) return current
@@ -221,15 +236,20 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       if (!active()) return false
       applyAuthoritativeCard(result.card)
       if (result.status === 'conflict') {
-        ctx.showImportantNotice(localize('这张卡片已在其他位置更新，已重新载入最新内容，请再次操作。', 'This card changed elsewhere. The latest version was loaded; please try again.'))
+        ctx.showImportantNotice(cardTypeOf(card) === 'note'
+          ? localize('笔记版本冲突，已加载最新内容，请核对后重试。', 'Note version conflict. Review the latest content and retry.')
+          : localize('这张卡片已在其他位置更新，已重新载入最新内容，请再次操作。', 'This card changed elsewhere. The latest version was loaded; please try again.'))
         return false
       }
       return true
     } catch (error) {
       if (!active()) return false
+      if (showEarlyCompletionLimit(error)) return false
       console.error('保存卡片字段失败', error)
       await reconcileCardFromStorage(card.id)
-      ctx.showImportantNotice(localize('卡片保存失败，请重试', 'The card could not be saved. Please try again.'))
+      ctx.showImportantNotice(cardTypeOf(card) === 'note'
+        ? localize('笔记信息未保存，请重试。', 'Could not save note details. Please try again.')
+        : localize('卡片保存失败，请重试', 'The card could not be saved. Please try again.'))
       return false
     }
   }
@@ -290,6 +310,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       return true
     } catch (error) {
       if (!active()) return false
+      if (showEarlyCompletionLimit(error)) return false
       await Promise.all(updates.map(({ before }) => reconcileCardFromStorage(before.id)))
       await Promise.all(created.map((card) => reconcileCardFromStorage(card.id, true)))
       await Promise.all((options.deletedIds || []).map((id) => reconcileCardFromStorage(id, true)))
@@ -301,44 +322,6 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
 
   function projectQuotaNotice(): void {
     ctx.showImportantNotice(formatLocalized('免费版每个工作空间最多允许 {limit} 个项目，请购买专业版后继续。', 'The free edition allows up to {limit} projects per workspace. Upgrade to Pro to add more.', { limit: FREE_PROJECT_LIMIT }))
-  }
-
-  function cardQuotaNotice(): void {
-    ctx.showImportantNotice(formatLocalized('免费版每个项目最多允许 {limit} 张卡片，请购买专业版后继续。', 'The free edition allows up to {limit} cards per project. Upgrade to Pro to add more.', { limit: FREE_CARD_LIMIT_PER_PROJECT }))
-  }
-
-  function hasCardCapacity(state: BoardState, projectId: string, amount = 1): boolean {
-    return ctx.purchaseStatus.isPro || countProjectCards(state, projectId) + amount <= FREE_CARD_LIMIT_PER_PROJECT
-  }
-
-  function resumeBoardRepeatSchedules(board: Board, pausedAtValue: string | null, resumedAt: Date): Board {
-    if (!pausedAtValue) return board
-    const pausedAt = new Date(pausedAtValue)
-    if (!Number.isFinite(pausedAt.getTime())) return board
-    const cardsById = new Map(board.cards.map((card) => [card.id, card]))
-    const roots = board.cards.filter((card) => card.repeatEnabled && !card.repeatPaused
-      && card.status === 'in_progress' && effectiveLifecycleOf(card, cardsById) === 'normal')
-    if (!roots.length) return board
-    const rootIds = new Set(roots.map((root) => root.id))
-    const resumedTime = resumedAt.getTime()
-    const pausedTime = pausedAt.getTime()
-    const nextStarts = new Map<string, string>()
-    for (const root of roots) {
-      const anchor = new Date(root.repeatStart || root.dueAt || root.createdAt)
-      if (!Number.isFinite(anchor.getTime())) continue
-      nextStarts.set(root.id, dateTimeInputValue(nextRepeatOccurrence(root, anchor, resumedAt)))
-    }
-    const updatedAt = resumedAt.toISOString()
-    return {
-      ...board,
-      cards: board.cards
-        .filter((card) => !(card.repeatInstance && card.parentId && rootIds.has(card.parentId)
-          && card.status === 'in_progress' && card.triggerAt
-          && new Date(card.triggerAt).getTime() > pausedTime && new Date(card.triggerAt).getTime() <= resumedTime))
-        .map((card) => nextStarts.has(card.id)
-          ? { ...card, repeatStart: nextStarts.get(card.id) as string, dueAt: null, updatedAt }
-          : card)
-    }
   }
 
   function updateBoard(boardId: string, updater: (board: Board) => Board): void {
@@ -388,8 +371,6 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     const active = captureWorkspaceGuard()
     void workspaceRepository.patchDisplaySettings({ boardHeight }).then(() => {
       if (!active()) return
-      ctx.clearOperationHistory()
-      ctx.markSnapshotIgnoredNext()
       ctx.setState(current => current && active() ? {
         ...current, displaySettings: { ...current.displaySettings, boardHeight }
       } : current)
@@ -397,31 +378,13 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     }).catch((error) => console.error('保存看板高度设置失败', error))
   }
 
-  function canEndRepeatInstanceEarly(state: BoardState, card: BoardCard, nextStatus: BoardCard['status']): boolean {
-    if ((nextStatus !== 'done' && nextStatus !== 'staged' && nextStatus !== 'abandoned')
-      || card.status === 'done' || card.status === 'staged' || card.status === 'abandoned' || !card.parentId || !card.triggerAt) return true
-    const dueTime = new Date(card.triggerAt).getTime()
-    const now = Date.now()
-    if (!Number.isFinite(dueTime) || dueTime <= now) return true
-    const boardCards = state.boards.find((board) => board.id === card.boardId)?.cards || []
-    const parent = boardCards.find((candidate) => candidate.id === card.parentId)
-    if (!parent?.repeatEnabled) return true
-    const limit = state.scheduleSettings.repeatEarlyCompletionLimit
-    const earlyEndedCount = boardCards.filter((candidate) =>
-      candidate.parentId === parent.id
-      && (candidate.status === 'done' || candidate.status === 'staged' || candidate.status === 'abandoned')
-      && Boolean(candidate.triggerAt && new Date(candidate.triggerAt).getTime() > now)
-    ).length
-    if (earlyEndedCount < limit) return true
-    void showAppAlert({
-      title: localize('无法提前结束重复卡片', 'Cannot end recurring card early'),
-      message: formatLocalized(
-        '重复卡片“{card}”最多允许提前完成、暂停或移至“将来某时” {limit} 个未来实例。\n\n当前已达到上限，请等待下一个实例时间到达，或前往“设置 → 卡片 → 重复卡片设置”调整允许数量。\n\n本实例时间：{time}',
-        'Recurring card “{card}” allows at most {limit} future instance(s) to be completed, paused, or moved to Someday early.\n\nThe limit has been reached. Wait for the next instance or adjust it in Settings → Cards → Recurring card settings.\n\nInstance time: {time}',
-        { card: localizeGeneratedName(parent.title || '无标题', parent.titleAutoGenerated), limit, time: formatScheduleDateTime(card.triggerAt) }
-      )
-    })
-    return false
+  function showEarlyCompletionLimit(error: unknown): boolean {
+    if (!(error instanceof Error) || !error.message.includes('EARLY_COMPLETION_LIMIT')) return false
+    ctx.showImportantNotice(localize(
+      '已达到提前结束重复卡片的上限。请等待下个实例，或在设置中调整允许数量。',
+      'The early completion limit has been reached. Wait for the next occurrence or adjust the limit in Settings.'
+    ))
+    return true
   }
 
   function completeRepeatOccurrence(rootId: string, dueAt: string): void {
@@ -431,39 +394,42 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     const board = ctx.state.boards.find((candidate) => candidate.cards.some((card) => card.id === rootId))
     const root = board?.cards.find((card) => card.id === rootId)
     if (!board || !root?.repeatEnabled) return
-    const normalizedDueAt = dateTimeInputValue(occurrenceTime)
-    const existing = board.cards.find((card) => card.parentId === rootId && card.triggerAt
-      && dateTimeInputValue(new Date(card.triggerAt)) === normalizedDueAt)
-    if (existing) {
-      if (existing.status !== 'done') updateCard(existing.id, { status: 'done' })
-      return
-    }
-    const maxSort = board.cards.reduce((maximum, card) => Math.max(maximum, Number(card.sort) || 0), 0)
-    const candidate = createRepeatOccurrenceCard(root, occurrenceTime, maxSort + 1)
-    if (!canEndRepeatInstanceEarly(ctx.state, candidate, 'done')) return
-    const updatedAt = new Date().toISOString()
-    const completed = { ...candidate, status: 'done' as const, updatedAt }
-    const current = ctx.state
-    const alreadyExists = current.boards.some((currentBoard) => currentBoard.cards.some((card) =>
-        card.parentId === rootId && card.triggerAt && dateTimeInputValue(new Date(card.triggerAt)) === normalizedDueAt))
-    if (alreadyExists) return
-    const boards = current.boards.map((currentBoard) => currentBoard.id === board.id
-      ? { ...currentBoard, cards: [...currentBoard.cards, completed] }
-      : currentBoard)
-    const result = expandRepeatCards({ ...current, boards })
-    const beforeCardsById = new Map(board.cards.map((card) => [card.id, card]))
-    const changedCards = (result.boards.find((candidateBoard) => candidateBoard.id === board.id)?.cards || [])
-      .filter((card) => beforeCardsById.get(card.id) !== card)
-    void persistChangedCards(beforeCardsById, changedCards, '保存重复卡片失败', () => {
+    const active = captureWorkspaceGuard()
+    void workspaceRepository.applyCardMutationBatch({
+      patches: [], creates: [],
+      completeOccurrence: { ruleId: root.id, expectedVersion: root.recordVersion ?? 1, triggerAt: occurrenceTime.toISOString() }
+    }).then(({ cards }) => {
+      if (!active() || !cards.length) return
+      ctx.setState(current => current && active() ? {
+        ...current, boards: mergeCommittedCards(current.boards, cards, [], () => board.id)
+      } : current)
       ctx.showCardCompletionNotice(formatLocalized('“{card}”卡片已完成', 'Card “{card}” completed', {
-        card: localizeGeneratedName(completed.title || '无标题', completed.titleAutoGenerated)
+        card: localizeGeneratedName(cards[0].title || '无标题', cards[0].titleAutoGenerated)
       }))
+    }).catch(error => {
+      if (active() && !showEarlyCompletionLimit(error)) ctx.showImportantNotice(localize('请检查重复规则和提前完成上限，刷新后重试。', 'Check the schedule and early completion limit, then refresh and retry.'))
     })
   }
 
-  async function updateCard(cardId: string, patch: Partial<BoardCard>, sourceCard?: BoardCard): Promise<boolean> {
+  const notes = createNoteOperations(createNoteWorkspace(ctx, {
+    applyAuthoritativeCard, reconcileCardFromStorage,
+    renameDirectory: (item, title) => persistCardPatch(item, { title, titleAutoGenerated: false }),
+    moveItem: moveCard, maxDepth: MAX_CARD_HIERARCHY_DEPTH
+  }))
+
+  async function updateCard(cardId: string, patch: Partial<BoardCard>, sourceCard?: BoardCard,
+    completionSnapshot?: NonNullable<Awaited<ReturnType<typeof loadExecutionSnapshot>>>): Promise<boolean> {
     const active = captureWorkspaceGuard()
     const residentCard = ctx.cardsById.get(cardId)
+    if (residentCard && cardTypeOf(residentCard) === 'directory' && (patch.status === 'deleted' || patch.lifecycleStatus === 'deleted')) {
+      try {
+        await prepareNoteDeletion(homeDocumentId('directory', cardId))
+        if (!active()) return false
+      } catch {
+        if (active()) ctx.showImportantNotice(localize('目录正文尚未保存，请保存后再删除。', 'Save the directory content before deleting it.'))
+        return false
+      }
+    }
     const submittedCard = sourceCard?.id === cardId ? sourceCard : undefined
     let currentCard = submittedCard && (!residentCard
       || (submittedCard.recordVersion || 0) > (residentCard.recordVersion || 0))
@@ -479,15 +445,26 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       }, true)
     }
     const keys = Object.keys(patch) as Array<keyof BoardCard>
+    const titleNote = typeof patch.title === 'string' ? noteOf(currentCard ?? null) : null
+    if (titleNote && typeof patch.title === 'string'
+      && keys.every(key => key === 'title' || key === 'titleAutoGenerated')) {
+      return notes.rename(cardId, patch.title, titleNote)
+    }
     if (!residentCard && currentCard) {
       const queryCard = currentCard
       if (keys.length > 0 && keys.every((key) => QUERY_CARD_DIRECT_PATCH_KEYS.has(key))) {
         if (keys.length === 1 && keys[0] === 'content' && typeof patch.content === 'string') {
-          void workspaceRepository.saveCardContent(cardId, patch.content).then(applyAuthoritativeCard).catch((error) => {
+          try {
+            const saved = await workspaceRepository.saveCardContent(cardId, patch.content)
+            if (!active()) return false
+            applyAuthoritativeCard(saved)
+            return true
+          } catch (error) {
+            if (!active()) return false
             console.error('保存查询卡片内容失败', error)
             ctx.showImportantNotice(localize('卡片内容保存失败，请重试', 'The card content could not be saved. Please try again.'))
-          })
-          return true
+            return false
+          }
         }
         if ('content' in patch) return false
         const directPatch: CardMutationPatch = {}
@@ -509,7 +486,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     // the row since the query was loaded. Refresh exactly this entity before
     // status, recurrence, hierarchy, or lifecycle work and let versioned
     // persistence protect resident entities from later concurrent changes.
-    const changingRule = patch.repeatEnabled !== undefined
+    const changingRule = patch.repeatEnabled !== undefined || keys.some(key => key.startsWith('repeat'))
     if (!residentCard || changingRule) {
       try {
         const latest = (await workspaceRepository.loadCardEntities([cardId]))[0]
@@ -534,11 +511,18 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
         return false
       }
     }
+    const note = noteOf(currentCard ?? null)
+    if (note) {
+      if (patch.status === 'deleted') return notes.remove(note)
+      if (patch.status && keys.every(key => ['status', 'executionStatus', 'startedAt', 'statusChangedAt'].includes(key))) {
+        return notes.setStatus(note, patch.status === 'abandoned' ? 'paused' : patch.status)
+      }
+    }
     const disablingRepeat = currentCard?.repeatEnabled === true && patch.repeatEnabled === false
     // Ordinary edits on a rule/instance (especially title and content) are
     // single-entity writes. Treating every rule edit as a recurrence change
     // needlessly expands the rule and turns one autosave into a fragile batch.
-    const shouldExpandRepeats = Boolean((currentCard?.repeatEnabled || patch.repeatEnabled === true)
+    const changesRepeatSchedule = Boolean((currentCard?.repeatEnabled || patch.repeatEnabled === true)
       && keys.some((key) => RECURRENCE_EXPANSION_KEYS.has(key)))
     const nextAvailableAt = patch.availableAt === undefined ? currentCard?.availableAt : patch.availableAt
     const nextDueAt = patch.dueAt === undefined ? currentCard?.dueAt : patch.dueAt
@@ -546,7 +530,6 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       void showAppAlert({ title: localize('时间设置无效', 'Invalid time settings'), message: localize('截止时间不能早于开始时间。', 'The due time cannot be earlier than the start time.') })
       return false
     }
-    if (ctx.state && currentCard && patch.status && !canEndRepeatInstanceEarly(ctx.state, currentCard, patch.status)) return false
     const completingCard = Boolean(ctx.state && currentCard && currentCard.status !== 'done' && patch.status === 'done')
     const parentCompletionCandidatePromise = completingCard && currentCard?.parentId
       ? (async (): Promise<BoardCard | null> => {
@@ -567,7 +550,12 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     if (completingCard && currentCard) {
       let unfinishedCount = 0
       try {
-        unfinishedCount = (await workspaceRepository.loadCardHierarchySummary(currentCard.id)).unfinishedDescendantCount
+        // The single-card execution read already includes the exact recursive
+        // summary, even for unloaded children. Other entry points still read it.
+        const hierarchy = completionSnapshot?.card.id === currentCard.id
+          && completionSnapshot.card.recordVersion === currentCard.recordVersion
+          ? completionSnapshot.context.hierarchy : undefined
+        unfinishedCount = (hierarchy ?? await workspaceRepository.loadCardHierarchySummary(currentCard.id)).unfinishedDescendantCount
       } catch (error) {
         console.error('读取子卡片状态失败', error)
         ctx.showImportantNotice(localize('暂时无法确认全部子卡片状态，请重试。', 'The complete subcard state could not be checked. Please try again.'))
@@ -587,6 +575,11 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     // Started before the descendant confirmation above, so the two exact
     // SQLite summaries overlap rather than adding two serial waits.
     const completedParentCandidate = await parentCompletionCandidatePromise
+    if (!active()) return false
+    const unfinished = findFocus(ctx.state?.focus, cardId)
+    if (unfinished && (patch.status === 'deleted' || patch.lifecycleStatus === 'deleted')) {
+      if (!await stopFocus(unfinished) || !active()) return false
+    }
     let current = ctx.state
     if (!current) return false
     // A database-backed page owns a bounded query cache rather than a full
@@ -629,7 +622,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
           }
         }
       }
-      const next = { ...current, boards: current.boards.map((board) => {
+      const result = { ...current, boards: current.boards.map((board) => {
         if (board.id !== currentCard?.boardId) return board
         let cards = board.cards.map((card) => {
           if (disablingRepeat && card.parentId === cardId && (card.triggerAt || card.dueAt) && !card.repeatInstance) {
@@ -643,7 +636,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
           if (next.repeatEnabled) {
             next.availableAt = null
             next.dueAt = null
-            if (card.repeatEnabled !== true) {
+            if (card.repeatEnabled !== true && patch.repeatPaused !== true) {
               next.repeatPaused = false
               next.repeatPausedAt = null
             }
@@ -660,15 +653,14 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
           }
           if (patch.status === 'in_progress' && card.status !== 'in_progress') {
             next.startedAt = updatedAt
-            if (next.repeatEnabled) next.repeatStart = defaultRepeatStartValue(
+            if (next.repeatEnabled && !patch.repeatStart) next.repeatStart = defaultRepeatStartValue(
               next.repeatUnit, current.scheduleSettings.repeatDefaultStartTime, current.scheduleSettings.repeatHourlyStartMinute
             )
           }
           return next
         })
         return { ...board, cards }
-      }), focus: current.focus && (current.focus.targetType || 'card') === 'card' && deletedBranchIds.has(current.focus.cardId) ? null : current.focus }
-      const result = shouldExpandRepeats ? expandRepeatCards(next) : next
+      }), focus: filterFocus(current.focus, f => (f.targetType || 'card') === 'card' && deletedBranchIds.has(f.cardId)) }
       const beforeBoard = current.boards.find((board) => board.id === currentCard?.boardId)
       const afterBoard = result.boards.find((board) => board.id === currentCard?.boardId)
       const beforeCardsById = new Map((beforeBoard?.cards || []).map((card) => [card.id, card]))
@@ -678,9 +670,9 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
         'title', 'titleAutoGenerated', 'status', 'executionStatus', 'lifecycleStatus', 'statusBeforeDelete',
         'statusChangedAt', 'flagged', 'dueAt', 'availableAt', 'startedAt', 'tagIds'
       ])
-      const contentMutation = Boolean(changedCard && changedCards.length === 1 && !shouldExpandRepeats
+      const contentMutation = Boolean(changedCard && changedCards.length === 1 && !changesRepeatSchedule
         && patch.status !== 'deleted' && Object.keys(patch).every((key) => key === 'content'))
-      const narrowMutation = Boolean(changedCard && changedCards.length === 1 && !shouldExpandRepeats
+      const narrowMutation = Boolean(changedCard && changedCards.length === 1 && !changesRepeatSchedule
         && patch.status !== 'deleted'
         && Object.keys(patch).every((key) => narrowKeys.has(key as keyof BoardCard)))
       if (changedCard && contentMutation) {
@@ -701,22 +693,20 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
         }
         if (!await persistCardPatch(currentCard!, persistedPatch)) return false
       } else {
-        const saved = await persistChangedCards(beforeCardsById, changedCards, '保存卡片失败', () => {
-          if (deletedBranchIds.size) ctx.setState(latest => latest?.focus && (latest.focus.targetType || 'card') === 'card'
-            && deletedBranchIds.has(latest.focus.cardId) ? { ...latest, focus: null } : latest)
+        const afterSave = () => {
+          if (deletedBranchIds.size) ctx.setState(latest => latest?.focus ? { ...latest,
+            focus: filterFocus(latest.focus, f => (f.targetType || 'card') === 'card' && deletedBranchIds.has(f.cardId)) } : latest)
           if (patch.status === 'deleted' && changedCard) {
             ctx.showCardCompletionNotice(formatLocalized('卡片“{card}”已删除', 'Card “{card}” was deleted', {
               card: localizeGeneratedName(changedCard.title || '无标题', changedCard.titleAutoGenerated)
             }))
           }
-        })
-        if (!saved) return false
+        }
+        if (!await persistChangedCards(beforeCardsById, changedCards, '保存卡片失败', afterSave)) return false
       }
       if (patch.status === 'deleted') ctx.onCardHierarchyChanged([currentCard?.parentId, cardId])
       if (completingCard && changedCard) {
-        ctx.showCardCompletionNotice(formatLocalized('“{card}”卡片已完成', 'Card “{card}” completed', {
-          card: localizeGeneratedName(changedCard.title || '无标题', changedCard.titleAutoGenerated)
-        }))
+        await notifyCardCompleted(changedCard, unfinished, active)
       }
       if (completedParentCandidate) {
         const choice = await showAppChoice({
@@ -734,34 +724,39 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     return true
   }
 
-  function setRepeatPaused(cardId: string, paused: boolean, changedAt = new Date()): void {
-    const updatedAt = changedAt.toISOString()
-    const targetBoardId = ctx.boardIdByCardId.get(cardId)
-    const current = ctx.state
-    if (!current) return
-      const next = {
-        ...current,
-        boards: current.boards.map((board) => {
-          if (board.id !== targetBoardId) return board
-          return { ...board, cards: board.cards.map((card) => {
-            if (card.id !== cardId || !card.repeatEnabled || card.repeatPaused === paused) return card
-            if (paused) return { ...card, repeatPaused: true, repeatPausedAt: updatedAt,
-              status: 'abandoned' as const, executionStatus: 'paused' as const, updatedAt }
-            const anchor = new Date(card.repeatStart || card.createdAt)
-            const repeatStart = Number.isFinite(anchor.getTime())
-              ? dateTimeInputValue(nextRepeatOccurrence(card, anchor, changedAt))
-              : defaultRepeatStartValue(card.repeatUnit, current.scheduleSettings.repeatDefaultStartTime, current.scheduleSettings.repeatHourlyStartMinute, changedAt)
-            return { ...card, repeatPaused: false, repeatPausedAt: null, repeatStart,
-              status: 'in_progress' as const, executionStatus: 'in_progress' as const, startedAt: updatedAt, updatedAt }
-          }) }
+  async function notifyCardCompleted(changedCard: BoardCard, unfinished: FocusSession | undefined, active: () => boolean): Promise<void> {
+    if (!active()) return
+    const cardId = changedCard.id
+    const card = localizeGeneratedName(changedCard.title || '无标题', changedCard.titleAutoGenerated)
+    if (!unfinished) {
+      ctx.showCardCompletionNotice(formatLocalized('“{card}”卡片已完成', 'Card “{card}” completed', { card }))
+    } else {
+      const outcome = await workspaceRepository.finishCompletedCardFocus(cardId, unfinished.sessionId, unfinished.endsAt)
+        .catch(() => 'stale' as const)
+      if (!active()) return
+      if (outcome === 'stale') {
+        ctx.showImportantNotice(localize('卡片已完成，未能确认推进已结束，请检查推进列表。', 'Card completed. Check the focus list to confirm the session ended.'))
+      } else {
+        ctx.setSilentState(latest => {
+          const session = findFocus(latest?.focus, cardId)
+          if (!latest || !session || session.sessionId !== unfinished.sessionId || session.endsAt !== unfinished.endsAt) return latest
+          return { ...latest, focus: finishFocus(latest.focus, session) }
         })
+        ctx.showCardCompletionNotice(outcome === 'short'
+          ? formatLocalized('“{card}”已完成，推进已结束。未满 1 分钟，不计入统计。', '“{card}” completed. Focus ended. Sessions under one minute do not count.', { card })
+          : formatLocalized('“{card}”已完成，推进已结束并记录。', '“{card}” completed. Focus ended and was recorded.', { card }))
       }
-      const result = paused ? next : expandRepeatCards(next, changedAt, targetBoardId ? new Set([targetBoardId]) : undefined)
-      const beforeBoard = current.boards.find((board) => board.id === targetBoardId)
-      const afterBoard = result.boards.find((board) => board.id === targetBoardId)
-      const beforeCardsById = new Map((beforeBoard?.cards || []).map((card) => [card.id, card]))
-      const changedCards = (afterBoard?.cards || []).filter((card) => beforeCardsById.get(card.id) !== card)
-      void persistChangedCards(beforeCardsById, changedCards, '保存重复实例失败')
+    }
+  }
+
+  function setRepeatPaused(cardId: string, paused: boolean, changedAt = new Date()): void {
+    const card = ctx.cardsById.get(cardId)
+    if (!card?.repeatEnabled || card.repeatPaused === paused) return
+    const timestamp = changedAt.toISOString()
+    const updated: BoardCard = paused
+      ? { ...card, repeatPaused: true, repeatPausedAt: timestamp, status: 'abandoned', executionStatus: 'paused', updatedAt: timestamp }
+      : { ...card, repeatPaused: false, repeatPausedAt: null, status: 'in_progress', executionStatus: 'in_progress', startedAt: timestamp, updatedAt: timestamp }
+    void persistChangedCards(new Map([[cardId, card]]), [updated], '保存重复实例失败')
   }
 
   function openNewCard(
@@ -772,18 +767,31 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     availableAt: string | null = null,
     initialPatch: Partial<Pick<BoardCard, 'title' | 'titleAutoGenerated' | 'content' | 'cardType' | 'isDirectory' | 'dueAt' | 'status' | 'executionStatus' | 'statusChangedAt' | 'flagged' | 'tagIds' | 'sourceNoteId' | 'sourceNoteBlockId'>> = {},
     onCreated?: (card: BoardCard | null) => void,
-    options: { autoEditTitle?: boolean; deferPersistence?: boolean } = {}
+    options: { autoEditTitle?: boolean } = {}
   ): string {
+    if (kind === 'note') return notes.create(boardId, parentId, beforeCardId)
+    const requestInlineEdit = ctx.requestInlineEdit
     const targetBoard = ctx.state?.boards.find((board) => board.id === boardId)
     if (!targetBoard) return parentId || ''
-    if (ctx.state && targetBoard && boardId !== INBOX_BOARD_ID && !hasCardCapacity(ctx.state, targetBoard.projectId)) {
-      cardQuotaNotice()
-      return parentId || ''
-    }
     const siblings = targetBoard.cards
       .filter((item) => item.parentId === parentId)
       .sort((left, right) => left.sort - right.sort || left.id.localeCompare(right.id))
     const beforeIndex = beforeCardId ? siblings.findIndex((item) => item.id === beforeCardId) : -1
+    // A redundant filter patch still produces an IPC change notification.
+    // Only reveal hidden statuses, keeping a real change in the creation transaction.
+    const filter = targetBoard.filter.waiting && targetBoard.filter.in_progress
+      ? null : { ...targetBoard.filter, waiting: true, in_progress: true }
+    const boards = filter ? [{ boardId, patch: { filter } }] : undefined
+    const revealInbox = !parentId && isInboxBoardId(boardId) && !ctx.state?.inboxSettings.in_progress
+    const applyVisibility = (): void => {
+      if (!filter && !revealInbox) return
+      ctx.setState(current => current ? {
+        ...current,
+        inboxSettings: revealInbox ? { ...current.inboxSettings, in_progress: true } : current.inboxSettings,
+        boards: filter ? current.boards.map(board => board.id === boardId
+          ? { ...board, filter: { ...board.filter, waiting: true, in_progress: true } } : board) : current.boards
+      } : current)
+    }
     const insertionSort = beforeIndex >= 0
       ? beforeIndex === 0
         ? siblings[0].sort - 1
@@ -806,7 +814,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
         ))
         return parentId
       }
-      const childType = initialPatch.cardType === 'directory' ? 'directory' : kind === 'note' ? 'note' : 'task'
+      const childType = initialPatch.cardType === 'directory' ? 'directory' : 'task'
       if (!canUseStructuralParent(parent, childType)) {
         ctx.showImportantNotice(childType === 'directory'
           ? localize('目录只能放在看板根级或其他目录下面。', 'Directories can only be placed at the kanban root or under another directory.')
@@ -830,14 +838,9 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
         return parentId
       }
       const card = { ...newCard(boardId, parentId, kind), title: '未命名', titleAutoGenerated: true, ...initialPatch, availableAt, sort: insertionSort }
-      const nextBoard = { ...targetBoard, filter: { ...targetBoard.filter, waiting: true, in_progress: true }, cards: [...targetBoard.cards, card] }
-      if (options.deferPersistence) {
-        onCreated?.(card)
-        return card.id
-      }
       void workspaceRepository.applyWorkspaceMutationBatch({
         cards: { patches: [], creates: [card] },
-        boards: [{ boardId, patch: { filter: nextBoard.filter } }]
+        boards
       }).then((saved) => {
         saved.cards.forEach(applyAuthoritativeCard)
         const authoritativeCard = saved.cards.find((candidate) => candidate.id === card.id) || null
@@ -850,12 +853,10 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
         })
         ctx.setChildDisplaySelections((current) => ({ ...current, [parentId]: { ...DEFAULT_FILTER } }))
         if (!card.sourceNoteBlockId && options.autoEditTitle !== false) {
-          ctx.setInlineEditingCardField('title')
-          ctx.setInlineEditingCardId(card.id)
+          requestInlineEdit(card.id, 'title')
         }
         onCreated?.(authoritativeCard)
-        ctx.setState((current) => current ? { ...current, boards: current.boards.map((board) => board.id === boardId
-          ? { ...board, filter: nextBoard.filter } : board) } : current)
+        applyVisibility()
       }).catch((error) => {
         console.error('新增子卡片失败', error)
         onCreated?.(null)
@@ -869,28 +870,18 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       return card.id
     }
     const card = { ...newCard(boardId, null, kind), title: '未命名', titleAutoGenerated: true, ...initialPatch, availableAt, sort: insertionSort }
-    const nextBoard = { ...targetBoard, filter: { ...targetBoard.filter, waiting: true, in_progress: true }, cards: [...targetBoard.cards, card] }
-    if (options.deferPersistence) {
-      onCreated?.(card)
-      return card.id
-    }
     void workspaceRepository.applyWorkspaceMutationBatch({
       cards: { patches: [], creates: [card] },
-      boards: [{ boardId, patch: { filter: nextBoard.filter } }],
-      appStates: isInboxBoardId(boardId) ? [{ key: 'inbox_settings', patch: { in_progress: true } }] : undefined
+      boards,
+      appStates: revealInbox ? [{ key: 'inbox_settings', patch: { in_progress: true } }] : undefined
     }).then((saved) => {
       saved.cards.forEach(applyAuthoritativeCard)
       const authoritativeCard = saved.cards.find((candidate) => candidate.id === card.id) || null
       if (!card.sourceNoteBlockId && options.autoEditTitle !== false) {
-        ctx.setInlineEditingCardField('title')
-        ctx.setInlineEditingCardId(card.id)
+        requestInlineEdit(card.id, 'title')
       }
       onCreated?.(authoritativeCard)
-      ctx.setState((current) => current ? {
-        ...current,
-        inboxSettings: isInboxBoardId(boardId) ? { ...current.inboxSettings, in_progress: true } : current.inboxSettings,
-        boards: current.boards.map((board) => board.id === boardId ? { ...board, filter: nextBoard.filter } : board)
-      } : current)
+      applyVisibility()
     }).catch((error) => {
       console.error('新增卡片失败', error)
       onCreated?.(null)
@@ -900,69 +891,30 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     return card.id
   }
 
-  async function convertCardKind(cardId: string, type: BoardCard['kind'] | 'directory'): Promise<void> {
-    const board = ctx.state?.boards.find((candidate) => candidate.cards.some((card) => card.id === cardId))
-    const selected = board?.cards.find((card) => card.id === cardId)
-    if (!board || !selected) return
-    if (selected.kind !== 'task' || selected.cardType === 'directory' || selected.isDirectory
-      || selected.cardType === 'recurrence_rule' || selected.repeatEnabled || selected.repeatInstance
-      || type === 'task') return
-    const targetType = type === 'note' ? 'note' : 'directory'
+  async function makeDirectory(cardId: string): Promise<void> {
+    const selected = ctx.cardsById.get(cardId)
+    if (!selected || cardTypeOf(selected) !== 'task' || selected.repeatInstance || selected.repeatEnabled) return
     if (selected.parentId) {
-      const parent = board.cards.find((card) => card.id === selected.parentId)
-      if (!parent || !canUseStructuralParent(parent, targetType)) {
-        ctx.showImportantNotice(targetType === 'directory'
-          ? localize('当前父级是任务，无法转为目录。请先移动到看板根级或目录下。', 'This card is under a task and cannot become a directory. Move it to the kanban root or a directory first.')
-          : localize('当前父级不支持笔记。请先移动到看板根级、目录或笔记下。', 'The current parent cannot contain notes. Move this card to the kanban root, a directory, or a note first.'))
+      const parent = ctx.cardsById.get(selected.parentId)
+      if (!parent || !canUseStructuralParent(parent, 'directory')) {
+        ctx.showImportantNotice(localize('当前父级是任务，无法转为目录。请先移动到看板根级或目录下。', 'This card is under a task and cannot become a directory. Move it to the kanban root or a directory first.'))
         return
       }
     }
-    const directChildren = board.cards.filter((card) => card.parentId === selected.id && card.status !== 'deleted')
-    if (targetType === 'note' && directChildren.some((child) => child.cardType !== 'note' && child.kind !== 'note')) {
-      ctx.showImportantNotice(localize('当前任务包含子任务，无法转为笔记。请先移动这些子任务。', 'This task has subtasks and cannot become a note. Move the subtasks first.'))
-      return
-    }
-    const targetLabel = targetType === 'note' ? localize('笔记', 'note') : localize('目录', 'directory')
+    const active = captureWorkspaceGuard()
     if (!await showAppConfirm({
-      title: formatLocalized('确认作为{type}', 'Confirm use as {type}', { type: targetLabel }),
-      message: targetType === 'note'
-        ? localize('转换后将停止使用任务时间、推进和任务统计。', 'Scheduling, focus, and task statistics will no longer apply after conversion.')
-        : localize('转换后将作为纯组织容器，不再使用任务时间、重要标记、推进和任务统计。', 'After conversion this card will be an organizational container without scheduling, importance, focus, or task statistics.'),
+      title: localize('确认作为目录', 'Make directory'),
+      message: localize('转换后将作为纯组织容器，不再使用任务时间、重要标记、推进和任务统计。', 'After conversion this card will be an organizational container without scheduling, importance, focus, or task statistics.'),
       confirmLabel: localize('转换', 'Convert')
-    })) return
-    const commonPatch = {
+    }) || !active()) return
+    if (await updateCard(cardId, {
       dueAt: null, triggerAt: null, availableAt: null, startedAt: null,
       repeatEnabled: false, repeatPaused: false, repeatPausedAt: null,
-      focusMinutes: 0, pomodoroCount: 0
-    }
-    const converted = targetType === 'note'
-      ? await updateCard(cardId, {
-          ...commonPatch, kind: 'note', cardType: 'note', contentMode: 'note', isDirectory: false,
-          noteArchivedAt: null
-        }, selected)
-      : await updateCard(cardId, {
-          ...commonPatch, cardType: 'directory', isDirectory: true, flagged: false
-        }, selected)
-    if (!converted) return
-    if (targetType === 'note') {
-      const blockId = uid()
-      await workspaceRepository.saveNoteBlockDocument(cardId, {
-        document: {
-          version: 1,
-          documentId: cardId,
-          blocks: [{ id: blockId, type: 'paragraph', ...(selected.content ? { content: [{ type: 'text', text: selected.content }] } : {}) }]
-        },
-        markdownProjection: selected.content,
-        plainTextProjection: selected.content,
-        expectedRevision: 0
-      })
-      window.dispatchEvent(new CustomEvent('yishankanban:note-editor-mode-changed', { detail: { noteId: cardId } }))
-    }
-    ctx.setEditingCard(null)
-    ctx.setEditingCardAnchor(null)
+      focusMinutes: 0, pomodoroCount: 0, cardType: 'directory', isDirectory: true, flagged: false
+    }, selected) && active()) closeCardEditor()
   }
 
-  function addCardsBatch(boardId: string, parentId: string | null, items: Array<{ title: string; content: string }>, kind: BoardCard['kind'] = 'task'): number {
+  function addCardsBatch(boardId: string, parentId: string | null, items: Array<{ title: string; content: string }>): number {
     const cleanItems = items
       .map((item) => ({ title: item.title.trim(), content: item.content.trim() }))
       .filter((item) => item.title.length > 0)
@@ -970,14 +922,10 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     const currentState = ctx.state
     const targetBoard = currentState?.boards.find((board) => board.id === boardId)
     if (!currentState || !targetBoard) return 0
-    if (boardId !== INBOX_BOARD_ID && !hasCardCapacity(currentState, targetBoard.projectId, cleanItems.length)) {
-      cardQuotaNotice()
-      return 0
-    }
     if (parentId) {
       const parent = targetBoard.cards.find((card) => card.id === parentId)
       if (!parent) return 0
-      if (!canUseStructuralParent(parent, kind === 'note' ? 'note' : 'task')) {
+      if (!canUseStructuralParent(parent, 'task')) {
         ctx.showImportantNotice(localize('笔记只能放在目录或其他笔记下面。', 'Notes can only be placed under a directory or another note.'))
         return 0
       }
@@ -1007,7 +955,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       ? (siblings[siblings.length - 1]?.sort ?? -1) + 1
       : (siblings[0]?.sort ?? 0) - cleanItems.length
     const cards = cleanItems.map((item, index) => ({
-      ...newCard(boardId, parentId, kind),
+      ...newCard(boardId, parentId, 'task'),
       title: item.title,
       titleAutoGenerated: false,
       content: item.content,
@@ -1086,12 +1034,17 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       ctx.setState((current) => current ? { ...current, boards: [...current.boards.filter((item) => item.id !== board.id), board] } : current)
       ctx.setInlineEditingBoardId(board.id)
     }).catch((error) => {
+      if (/5 个看板|5 kanbans/.test(String(error))) {
+        ctx.showImportantNotice(localize('免费版每个项目最多支持 5 个看板，含已归档看板。', 'The free edition supports 5 kanbans per project, including archived kanbans.'))
+        return
+      }
       console.error('新增看板失败', error)
       ctx.showImportantNotice(localize('看板保存失败，请重试', 'The kanban could not be saved. Please try again.'))
     })
   }
 
   function addInboxCard(): void {
+    const requestInlineEdit = ctx.requestInlineEdit
     if (!ctx.state) return
     const inbox = ctx.state.boards.find((board) => board.id === INBOX_BOARD_ID)
     if (inbox) {
@@ -1116,8 +1069,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
           inboxSettings: { ...current.inboxSettings, in_progress: true }
         } : current)
         saved.cards.forEach(applyAuthoritativeCard)
-        ctx.setInlineEditingCardField('title')
-        ctx.setInlineEditingCardId(card.id)
+        requestInlineEdit(card.id, 'title')
       })
       .catch((error) => {
         console.error('新增收件箱卡片失败', error)
@@ -1145,13 +1097,25 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     ctx.setEditingBoard(null)
   }
 
-  function addProject(titleValue: string, autoGenerated = false): string | null {
-    const title = titleValue.trim()
-    if (!title || !ctx.state) return null
+  function canAddProject(): boolean {
+    if (!ctx.state) return false
     if (!ctx.purchaseStatus.isPro && countWorkspaceProjects(ctx.state) >= FREE_PROJECT_LIMIT) {
       projectQuotaNotice()
-      return null
+      return false
     }
+    return true
+  }
+
+  async function requestAddProject(): Promise<string | null> {
+    if (!canAddProject()) return null
+    const active = captureWorkspaceGuard()
+    const title = await showProjectNameDialog()
+    return title && active() ? addProject(title) : null
+  }
+
+  function addProject(titleValue: string, autoGenerated = false): string | null {
+    const title = titleValue.trim()
+    if (!title || !ctx.state || !canAddProject()) return null
     const now = new Date().toISOString()
     const project: Project = {
       id: uid(), title, titleAutoGenerated: autoGenerated, color: COLORS[ctx.state.projects.length % COLORS.length], sort: ctx.state.projects.length,
@@ -1227,7 +1191,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
           : current.deferredProjectIds
         return {
           ...current,
-          focus: deleted && focusBelongsToProject(current, projectId) ? null : current.focus,
+          focus: deleted ? filterFocus(current.focus, focus => focusBelongsToProject({ ...current, focus }, projectId)) : current.focus,
           lastProjectId: deleted && current.lastProjectId === projectId ? null : current.lastProjectId,
           projects: current.projects.map((project) => project.id === projectId
             ? { ...project, deletedAt: deleted ? updatedAt : null, archivedAt: deleted ? null : project.archivedAt, updatedAt }
@@ -1248,7 +1212,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     void workspaceRepository.saveProjectLifecycle(projectId, updatedAt, null).then(() => {
       ctx.setState((current) => current ? {
         ...current,
-        focus: focusBelongsToProject(current, projectId) ? null : current.focus,
+        focus: filterFocus(current.focus, focus => focusBelongsToProject({ ...current, focus }, projectId)),
         lastProjectId: current.lastProjectId === projectId ? null : current.lastProjectId,
         projects: current.projects.map((project) => project.id === projectId
           ? { ...project, archivedAt: updatedAt, deletedAt: null, updatedAt }
@@ -1348,44 +1312,41 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     ctx.setDragBoardTargetId(null)
   }
 
-  function setBoardStatus(boardId: string, status: BoardStatus): void {
+  async function setBoardStatus(boardId: string, status: BoardStatus): Promise<void> {
+    if (status !== 'active') {
+      const active = captureWorkspaceGuard()
+      try {
+        await prepareNoteDeletion(homeDocumentId('kanban', boardId))
+        if (!active()) return
+      } catch {
+        if (active()) ctx.showImportantNotice(localize('看板正文尚未保存，请保存后重试。', 'Save the kanban content before trying again.'))
+        return
+      }
+    }
     const currentBoard = ctx.state?.boards.find((board) => board.id === boardId)
     const currentProject = currentBoard && ctx.state?.projects.find((project) => project.id === currentBoard.projectId)
     // A child cannot become effectively active while its project is still
     // archived or deleted. Keep the board's own lifecycle untouched until the
     // parent is restored so independent archive/delete state remains lossless.
     if (status === 'active' && currentBoard && currentProject && (currentProject.archivedAt || currentProject.deletedAt)) return
-    if (ctx.state && currentBoard && currentBoard.status === 'deleted' && status !== 'deleted') {
-      const restoringCount = currentBoard.cards.filter(countsTowardCardQuota).length
-      if (!hasCardCapacity(ctx.state, currentBoard.projectId, restoringCount)) {
-        cardQuotaNotice()
-        return
-      }
-    }
     ctx.setFilterBoardId(null)
     const resumedAt = new Date()
     const current = ctx.state
     const board = current?.boards.find((candidate) => candidate.id === boardId)
     if (!current || !board) return
-    const resumedBoard = status === 'active'
-      ? resumeBoardRepeatSchedules(board, board.statusChangedAt, resumedAt)
-      : board
-    const updatedBoard = { ...resumedBoard, status, statusChangedAt: status === 'active' ? null : resumedAt.toISOString() }
-    const next = {
-      ...current,
-      focus: status !== 'active' && focusBelongsToBoard(current, boardId) ? null : current.focus,
-      boards: current.boards.map((candidate) => candidate.id === boardId ? updatedBoard : candidate)
-    }
-    const result = status === 'active' ? expandRepeatCards(next, resumedAt, new Set([boardId])) : next
-    const finalBoard = result.boards.find((candidate) => candidate.id === boardId) || updatedBoard
-    const beforeCardsById = new Map(board.cards.map((card) => [card.id, card]))
-    const changedCards = finalBoard.cards.filter((card) => beforeCardsById.get(card.id) !== card)
-    const cardBatch = cardMutationBatchBetween(beforeCardsById, changedCards).batch
+    const updatedBoard = { ...board, status, statusChangedAt: status === 'active' ? null : resumedAt.toISOString() }
+    const active = captureWorkspaceGuard()
     void workspaceRepository.applyWorkspaceMutationBatch({
-      cards: cardBatch,
-      boards: [{ boardId, patch: boardMutationPatchBetween(board, finalBoard) }]
+      cards: { patches: [], creates: [] },
+      boards: [{ boardId, patch: boardMutationPatchBetween(board, updatedBoard) }]
     }).then((saved) => {
-      ctx.setState(result)
+      if (!active()) return
+      ctx.setState(latest => latest && active() ? {
+        ...latest,
+        focus: status !== 'active' ? filterFocus(latest.focus, focus => focusBelongsToBoard({ ...latest, focus }, boardId)) : latest.focus,
+        boards: latest.boards.map(candidate => candidate.id === boardId
+          ? { ...candidate, status, statusChangedAt: updatedBoard.statusChangedAt } : candidate)
+      } : latest)
       saved.cards.forEach(applyAuthoritativeCard)
     }).catch((error) => {
       console.error('保存看板状态失败', error)
@@ -1404,39 +1365,19 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     const current = ctx.state
     const project = current?.projects.find((candidate) => candidate.id === projectId)
     if (!current || !project) return
-    const pausedAt = project.deletedAt || project.archivedAt
-    const resumedBoardIds = new Set(current.boards
-      .filter((board) => board.projectId === projectId && board.status === 'active')
-      .map((board) => board.id))
-    const resumed = {
-      ...current,
-      projects: current.projects.map((candidate) => candidate.id === projectId
-        ? { ...candidate, deletedAt: null, archivedAt: null, updatedAt }
-        : candidate),
-      boards: current.boards.map((board) => resumedBoardIds.has(board.id)
-        ? resumeBoardRepeatSchedules(board, pausedAt, resumedAt)
-        : board),
-      // Archiving/deleting a project deliberately evicts its kanban shells
-      // and card pages from renderer memory. Restoring the project must make
-      // that scope discoverable again; otherwise the project looks empty even
-      // though its kanbans and cards are still present in SQLite.
-      deferredProjectIds: (current.deferredProjectIds || []).filter((id) => id !== projectId),
-      backgroundProjectIds: [...new Set([...(current.backgroundProjectIds || []), projectId])]
-    }
-    const result = resumedBoardIds.size ? expandRepeatCards(resumed, resumedAt, resumedBoardIds) : resumed
-    const previousCards = new Map(current.boards
-      .filter((board) => resumedBoardIds.has(board.id))
-      .flatMap((board) => board.cards.map((card) => [card.id, card] as const)))
-    const changedCards = result.boards
-      .filter((board) => resumedBoardIds.has(board.id))
-      .flatMap((board) => board.cards)
-      .filter((card) => previousCards.get(card.id) !== card)
-    const cardBatch = cardMutationBatchBetween(previousCards, changedCards).batch
+    const active = captureWorkspaceGuard()
     void workspaceRepository.applyWorkspaceMutationBatch({
-      cards: cardBatch,
+      cards: { patches: [], creates: [] },
       projectLifecycles: [{ projectId, archivedAt: null, deletedAt: null }]
     }).then((saved) => {
-      ctx.setState(result)
+      if (!active()) return
+      ctx.setState(latest => latest && active() ? {
+        ...latest,
+        projects: latest.projects.map(candidate => candidate.id === projectId
+          ? { ...candidate, deletedAt: null, archivedAt: null, updatedAt } : candidate),
+        deferredProjectIds: (latest.deferredProjectIds || []).filter(id => id !== projectId),
+        backgroundProjectIds: [...new Set([...(latest.backgroundProjectIds || []), projectId])]
+      } : latest)
       saved.cards.forEach(applyAuthoritativeCard)
     })
       .catch((error) => {
@@ -1445,159 +1386,32 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       })
   }
 
-  function restoreCard(cardId: string): void {
-    const sourceBoard = ctx.state?.boards.find((board) => board.cards.some((card) => card.id === cardId))
-    if (ctx.state && sourceBoard && sourceBoard.status !== 'deleted') {
-      const restoringIds = new Set<string>([cardId])
-      let found = true
-      while (found) {
-        found = false
-        for (const card of sourceBoard.cards) {
-          if (card.parentId && restoringIds.has(card.parentId) && !restoringIds.has(card.id)) {
-            restoringIds.add(card.id)
-            found = true
-          }
-        }
-      }
-      const restoringCount = sourceBoard.cards.filter((card) => restoringIds.has(card.id) && card.status === 'deleted' && !card.repeatInstance).length
-      if (!hasCardCapacity(ctx.state, sourceBoard.projectId, restoringCount)) {
-        cardQuotaNotice()
-        return
-      }
-    }
-    const resumedAt = new Date()
-    const updatedAt = resumedAt.toISOString()
-    const current = ctx.state
-    if (!current) return
-    const restoring = current.boards.flatMap((board) => board.cards).find((card) => card.id === cardId)
-    if (!restoring || (restoring.status !== 'deleted' && restoring.lifecycleStatus !== 'archived' && !restoring.noteArchivedAt)) return
-    if (restoring.status !== 'deleted') {
-      const restored = { ...restoring, lifecycleStatus: 'normal' as const, noteArchivedAt: null, updatedAt }
-      void workspaceRepository.restoreEntity('card', restored.id).then(() => {
-        ctx.setState((latest) => latest ? {
-          ...latest,
-          boards: latest.boards.map((board) => ({ ...board, cards: board.cards.map((card) => card.id === cardId
-            ? restored : card) }))
-        } : latest)
-      }).catch((error) => {
-        console.error('保存卡片恢复状态失败', error)
-        ctx.showImportantNotice(localize('卡片恢复失败，请重试', 'The card could not be restored. Please try again.'))
-      })
-      return
-    }
-    const isRepeatRoot = restoring.repeatEnabled
-    const allCards = current.boards.flatMap((board) => board.cards)
-    const branchIds = new Set<string>([cardId])
-    let addedDescendant = true
-    while (addedDescendant) {
-      addedDescendant = false
-      for (const card of allCards) {
-        if (card.parentId && branchIds.has(card.parentId) && !branchIds.has(card.id)) {
-          branchIds.add(card.id)
-          addedDescendant = true
-        }
-      }
-    }
-    let nextRepeatStart: string | null = restoring.repeatStart
-    if (isRepeatRoot) {
-      const anchor = new Date(restoring.repeatStart || restoring.dueAt || restoring.createdAt)
-      if (Number.isFinite(anchor.getTime())) {
-        nextRepeatStart = dateTimeInputValue(nextRepeatOccurrence(restoring, anchor, resumedAt))
-      }
-    }
-    const pausedAt = restoring.statusChangedAt ? new Date(restoring.statusChangedAt).getTime() : Number.NaN
-    const removedIds: string[] = []
-    const next = {
-      ...current,
-      boards: current.boards.map((board) => ({
-        ...board,
-        cards: board.cards
-          .filter((card) => {
-            const remove = Boolean(isRepeatRoot && card.parentId === cardId && card.repeatInstance
-              && (card.status === 'in_progress' || (card.status === 'deleted'
-                && card.statusChangedAt === restoring.statusChangedAt && card.statusBeforeDelete === 'in_progress'))
-              && card.triggerAt && Number.isFinite(pausedAt)
-              && new Date(card.triggerAt).getTime() > pausedAt
-              && new Date(card.triggerAt).getTime() <= resumedAt.getTime())
-            if (remove) removedIds.push(card.id)
-            return !remove
-          })
-          .map((card) => {
-            if (card.id === cardId) return {
-              ...card,
-              status: card.statusBeforeDelete || 'in_progress',
-              lifecycleStatus: 'normal' as const,
-              executionStatus: card.statusBeforeDelete === 'abandoned' ? 'paused' as const : card.statusBeforeDelete || 'in_progress',
-              statusBeforeDelete: null,
-              statusChangedAt: null,
-              repeatStart: isRepeatRoot ? nextRepeatStart : card.repeatStart,
-              dueAt: isRepeatRoot ? null : card.dueAt,
-              updatedAt
-            }
-            if (branchIds.has(card.id) && card.status === 'deleted'
-              && card.statusChangedAt === restoring.statusChangedAt) return {
-              ...card,
-              status: card.statusBeforeDelete || 'in_progress',
-              lifecycleStatus: 'normal' as const,
-              executionStatus: card.statusBeforeDelete === 'abandoned' ? 'paused' as const : card.statusBeforeDelete || 'in_progress',
-              statusBeforeDelete: null,
-              statusChangedAt: null,
-              updatedAt
-            }
-            return card
-          })
-      }))
-    }
-    const result = isRepeatRoot ? expandRepeatCards(next, resumedAt) : next
-    const previousById = new Map(allCards.map((card) => [card.id, card]))
-    const changedCards = result.boards.flatMap((board) => board.cards)
-      .filter((card) => previousById.get(card.id) !== card)
-    void persistChangedCards(previousById, changedCards, '保存卡片恢复结果失败', undefined, {
-      deletedIds: removedIds
-    }).catch((error) => {
-      console.error('保存卡片恢复结果失败', error)
-      ctx.showImportantNotice(localize('卡片恢复失败，请重试', 'The card could not be restored. Please try again.'))
-    })
-  }
-
-  function restoreTag(tagId: string): void {
-    const updatedAt = new Date().toISOString()
-    const tag = ctx.state?.tags.find((candidate) => candidate.id === tagId)
-    if (!tag) return
-    const restored = { ...tag, deletedAt: null, updatedAt }
-    void workspaceRepository.restoreEntity('tag', tagId).then(() => {
-      ctx.setState((current) => current ? {
-        ...current,
-        tags: current.tags.map((candidate) => candidate.id === tagId ? restored : candidate)
-      } : current)
-    }).catch((error) => console.error('恢复 Tag 失败', error))
-  }
-
-  function permanentlyDelete(type: DataManagementItem['type'], id: string): void {
+  async function permanentlyDelete(record: DataManagementRecord): Promise<void> {
+    const { id, type } = record
     if (!ctx.state) return
     const active = captureWorkspaceGuard()
     const removeFrom = (state: BoardState): BoardState => {
       let nextState: BoardState
-      if (type === '项目') {
+      if (type === 'project') {
         const removedCardIds = new Set(state.boards.filter((board) => board.projectId === id).flatMap((board) => board.cards).map((card) => card.id))
         nextState = {
           ...state,
-          focus: state.focus && ((state.focus.targetType === 'project' && state.focus.cardId === id)
-            || (state.focus.targetType === 'board' && state.boards.some((board) => board.projectId === id && board.id === state?.focus?.cardId))
-            || ((state.focus.targetType || 'card') === 'card' && removedCardIds.has(state.focus.cardId))) ? null : state.focus,
+          focus: filterFocus(state.focus, f => ((f.targetType === 'project' && f.cardId === id)
+            || (f.targetType === 'board' && state.boards.some((board) => board.projectId === id && board.id === f.cardId))
+            || ((f.targetType || 'card') === 'card' && removedCardIds.has(f.cardId)))),
           lastProjectId: state.lastProjectId === id ? null : state.lastProjectId,
           projects: state.projects.filter((project) => project.id !== id),
           boards: state.boards.filter((board) => board.projectId !== id)
         }
-      } else if (type === '看板') {
+      } else if (type === 'board') {
         const removedCardIds = new Set(state.boards.find((board) => board.id === id)?.cards.map((card) => card.id) || [])
         nextState = {
           ...state,
-          focus: state.focus && ((state.focus.targetType === 'board' && state.focus.cardId === id)
-            || ((state.focus.targetType || 'card') === 'card' && removedCardIds.has(state.focus.cardId))) ? null : state.focus,
+          focus: filterFocus(state.focus, f => ((f.targetType === 'board' && f.cardId === id)
+            || ((f.targetType || 'card') === 'card' && removedCardIds.has(f.cardId)))),
           boards: state.boards.filter((board) => board.id !== id)
         }
-      } else if (type === 'Tag') {
+      } else if (type === 'tag') {
         const removedTag = state.tags.find((tag) => tag.id === id)
         const updatedAt = new Date().toISOString()
         nextState = {
@@ -1620,7 +1434,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
             selectedTagId: state.pageFilterSettings.selectedTagId === id ? null : state.pageFilterSettings.selectedTagId
           }
         }
-      } else if (type === '习惯') {
+      } else if (type === 'habit') {
         nextState = state
       } else {
         const deleteIds = new Set<string>([id])
@@ -1638,7 +1452,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
         }
         nextState = {
           ...state,
-          focus: state.focus && (state.focus.targetType || 'card') === 'card' && deleteIds.has(state.focus.cardId) ? null : state.focus,
+          focus: filterFocus(state.focus, f => (f.targetType || 'card') === 'card' && deleteIds.has(f.cardId)),
           boards: state.boards.map((board) => board.id === sourceBoard?.id
             ? { ...board, cards: board.cards.filter((card) => !deleteIds.has(card.id)) }
             : board)
@@ -1650,30 +1464,33 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       }
     }
     const persistedState = removeFrom(ctx.state)
-    const storageType = type === '项目' ? 'project' : type === '看板' ? 'board' : type === '习惯' ? 'habit' : type === 'Tag' ? 'tag' : 'card'
-    void workspaceRepository.applyWorkspaceMutationBatch({
+    const pending = record.noteTarget ? manageNote('purge', record.noteTarget) : workspaceRepository.applyWorkspaceMutationBatch({
       cards: { patches: [], creates: [] },
-      permanentDeletes: [{ type: storageType, id }],
+      permanentDeletes: [{ type, id }],
       appStates: [
-        ...(type === 'Tag' ? [
+        ...(type === 'tag' ? [
           { key: 'tag_view_settings' as const, patch: persistedState.tagViewSettings },
           { key: 'page_filter_settings' as const, patch: { selectedTagId: persistedState.pageFilterSettings.selectedTagId } }
         ] : []),
-        ...(type === '项目' ? [{
+        ...(type === 'project' ? [{
           key: 'navigation' as const,
           patch: { lastProjectId: persistedState.lastProjectId, lastView: persistedState.lastView }
         }] : [])
       ]
-    }).then(() => {
+    })
+    return pending.then(result => {
       if (!active()) return
+      if (result === false) {
+        ctx.showImportantNotice(localize('笔记已变更，未执行永久删除。请重新核对。', 'The note changed. Nothing was deleted. Review it again.'))
+        return
+      }
       // Permanent deletion is intentionally irreversible. Do not retain older
       // snapshots that could recreate only the renderer-resident subset of the
       // deleted hierarchy and present that partial restoration as a safe undo.
       ctx.clearOperationHistory()
-      ctx.markSnapshotIgnoredNext()
-      ctx.setState(current => current && active() ? removeFrom(current) : current)
-      if (type === '项目' && ctx.activeProjectId === id) ctx.setActiveProjectId(null)
-      if (type === 'Tag' && ctx.selectedTagId === id) ctx.setSelectedTagId(null)
+      ctx.setSilentState(current => current && active() ? removeFrom(current) : current)
+      if (type === 'project' && ctx.activeProjectId === id) ctx.setActiveProjectId(null)
+      if (type === 'tag' && ctx.selectedTagId === id) ctx.setSelectedTagId(null)
     }).catch((error) => {
       console.error('彻底删除失败', error)
       ctx.showImportantNotice(localize('永久删除失败，请重试', 'Permanent deletion failed. Please try again.'))
@@ -1694,11 +1511,12 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     if (!ctx.state) return null
     let depth = 1
     let parent = parentId ? ctx.state.tags.find((tag) => tag.id === parentId) : undefined
-    while (parent?.parentId) {
+    if (parentId && (!parent || parent.deletedAt)) return null
+    while (parent?.parentId && depth < 3) {
       depth += 1
       parent = ctx.state.tags.find((tag) => tag.id === parent?.parentId)
     }
-    if (parentId && depth >= 3) {
+    if (parentId && (!parent || parent.deletedAt || depth >= 3)) {
       void showAppAlert({ title: localize('无法新增子 Tag', 'Cannot add child tag'), message: localize('Tag 最多支持三级，不能继续新增子 Tag。', 'Tags support up to three levels.') })
       return null
     }
@@ -1707,7 +1525,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     const timestamp = new Date().toISOString()
     const tag: CardTag = {
       id: uid(), title, titleAutoGenerated: autoGenerated, parentId,
-      sort: ctx.state.tags.filter((item) => item.parentId === parentId).length,
+      sort: ctx.state.tags.reduce((next, item) => !item.deletedAt && item.parentId === parentId ? Math.max(next, item.sort + 1) : next, 0),
       createdAt: timestamp, updatedAt: timestamp, deletedAt: null
     }
     void workspaceRepository.createTag(tag).then(() => {
@@ -1735,10 +1553,24 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
   async function deleteTag(tagId: string): Promise<void> {
     if (!ctx.state) return
     const tag = ctx.state.tags.find((item) => item.id === tagId)
-    const impact = await workspaceRepository.loadPermanentDeletionImpact('tag', tagId)
+    const impact = await workspaceRepository.loadPermanentDeletionImpact('tag', tagId).catch(() => null)
+    if (!impact) {
+      ctx.showImportantNotice(localize('无法读取标签影响范围，请重试', 'Could not check tag usage. Try again.'))
+      return
+    }
+    const children = ctx.state.tags.filter(t => !t.deletedAt && t.parentId === tagId).length
+    const categories = new Set<string>()
+    let current = tag
+    while (current && !categories.has(current.id)) {
+      categories.add(current.id)
+      const parentId = current.parentId
+      current = ctx.state.tags.find(t => t.id === parentId && !t.deletedAt)
+    }
+    const views = Object.values(ctx.state.tagViewSettings).flatMap(settings => settings.views)
+      .filter(view => view.categoryTagIds.some(id => categories.has(id))).length
     if (!tag || !await showAppConfirm({
       title: localize('确认删除 Tag', 'Confirm deleting tag'),
-      message: formatLocalized('“{tag}”将移到已删除，卡片关联会保留，恢复 Tag 后自动恢复显示。\n\n{boards}\n{cards}', '“{tag}” will be moved to Deleted. Card associations are preserved and reappear when the tag is restored.\n\n{boards}\n{cards}', {
+      message: formatLocalized('直属子标签 {children} 个，相关视图 {views} 个。子标签暂时显示在顶层，恢复后归位。\n', '{children} direct children, {views} related views. Children appear at the top level until restored.\n', { children: String(children), views: String(views) }) + formatLocalized('“{tag}”将移到已删除，卡片关联会保留，恢复 Tag 后自动恢复显示。\n\n{boards}\n{cards}', '“{tag}” will be moved to Deleted. Card associations are preserved and reappear when the tag is restored.\n\n{boards}\n{cards}', {
         tag: localizeGeneratedName(tag.title, tag.titleAutoGenerated), boards: boardListDescription(impact), cards: cardCountDescription(impact)
       }),
       confirmLabel: localize('确认删除', 'Confirm deletion'),
@@ -1756,31 +1588,21 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     }).catch((error) => console.error('删除 Tag 失败', error))
   }
 
-  function reorderTags(draggedId: string, targetId: string): void {
-    if (draggedId === targetId) return
-    const current = ctx.state
-    if (!current) return
-    const dragged = current.tags.find((tag) => tag.id === draggedId && !tag.deletedAt)
-    const target = current.tags.find((tag) => tag.id === targetId && !tag.deletedAt)
-    if (!dragged || !target || dragged.parentId !== target.parentId) return
-    const siblings = current.tags.filter((tag) => !tag.deletedAt && tag.parentId === dragged.parentId).sort((left, right) => left.sort - right.sort)
-    const from = siblings.findIndex((tag) => tag.id === draggedId)
-    const to = siblings.findIndex((tag) => tag.id === targetId)
-    if (from < 0 || to < 0) return
-    const [moving] = siblings.splice(from, 1)
-    siblings.splice(to, 0, moving)
-    const updatedAt = new Date().toISOString()
-    const reordered = new Map(siblings.map((tag, sort) => [tag.id, { ...tag, sort, updatedAt }]))
-    void workspaceRepository.applyWorkspaceMutationBatch({
-      cards: { patches: [], creates: [] },
-      tags: [...reordered.values()].map((tag) => ({ tagId: tag.id, patch: { sort: tag.sort } }))
-    }).then(() => {
-      ctx.setState((latest) => latest ? { ...latest, tags: latest.tags.map((tag) => reordered.get(tag.id) || tag) } : latest)
-    }).catch((error) => console.error('保存 Tag 顺序失败', error))
+  function reorderTags(draggedId: string, targetId: string, placement: TagPlacement): void {
+    if (!ctx.state || draggedId === targetId) return
+    const active = captureWorkspaceGuard()
+    void workspaceRepository.moveTag(draggedId, targetId, placement).then(saved => {
+      if (!active()) return
+      ctx.setState(current => current ? {
+        ...current, tags: current.tags.map(t => t.id === saved.id ? saved : t)
+      } : current)
+    }).catch(() => {
+      if (active()) ctx.showImportantNotice(localize('无法移动标签，请检查层级或刷新后重试。','Cannot move tag. Check the hierarchy or refresh and retry.'))
+    })
   }
 
-  async function confirmCardCanStart(cardId: string): Promise<{ allowed: boolean; forceTimeIds: Set<string> }> {
-    const snapshot = await loadExecutionSnapshot(cardId)
+  async function confirmCardCanStart(cardId: string, loaded?: Awaited<ReturnType<typeof loadExecutionSnapshot>>): Promise<{ allowed: boolean; forceTimeIds: Set<string> }> {
+    const snapshot = loaded ?? await loadExecutionSnapshot(cardId)
     if (!snapshot) return { allowed: false, forceTimeIds: new Set() }
     const blockers = cardStartBlockersFromExecutionContext(snapshot.state, snapshot.context, cardId)
     const dependencies = blockers.filter((blocker) => blocker.kind === 'dependency')
@@ -1842,32 +1664,41 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
         const timeIds = new Set<string>()
         const sortById = new Map<string, number>()
         let recurrenceSequenceLocked = false
-        const chain: BoardCard[] = []
-        const visited = new Set<string>()
-        let current: BoardCard | undefined = board.cards.find((candidate) => candidate.id === exactCard.id)
-        while (current && !visited.has(current.id)) {
-          visited.add(current.id)
-          chain.push(current)
-          if (current.availableAt && new Date(current.availableAt).getTime() > now.getTime()) timeIds.add(current.id)
-          current = current.parentId ? board.cards.find((candidate) => candidate.id === current?.parentId) : undefined
-        }
-        if (waitingBlockers.some((blocker) => blocker.kind === 'dependency')) {
-          for (const item of chain) {
-            const parent = item.parentId ? board.cards.find((candidate) => candidate.id === item.parentId) : undefined
-            const sequential = parent ? parent.childMode === 'serial' : board.executionMode === 'serial'
-            if (!sequential) continue
-            // Generated recurrence instances are ordered by their trigger/due
-            // time and cannot be independently reordered. Sending one through
-            // the ordinary hierarchy mutation is rejected by the kernel and,
-            // more importantly, changing sort would not remove its chronological
-            // blocker. Higher ordinary ancestors in the chain may still move.
-            if (!canAutoReorderForStart(item)) {
-              recurrenceSequenceLocked = true
-              continue
+        const path = executionSnapshot?.context.executionPath
+        if (path?.[0]?.cardId === exactCard.id) {
+          for (const step of path) {
+            if (step.availableAt && Date.parse(step.availableAt) > now.getTime()) timeIds.add(step.cardId)
+            if (step.frontSort !== undefined) sortById.set(step.cardId, step.frontSort)
+            else if (step.previousId) recurrenceSequenceLocked = true
+          }
+        } else {
+          const chain: BoardCard[] = []
+          const visited = new Set<string>()
+          let current: BoardCard | undefined = board.cards.find((candidate) => candidate.id === exactCard.id)
+          while (current && !visited.has(current.id)) {
+            visited.add(current.id)
+            chain.push(current)
+            if (current.availableAt && new Date(current.availableAt).getTime() > now.getTime()) timeIds.add(current.id)
+            current = current.parentId ? board.cards.find((candidate) => candidate.id === current?.parentId) : undefined
+          }
+          if (waitingBlockers.some((blocker) => blocker.kind === 'dependency')) {
+            for (const item of chain) {
+              const parent = item.parentId ? board.cards.find((candidate) => candidate.id === item.parentId) : undefined
+              const sequential = parent ? parent.childMode === 'serial' : board.executionMode === 'serial'
+              if (!sequential) continue
+              // Generated recurrence instances are ordered by their trigger/due
+              // time and cannot be independently reordered. Sending one through
+              // the ordinary hierarchy mutation is rejected by the kernel and,
+              // more importantly, changing sort would not remove its chronological
+              // blocker. Higher ordinary ancestors in the chain may still move.
+              if (!canAutoReorderForStart(item)) {
+                recurrenceSequenceLocked = true
+                continue
+              }
+              const siblings = board.cards.filter((candidate) => candidate.parentId === item.parentId && candidate.status !== 'deleted')
+              const firstSort = siblings.reduce((minimum, candidate) => Math.min(minimum, candidate.sort), item.sort)
+              if (item.sort > firstSort) sortById.set(item.id, firstSort - 1)
             }
-            const siblings = board.cards.filter((candidate) => candidate.parentId === item.parentId && candidate.status !== 'deleted')
-            const firstSort = siblings.reduce((minimum, candidate) => Math.min(minimum, candidate.sort), item.sort)
-            if (item.sort > firstSort) sortById.set(item.id, firstSort - 1)
           }
         }
         const changedIds = new Set([...timeIds, ...sortById.keys()])
@@ -1897,7 +1728,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
             ctx.showImportantNotice(localize('卡片执行条件保存失败，请重试。', 'The card execution conditions could not be saved. Please try again.'))
             return
           }
-          ctx.onCardStatusChanged(card.id, ctx.cardFilterStatus(currentState, card))
+          ctx.onCardStatusChanged(card.id, 'waiting')
           ctx.setState((latest) => latest ? {
             ...latest,
             boards: latest.boards.map((candidate) => candidate.id === board.id
@@ -1933,7 +1764,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
         return
       }
       if (choice !== 'complete') return
-      ctx.onCardStatusChanged(card.id, ctx.state ? ctx.cardFilterStatus(ctx.state, card) : card.status)
+      ctx.onCardStatusChanged(card.id, 'waiting')
       await updateCard(card.id, { status: 'done' }, card)
       return
     }
@@ -1951,8 +1782,10 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
           ? { ...item, availableAt: dateTimeInputValue(new Date()), updatedAt } : item)
       } : board) } : current)
     }
-    ctx.onCardStatusChanged(card.id, ctx.state ? ctx.cardFilterStatus(ctx.state, card) : card.status)
-    await updateCard(card.id, { status: nextStatus }, card)
+    // Waiting cards were handled above. Do not rebuild a workspace-wide
+    // blocker index for a child whose exact execution state is already known.
+    ctx.onCardStatusChanged(card.id, card.status)
+    await updateCard(card.id, { status: nextStatus }, card, executionSnapshot ?? undefined)
   }
 
   async function moveCard(cardId: string, targetBoardId: string, beforeId: string | null = null, explicitTargetParentId?: string | null, persist = true): Promise<boolean> {
@@ -1962,20 +1795,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     let operationChildrenByParentId = ctx.childrenByParentId
     let moving = operationCardsById.get(cardId)
     let sourceBoard = ctx.boardsById.get(ctx.boardIdByCardId.get(cardId) || '')
-    if (!moving) {
-      const context = await workspaceRepository.loadCardContext(cardId)
-      const authoritative = context?.board.cards.find((card) => card.id === cardId)
-      if (!active() || !context || !authoritative) return false
-      moving = authoritative
-      sourceBoard = context.board
-      operationCardsById = new Map(ctx.cardsById)
-      context.board.cards.forEach((card) => operationCardsById.set(card.id, card))
-      operationChildrenByParentId = new Map(ctx.childrenByParentId)
-      const parentIds = new Set(context.board.cards.map((card) => card.parentId).filter((id): id is string => Boolean(id)))
-      for (const parentId of parentIds) operationChildrenByParentId.set(parentId,
-        context.board.cards.filter((card) => card.parentId === parentId))
-    }
-    if (moving.repeatInstance) return false
+    if (moving?.repeatInstance) return false
     const residentBranchComplete = (root: BoardCard): boolean => {
       const pending = [root]
       const visited = new Set<string>()
@@ -1989,7 +1809,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       }
       return true
     }
-    if (!sourceBoard || !residentBranchComplete(moving)) {
+    if (!moving || !sourceBoard || !residentBranchComplete(moving)) {
       const context = await workspaceRepository.loadCardContext(cardId)
       const authoritative = context?.board.cards.find((card) => card.id === cardId)
       if (!active() || !context || !authoritative || authoritative.repeatInstance) return false
@@ -1998,9 +1818,24 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       operationCardsById = new Map(ctx.cardsById)
       context.board.cards.forEach((card) => operationCardsById.set(card.id, card))
       operationChildrenByParentId = new Map(ctx.childrenByParentId)
-      const contextParentIds = new Set(context.board.cards.map((card) => card.parentId).filter((id): id is string => Boolean(id)))
-      for (const parentId of contextParentIds) operationChildrenByParentId.set(parentId,
-        context.board.cards.filter((card) => card.parentId === parentId))
+      // Context reads page large rules. Preserve later pages already in memory.
+      // The kernel resolves unloaded descendants inside the move transaction.
+      const children = new Map<string, BoardCard[]>()
+      const fresh = new Set(context.board.cards.map(card => card.id))
+      for (const card of context.board.cards) {
+        if (!card.parentId) continue
+        const list = children.get(card.parentId) ?? []
+        list.push(card)
+        children.set(card.parentId, list)
+      }
+      for (const page of context.rulePages ?? []) {
+        const list = children.get(page.ruleId) ?? []
+        for (const card of ctx.childrenByParentId.get(page.ruleId) ?? []) {
+          if (card.repeatInstance && !fresh.has(card.id)) list.push(card)
+        }
+        children.set(page.ruleId, list)
+      }
+      for (const [parentId, list] of children) operationChildrenByParentId.set(parentId, list)
     }
     const sourceParentId = moving.parentId
     const movingIds = new Set<string>([cardId])
@@ -2017,13 +1852,6 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     }
     if (beforeId && movingIds.has(beforeId)) return false
     const targetBoard = ctx.state.boards.find((board) => board.id === targetBoardId)
-    if (sourceBoard && targetBoard && sourceBoard.projectId !== targetBoard.projectId && targetBoard.id !== INBOX_BOARD_ID) {
-      const movingCount = movingCards.filter(countsTowardCardQuota).length
-      if (!hasCardCapacity(ctx.state, targetBoard.projectId, movingCount)) {
-        cardQuotaNotice()
-        return false
-      }
-    }
     const beforeCandidate = beforeId ? operationCardsById.get(beforeId) : undefined
     const beforeCard = beforeCandidate?.boardId === targetBoardId ? beforeCandidate : undefined
     const targetParentId = explicitTargetParentId === undefined ? beforeCard?.parentId || null : explicitTargetParentId
@@ -2085,7 +1913,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       ctx.onCardHierarchyChanged([sourceParentId, targetParentId])
     }
     if (persist) {
-      const positions = moved.map((card) => ({ id: card.id, boardId: targetBoardId, parentId: card.parentId, sort: card.sort }))
+      const positions = moved.filter(card => !card.repeatInstance).map((card) => ({ id: card.id, boardId: targetBoardId, parentId: card.parentId, sort: card.sort }))
       try {
         if (!active() || !await workspaceRepository.saveCardPositions(positions) || !active()) return false
         applyMove()
@@ -2100,123 +1928,6 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     }
     applyMove()
     return true
-  }
-
-  // Notes are not included in ctx.allCards (which is task-only). This variant
-  // looks up cards directly from state.boards so note drag-and-drop works.
-  async function moveNote(noteId: string, targetBoardId: string, beforeId: string | null = null, explicitTargetParentId?: string | null): Promise<boolean> {
-    if (!ctx.state || noteId === beforeId) return false
-    const sourceBoard = ctx.boardsById.get(ctx.boardIdByCardId.get(noteId) || '')
-    const targetBoard = ctx.state.boards.find((board) => board.id === targetBoardId)
-    if (!sourceBoard || !targetBoard) return false
-    const relevantCards = sourceBoard.id === targetBoard.id
-      ? sourceBoard.cards
-      : [...sourceBoard.cards, ...targetBoard.cards]
-    const moving = sourceBoard.cards.find((card) => card.id === noteId)
-    if (!moving || moving.kind !== 'note') return false
-    const sourceParentId = moving.parentId
-
-    const cardsById = new Map(relevantCards.map((card) => [card.id, card]))
-    const childIdsByParentId = new Map<string, string[]>()
-    for (const card of sourceBoard.cards) {
-      if (!card.parentId) continue
-      const siblings = childIdsByParentId.get(card.parentId)
-      if (siblings) siblings.push(card.id)
-      else childIdsByParentId.set(card.parentId, [card.id])
-    }
-
-    // Collect the moving subtree
-    const movingIds = new Set<string>([noteId])
-    const pending = [noteId]
-    while (pending.length) {
-      const currentId = pending.pop()!
-      for (const childId of childIdsByParentId.get(currentId) || []) {
-        if (movingIds.has(childId)) continue
-        movingIds.add(childId)
-        pending.push(childId)
-      }
-    }
-    if (beforeId && movingIds.has(beforeId)) return false
-
-    // Quota check when moving across projects
-    if (sourceBoard.projectId !== targetBoard.projectId && targetBoard.id !== INBOX_BOARD_ID) {
-      const movingCount = sourceBoard.cards.filter((card) => movingIds.has(card.id) && countsTowardCardQuota(card)).length
-      if (!hasCardCapacity(ctx.state, targetBoard.projectId, movingCount)) {
-        cardQuotaNotice()
-        return false
-      }
-    }
-
-    // Resolve target parent
-    const beforeCard = beforeId ? targetBoard.cards.find((card) => card.id === beforeId) : undefined
-    const targetParentId = explicitTargetParentId === undefined ? beforeCard?.parentId || null : explicitTargetParentId
-    if (targetParentId && movingIds.has(targetParentId)) return false
-
-    // A note's parent must not be a task
-    if (targetParentId) {
-      const parentCard = cardsById.get(targetParentId)
-      if (parentCard && !canUseStructuralParent(parentCard, 'note')) {
-        ctx.showImportantNotice(localize('笔记不能放在任务卡片下面。', 'A note cannot be placed under a task card.'))
-        return false
-      }
-    }
-
-    // Hierarchy depth check
-    let targetParentDepth = 0
-    let targetParent = targetParentId ? cardsById.get(targetParentId) : undefined
-    const visitedParents = new Set<string>()
-    while (targetParent && !visitedParents.has(targetParent.id)) {
-      visitedParents.add(targetParent.id)
-      targetParentDepth += 1
-      targetParent = targetParent.parentId ? cardsById.get(targetParent.parentId) : undefined
-    }
-    let subtreeHeight = 1
-    for (const descendantId of movingIds) {
-      const descendant = cardsById.get(descendantId)
-      if (!descendant) continue
-      let height = 1
-      let current = descendant
-      const visited = new Set<string>()
-      while (current.id !== noteId && current.parentId && !visited.has(current.id)) {
-        visited.add(current.id)
-        height += 1
-        const parent = cardsById.get(current.parentId)
-        if (!parent || !movingIds.has(parent.id)) break
-        current = parent
-      }
-      subtreeHeight = Math.max(subtreeHeight, height)
-    }
-    if (targetParentDepth + subtreeHeight > MAX_CARD_HIERARCHY_DEPTH) {
-      ctx.showImportantNotice(formatLocalized('移动后会超过卡片层级的安全上限 {depth} 层。', 'Moving this card would exceed the {depth}-level hierarchy safety limit.', { depth: MAX_CARD_HIERARCHY_DEPTH }))
-      return false
-    }
-
-    // Perform the move
-    const moved = sourceBoard.cards.filter((card) => movingIds.has(card.id)).map((card) => ({
-      ...card, boardId: targetBoardId,
-      parentId: card.id === noteId ? targetParentId : card.parentId
-    }))
-    const remaining = targetBoard.cards.filter(card => !movingIds.has(card.id))
-    const index = beforeId ? remaining.findIndex(card => card.id === beforeId) : -1
-    const ordered = (index >= 0 ? [...remaining.slice(0, index), ...moved, ...remaining.slice(index)] : [...remaining, ...moved])
-      .map((card, sort) => card.sort === sort ? card : { ...card, sort })
-    const positions = ordered.filter(card => cardsById.get(card.id) !== card)
-      .map(({ id, boardId, parentId, sort }) => ({ id, boardId, parentId, sort }))
-    const active = captureWorkspaceGuard()
-    try {
-      if (!await workspaceRepository.saveCardPositions(positions) || !active()) return false
-      ctx.setState((current) => current && active() ? {
-        ...current,
-        boards: mergeCardPositions(current.boards, sourceBoard.id, targetBoardId, ordered, movingIds),
-        incrementalPersistenceVersion: (current.incrementalPersistenceVersion || 0) + 1
-      } : current)
-      ctx.onCardHierarchyChanged([sourceParentId, targetParentId])
-      return true
-    } catch (error) {
-      console.error('保存笔记位置失败', error)
-      ctx.showImportantNotice(localize('笔记位置保存失败，请重试', 'The note position could not be saved. Please try again.'))
-      return false
-    }
   }
 
   async function moveCardInTagView(cardId: string, targetBoardId: string): Promise<void> {
@@ -2237,45 +1948,30 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     const targetIsValid = targetTagIds.every((targetTagId, index) => targetTagId === null
       || ctx.activeTags.some((tag) => tag.id === targetTagId && tag.parentId === activeTagViewConfig.categoryTagIds[index]))
     if (!targetIsValid) return
-    const categoryTagIds = new Set<string>()
-    const visit = (tagId: string): void => {
-      if (categoryTagIds.has(tagId)) return
-      categoryTagIds.add(tagId)
-      ctx.activeTags.filter((tag) => tag.parentId === tagId).forEach((tag) => visit(tag.id))
-    }
-    activeTagViewConfig.categoryTagIds.forEach(visit)
-    const updatedAt = new Date().toISOString()
-    // A tag-view drag is a business mutation. Resolve its source entity from
-    // SQLite even when a resident copy exists so a stale page cannot overwrite
-    // a newer tag or execution-state change.
+    const sameWorkspace = captureWorkspaceGuard()
     const currentCard = (await workspaceRepository.loadCardEntities([cardId]))[0]
-    if (!currentCard) return
-    const nextTagIds = currentCard.tagIds.filter((tagId) => !categoryTagIds.has(tagId))
-    targetTagIds.forEach((targetTagId) => { if (targetTagId) nextTagIds.push(targetTagId) })
-    const normalizedTagIds = [...new Set(nextTagIds)]
-    const tagsChanged = normalizedTagIds.length !== currentCard.tagIds.length
-      || normalizedTagIds.some((tagId) => !currentCard.tagIds.includes(tagId))
-    if (!tagsChanged) return
-    const combinationKey = targetTagIds.map((tagId) => tagId || 'unassigned').join('|')
-    const mappedStatus = activeTagViewConfig.statusMappings[combinationKey]
-    const nextCard = applyCardPatch(currentCard, {
-      tagIds: normalizedTagIds,
-      ...(mappedStatus ? { status: mappedStatus } : {})
-    }, updatedAt)
-    const persistedPatch: CardMutationPatch = {
-      addTagIds: normalizedTagIds.filter((tagId) => !currentCard.tagIds.includes(tagId)),
-      removeTagIds: currentCard.tagIds.filter((tagId) => !normalizedTagIds.includes(tagId))
-    }
+    if (!currentCard || !sameWorkspace()) return
+    const change = await workspaceRepository.planTagMove({
+      categories: activeTagViewConfig.categoryTagIds, targets: targetTagIds, current: currentCard.tagIds,
+      tags: ctx.activeTags.map(({ id, parentId }) => ({ id, parentId: parentId ?? null })),
+      mappings: activeTagViewConfig.statusMappings
+    })
+    if (!sameWorkspace() || !change || (!change.add.length && !change.remove.length)) return
+    const persistedPatch: CardMutationPatch = { addTagIds: change.add, removeTagIds: change.remove }
+    const mappedStatus = change.status
     if (mappedStatus) {
+      const nextCard = applyCardPatch(currentCard, { status: mappedStatus }, new Date().toISOString())
       persistedPatch.status = nextCard.status
       persistedPatch.executionStatus = nextCard.executionStatus
       persistedPatch.lifecycleStatus = nextCard.lifecycleStatus
       persistedPatch.statusChangedAt = nextCard.statusChangedAt
       persistedPatch.startedAt = nextCard.startedAt
     }
+    const unfinished = mappedStatus === 'done' ? findFocus(ctx.state?.focus, cardId) : undefined
     const persisted = await persistCardPatch(currentCard, persistedPatch, true)
     if (persisted && mappedStatus && mappedStatus !== currentCard.status) {
       ctx.onCardStatusChanged(cardId, ctx.state ? ctx.cardFilterStatus(ctx.state, currentCard) : currentCard.status)
+      if (unfinished) await notifyCardCompleted(currentCard, unfinished, sameWorkspace)
     }
   }
 
@@ -2299,117 +1995,156 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     if (moving?.boardId === targetBoardId) moveCard(ctx.dragCardId, targetBoardId, beforeId, undefined, false)
   }
 
-  async function startFocus(cardId: string): Promise<void> {
+  let focusBusy = false
+  async function startFocus(cardId: string, options?: CardFocusOptions): Promise<void> {
+    if (focusBusy) return
+    focusBusy = true
+    try { await startCardTimer(cardId, options) } finally { focusBusy = false }
+  }
+
+  async function allowFocus(kind: NonNullable<FocusSession['targetType']>, id: string, title: string, untimed = false): Promise<boolean> {
+    const current = ctx.state?.focus
+    if (!current) return true
+    const prior = findFocus(current, id, kind)
+    if (!prior && focusItems(current).length >= MAX_FOCUS_SESSIONS) {
+      ctx.showImportantNotice(localize('最多保留 60 个未完成的推进，请先在推进列表中结束一个。', 'You can keep up to 60 unfinished sessions. End one in the focus list first.'))
+      return false
+    }
+    if (untimed || !current.running) return true
+    if (current === prior || (current.elapsedMs == null && current.endsAt <= Date.now())) return false
+    if (ctx.directFocusSwitch) return true
+    const active = captureWorkspaceGuard()
+    const name = current.targetType === 'global' ? localize('快速推进', 'Quick focus')
+      : ctx.focusDisplayName || localize('当前推进', 'Current focus')
+    const accepted = await showAppConfirm({
+      title: localize('切换推进任务？', 'Switch focus?'),
+      message: formatLocalized('“{from}”已推进 {time}，切换到“{to}”后将暂停，进度会保留。',
+        '“{from}” has run for {time}. Switching to “{to}” will pause it and keep its progress.',
+        { from: name, time: formatDuration(focusElapsedMs(current, Date.now())), to: title }),
+      confirmLabel: prior ? localize('暂停并继续', 'Pause and resume') : localize('暂停并切换', 'Pause and switch')
+    })
+    return accepted && active() && ctx.state?.focus === current
+  }
+
+  async function startCardTimer(cardId: string, options?: CardFocusOptions): Promise<void> {
     if (!ctx.state) return
-    const card = ctx.allCards.find((item) => item.id === cardId) || (await workspaceRepository.loadCardEntities([cardId]))[0]
-    if (!card || card.kind === 'note' || card.status === 'done' || card.status === 'staged' || card.status === 'abandoned' || card.status === 'deleted') {
-      await showAppAlert({ title: localize('无法开始推进', 'Cannot start focus'), message: localize('只有进行中的卡片可以推进。', 'Only in-progress cards can be focused.') })
+    const marker = findFocus(ctx.state.focus, cardId)
+    if (marker?.untimed) return
+    const active = captureWorkspaceGuard()
+    const snapshot = await loadExecutionSnapshot(cardId)
+    const card = snapshot?.card
+    if (!active()) return
+    if (!card || cardTypeOf(card) !== 'task' || lifecycleStatusOf(card) !== 'normal' || (card.status !== 'staged' && card.status !== 'in_progress')) {
+      await showAppAlert({ title: localize('无法开始推进', 'Cannot start focus'), message: localize('只有暂存或进行中的任务可以推进。', 'Only staged or in-progress tasks can start focus.') })
       return
     }
-    if (ctx.state.focus && ((ctx.state.focus.targetType || 'card') !== 'card' || ctx.state.focus.cardId !== cardId)) {
-      await showAppAlert({ title: localize('已有推进正在进行', 'A focus session is already active'), message: localize('请先结束当前推进，再开始新的推进。', 'End the current focus session before starting another one.') })
+    const previous = ctx.state.focus
+    const existing = findFocus(previous, cardId)
+    if (existing !== marker || (existing && options?.untimed)) return
+    if (previous?.running && findFocus(previous, cardId) === previous) {
+      if (previous.elapsedMs != null || previous.endsAt > Date.now()) pauseFocus()
       return
     }
-    const startResult = await confirmCardCanStart(cardId)
-    if (!startResult.allowed) return
+    if (!await allowFocus('card', cardId, localizeGeneratedName(card.title, card.titleAutoGenerated), options?.untimed) || !active()) return
+    const startResult = await confirmCardCanStart(cardId, snapshot)
+    if (!active() || !startResult.allowed || ctx.state.focus !== previous) return
+    if (card.status === 'staged') {
+      if (!await updateCard(cardId, { status: 'in_progress' }, card) || !active()) return
+    }
     ctx.setState((current) => {
-      if (!current || (current.focus && current.focus.cardId !== cardId)) return current
-      if (current.focus?.running) return current
-      const durationMs = current.focus?.durationMs || current.focusSettings.durationMinutes * 60 * 1000
-      const remainingMs = current.focus?.remainingMs || durationMs
+      if (!current || current.focus !== previous) return current
+      const durationMs = (options?.minutes ?? current.focusSettings.durationMinutes) * 60 * 1000
       const timestamp = Date.now()
       const updatedAt = new Date(timestamp).toISOString()
       const boards = current.boards.map((board) => ({ ...board, cards: board.cards.map((item) => {
         return startResult.forceTimeIds.has(item.id) ? { ...item, availableAt: dateTimeInputValue(new Date(timestamp)), startedAt: item.startedAt || updatedAt, updatedAt } : item
       }) }))
-      return expandRepeatCards({ ...current, boards, focus: { cardId, targetType: 'card', startedAt: timestamp, endsAt: timestamp + remainingMs, remainingMs, durationMs, running: true } })
+      return { ...current, boards, focus: options?.untimed ? startUntimed(current.focus, cardId, timestamp) : switchFocus(current.focus, 'card', cardId, durationMs, timestamp, options?.countUp ?? ctx.countUp) }
     })
+    options?.onStarted()
     ctx.setNow(Date.now())
     ctx.showNotice(formatLocalized('已经开始推进卡片“{card}”', 'Started focusing card “{card}”', { card: localizeGeneratedName(card.title || '无标题', card.titleAutoGenerated) }))
   }
 
   function startBoardFocus(boardId: string): void {
-    const board = ctx.state?.boards.find((item) => item.id === boardId && item.status === 'active' && !isInboxBoardId(item.id))
-    if (!board) return
-    if (ctx.state?.focus && ((ctx.state.focus.targetType || 'card') !== 'board' || ctx.state.focus.cardId !== boardId)) {
-      void showAppAlert({ title: localize('已有推进正在进行', 'A focus session is already active'), message: localize('请先结束当前推进，再开始新的推进。', 'End the current focus session before starting another one.') })
-      return
-    }
-    ctx.setState((current) => {
-      if (!current || (current.focus && ((current.focus.targetType || 'card') !== 'board' || current.focus.cardId !== boardId))) return current
-      if (current.focus?.running) return current
-      const durationMs = current.focus?.durationMs || current.focusSettings.durationMinutes * 60 * 1000
-      const remainingMs = current.focus?.remainingMs || durationMs
-      const timestamp = Date.now()
-      return { ...current, focus: { cardId: boardId, targetType: 'board', startedAt: timestamp, endsAt: timestamp + remainingMs, remainingMs, durationMs, running: true } }
-    })
-    ctx.setNow(Date.now())
-    ctx.showNotice(formatLocalized('已经开始推进看板“{board}”', 'Started focusing board “{board}”', { board: localizeGeneratedName(board.title, board.titleAutoGenerated) }))
+    const board = ctx.state?.boards.find(item => item.id === boardId && item.status === 'active' && !isInboxBoardId(item.id))
+    if (board) void switchOtherFocus('board', boardId, board.title)
   }
 
   function startProjectFocus(projectId: string): void {
-    const project = ctx.state?.projects.find((item) => item.id === projectId && !item.deletedAt && !item.archivedAt)
-    if (!project) return
-    if (ctx.state?.focus && (ctx.state.focus.targetType !== 'project' || ctx.state.focus.cardId !== projectId)) {
-      void showAppAlert({ title: localize('已有推进正在进行', 'A focus session is already active'), message: localize('请先结束当前推进，再开始新的推进。', 'End the current focus session before starting another one.') })
-      return
-    }
-    ctx.setState((current) => {
-      if (!current || (current.focus && (current.focus.targetType !== 'project' || current.focus.cardId !== projectId))) return current
-      if (current.focus?.running) return current
-      const durationMs = current.focus?.durationMs || current.focusSettings.durationMinutes * 60 * 1000
-      const remainingMs = current.focus?.remainingMs || durationMs
-      const timestamp = Date.now()
-      return { ...current, focus: { cardId: projectId, targetType: 'project', startedAt: timestamp, endsAt: timestamp + remainingMs, remainingMs, durationMs, running: true } }
-    })
-    ctx.setNow(Date.now())
-    ctx.showNotice(formatLocalized('已经开始推进项目“{project}”', 'Started focusing project “{project}”', { project: localizeGeneratedName(project.title, project.titleAutoGenerated) }))
+    const project = ctx.state?.projects.find(item => item.id === projectId && !item.deletedAt && !item.archivedAt)
+    if (project) void switchOtherFocus('project', projectId, project.title)
   }
 
   function startGlobalFocus(durationMinutes?: number): void {
-    if (ctx.state?.focus && ctx.state.focus.targetType !== 'global') {
-      void showAppAlert({ title: localize('已有推进正在进行', 'A focus session is already active'), message: localize('请先结束当前推进，再开始新的推进。', 'End the current focus session before starting another one.') })
-      return
-    }
-    ctx.setState((current) => {
-      if (!current || (current.focus && current.focus.targetType !== 'global')) return current
-      if (current.focus?.running) return current
-      const requestedDurationMinutes = durationMinutes && [20, 40, 60, 120].includes(durationMinutes)
-        ? durationMinutes : current.focusSettings.durationMinutes
-      const durationMs = current.focus?.durationMs || requestedDurationMinutes * 60 * 1000
-      const remainingMs = current.focus?.remainingMs || durationMs
-      const timestamp = Date.now()
-      return { ...current, focus: { cardId: '__global_focus__', targetType: 'global', startedAt: timestamp, endsAt: timestamp + remainingMs, remainingMs, durationMs, running: true } }
-    })
-    ctx.setNow(Date.now())
-    ctx.showNotice(localize('已经开始全局推进', 'Started global focus'))
+    void switchOtherFocus('global', '__global_focus__', localize('快速推进', 'Quick focus'), durationMinutes)
   }
 
-  function pauseFocus(): void {
+  async function switchOtherFocus(kind: 'project' | 'board' | 'global', id: string, title: string, minutes?: number): Promise<void> {
+    if (focusBusy) return
+    focusBusy = true
+    const active = captureWorkspaceGuard()
+    const previous = ctx.state?.focus
+    try {
+      if (!await allowFocus(kind, id, title) || !active()) return
+      const timestamp = Date.now()
+      ctx.setSilentState(current => {
+        if (!current || current.focus !== previous) return current
+        const duration = minutes && Number.isInteger(minutes) && minutes >= 10 && minutes <= 120 ? minutes : current.focusSettings.durationMinutes
+        return { ...current, focus: switchFocus(current.focus, kind, id, duration * 60000, timestamp, kind === 'global' && ctx.countUp) }
+      })
+      ctx.setNow(timestamp)
+    } finally { focusBusy = false }
+  }
+
+  function pauseFocus(now = Date.now()): void {
     const focus = ctx.state?.focus
     const targetType = focus?.targetType || 'card'
     const card = focus && targetType === 'card' ? ctx.allCards.find((item) => item.id === focus.cardId) : undefined
     const board = focus && targetType === 'board' ? ctx.state?.boards.find((item) => item.id === focus.cardId) : undefined
     const project = focus?.targetType === 'project' ? ctx.state?.projects.find((item) => item.id === focus.cardId) : undefined
     ctx.setState((current) => current?.focus ? {
-      ...current, focus: { ...current.focus, remainingMs: Math.max(0, current.focus.endsAt - Date.now()), running: false }
+      ...current, focus: current.focus.running ? toggleFocusClock(current.focus, now) : current.focus
     } : current)
     if (card) ctx.showNotice(formatLocalized('卡片“{card}”的推进已经暂停', 'Focus paused for card “{card}”', { card: localizeGeneratedName(card.title || '无标题', card.titleAutoGenerated) }))
     if (board) ctx.showNotice(formatLocalized('看板“{board}”的推进已经暂停', 'Focus paused for board “{board}”', { board: localizeGeneratedName(board.title, board.titleAutoGenerated) }))
     if (project) ctx.showNotice(formatLocalized('项目“{project}”的推进已经暂停', 'Focus paused for project “{project}”', { project: localizeGeneratedName(project.title, project.titleAutoGenerated) }))
-    if (focus?.targetType === 'global') ctx.showNotice(localize('全局推进已经暂停', 'Global focus paused'))
+    if (focus?.targetType === 'global') ctx.showNotice(localize('快速推进已经暂停', 'Quick focus paused'))
   }
 
-  async function stopFocus(): Promise<void> {
-    if (!ctx.state?.focus) return
-    const focus = ctx.state.focus
-    const durationMs = focus.durationMs || ctx.state.focusSettings.durationMinutes * 60 * 1000
-    const remainingMs = focus.running ? Math.max(0, focus.endsAt - Date.now()) : focus.remainingMs
-    const credit = calculateFocusCredit(durationMs, remainingMs)
-    const currentFocusBoard = focus.targetType === 'board' ? ctx.state.boards.find((board) => board.id === focus.cardId)
+  async function stopFocus(item?: FocusSession, discard = false): Promise<boolean> {
+    if (focusBusy) return false
+    focusBusy = true
+    try { return await endSession(item, discard) } finally { focusBusy = false }
+  }
+
+  async function endSession(item?: FocusSession, discard = false): Promise<boolean> {
+    if (!ctx.state?.focus) return false
+    const focus = item ?? ctx.state.focus
+    if (findFocus(ctx.state.focus, focus.cardId, focus.targetType) !== focus) return false
+    const active = captureWorkspaceGuard()
+    const now = Date.now()
+    if (focus.elapsedMs == null && focus.running && focus.endsAt <= now) return false
+    const elapsed = focusElapsedMs(focus, now)
+    const qualifies = qualifiesForFocusCredit(elapsed)
+    const credit = { elapsedMinutes: elapsed / 60_000, pomodoros: 1 }
+    let currentFocusBoard = focus.targetType === 'board' ? ctx.state.boards.find((board) => board.id === focus.cardId)
       : (focus.targetType || 'card') === 'card' ? ctx.state.boards.find((board) => board.cards.some((card) => card.id === focus.cardId)) : undefined
+    if (!discard && (qualifies || focus.untimed) && !currentFocusBoard && (focus.targetType || 'card') === 'card') {
+      try {
+        currentFocusBoard = (await loadExecutionSnapshot(focus.cardId))?.board
+        if (!active()) return false
+      } catch {
+        ctx.showImportantNotice(localize('暂时无法读取推进卡片，请重试。', 'Could not load the task. Try again.'))
+        return false
+      }
+    }
     const currentFocusCard = (focus.targetType || 'card') === 'card'
       ? currentFocusBoard?.cards.find((card) => card.id === focus.cardId) : undefined
+    if (!discard && focus.untimed && !currentFocusCard) {
+      ctx.showImportantNotice(localize('暂时无法读取推进卡片，请重试。', 'Could not load the task. Try again.'))
+      return false
+    }
     const currentFocusProjectId = focus.targetType === 'project' ? focus.cardId : currentFocusBoard?.projectId || null
     const currentFocusProject = currentFocusProjectId ? ctx.state.projects.find((project) => project.id === currentFocusProjectId) : undefined
     const initialTarget: FocusAllocationTarget | null = focus.targetType === 'global' ? null : focus.targetType === 'project' && currentFocusProject ? {
@@ -2427,27 +2162,57 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       projectTitle: currentFocusProject?.title || null, boardId: currentFocusBoard.id,
       boardTitle: currentFocusBoard.title, updatedAt: currentFocusCard.updatedAt || new Date().toISOString()
     } : null
+    if (!active() || findFocus(ctx.state?.focus, focus.cardId, focus.targetType) !== focus) return false
+    if (focus.running) pauseFocus(now)
     const dialogOptions = {
-      title: localize('确认结束并记录推进', 'Confirm ending and recording this focus session'),
-      message: formatLocalized('本次推进 {minutes} 分钟，折合 {pomodoros} 个番茄。', 'This session lasted {minutes} minutes, equal to {pomodoros} pomodoros.', { minutes: formatFocusDecimal(credit.elapsedMinutes), pomodoros: formatFocusDecimal(credit.pomodoros) }),
+      title: localize('结束推进并记录用时', 'Confirm ending and recording this focus session'),
+      message: formatLocalized('本次用时 {minutes} 分钟。', 'This session lasted {minutes} minutes.', { minutes: formatFocusDecimal(credit.elapsedMinutes) }),
       confirmLabel: localize('结束并计入', 'End and record')
     }
-    const confirmation = await showFocusEndConfirm({ ...dialogOptions, projects: ctx.activeProjects, initialTarget })
-    if (!confirmation) return
-    if (confirmation === 'discard') {
-      ctx.setState((current) => current?.focus ? { ...current, focus: null } : current)
-      return
+    const confirmation = discard ? await showAppConfirm({
+      title: localize('放弃本次推进？', 'Discard this session?'),
+      message: localize('本次用时不会计入统计。', 'This time will not be recorded.'),
+      confirmLabel: localize('放弃推进', 'Discard')
+    }) ? 'discard' : false : focus.untimed
+      ? initialTarget && await showAppConfirm({
+        title: localize('结束不计时推进？', 'End untimed focus?'),
+        message: localize('本次计入 1 次推进，不增加时长。', 'Record one session without adding time.'),
+        confirmLabel: localize('结束并计入', 'End and record')
+      }) ? { target: initialTarget, journal: '' } : false
+      : qualifies
+      ? await showFocusEndConfirm({ ...dialogOptions, projects: ctx.activeProjects, initialTarget })
+      : await showAppConfirm({
+        title: localize('本次推进未满 1 分钟', 'Less than one minute of focus'),
+        message: formatLocalized('已推进 {elapsed}，需满 {minimum}。现在结束将不记录次数和时长。', 'Elapsed {elapsed} of the required {minimum}. Ending now will not record a session or time.', {
+          elapsed: formatDuration(Math.floor(elapsed / 1000) * 1000), minimum: formatDuration(minimumFocusMs)
+        }),
+        confirmLabel: localize('结束且不计入', 'End without recording'),
+        cancelLabel: focus.running ? localize('继续推进', 'Resume') : localize('返回', 'Back')
+      }) ? 'discard' : false
+    const latest = findFocus(ctx.state?.focus, focus.cardId, focus.targetType)
+    if (!active() || !latest || latest.endsAt !== focus.endsAt || latest.running) return false
+    if (!confirmation) {
+      if (focus.running) ctx.setState(current => {
+        if (!current?.focus || current.focus.running || current.focus.endsAt !== focus.endsAt) return current
+        return { ...current, focus: toggleFocusClock(current.focus, Date.now()) }
+      })
+      return false
     }
-    const allocationTarget = typeof confirmation === 'object' ? confirmation : null
+    if (confirmation === 'discard') {
+      ctx.setSilentState((current) => current?.focus ? { ...current, focus: finishFocus(current.focus, focus) } : current)
+      return true
+    }
+    const allocationTarget = confirmation.target
     const creditedMinutes = credit.elapsedMinutes
     const completedAt = new Date().toISOString()
-    const focusRecordId = uid()
+    const focusRecordId = focus.sessionId ?? uid()
     const recordedTargetType: 'project' | 'board' | 'card' | 'global' = allocationTarget?.type || 'global'
     const recordedTargetId = allocationTarget?.id || '__global_focus__'
     const focusProjectId = allocationTarget?.projectId || null
     const focusBoardId = allocationTarget?.boardId || null
     const focusRecord = {
       id: focusRecordId,
+      journal: confirmation.journal,
       targetType: recordedTargetType,
       targetId: recordedTargetId,
       projectId: focusProjectId,
@@ -2460,12 +2225,12 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     } catch (error) {
       console.error('保存推进记录失败', error)
       ctx.showImportantNotice(localize('推进记录保存失败，请重试。', 'Could not save the focus record. Please try again.'))
-      return
+      return false
     }
-    ctx.markSnapshotIgnoredNext()
-    ctx.setState((current) => current ? {
+    if (!active()) return false
+    ctx.setSilentState((current) => current ? {
       ...current,
-      focus: null,
+      focus: finishFocus(current.focus, focus),
       focusRecords: [...current.focusRecords, focusRecord],
       projects: recordedTargetType === 'project' ? current.projects.map((project) => project.id === recordedTargetId
         ? { ...project, focusMinutes: project.focusMinutes + creditedMinutes, pomodoroCount: project.pomodoroCount + credit.pomodoros }
@@ -2480,23 +2245,26 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
           : card)
       })) : current.boards
     } : current)
+    if (focus.untimed) return true
     if (focus.targetType === 'project') {
       const project = ctx.state.projects.find((item) => item.id === focus.cardId)
-      ctx.showNotice(formatLocalized('已经结束项目“{project}”的推进，并记录了 {minutes} 分钟、{pomodoros} 个番茄', 'Ended focus for project “{project}” and recorded {minutes} minutes ({pomodoros} pomodoros)', { project: localizeGeneratedName(project?.title || '未命名项目', project?.titleAutoGenerated), minutes: formatFocusDecimal(creditedMinutes), pomodoros: formatFocusDecimal(credit.pomodoros) }))
+      ctx.showNotice(formatLocalized('已经结束项目“{project}”的推进，并记录了 {minutes} 分钟', 'Ended focus for project “{project}” and recorded {minutes} minutes', { project: localizeGeneratedName(project?.title || '未命名项目', project?.titleAutoGenerated), minutes: formatFocusDecimal(creditedMinutes) }))
     } else if (focus.targetType === 'board') {
       const board = ctx.state.boards.find((item) => item.id === focus.cardId)
-      ctx.showNotice(formatLocalized('已经结束看板“{board}”的推进，并记录了 {minutes} 分钟、{pomodoros} 个番茄', 'Ended focus for board “{board}” and recorded {minutes} minutes ({pomodoros} pomodoros)', { board: localizeGeneratedName(board?.title || '未命名看板', board?.titleAutoGenerated), minutes: formatFocusDecimal(creditedMinutes), pomodoros: formatFocusDecimal(credit.pomodoros) }))
+      ctx.showNotice(formatLocalized('已经结束看板“{board}”的推进，并记录了 {minutes} 分钟', 'Ended focus for board “{board}” and recorded {minutes} minutes', { board: localizeGeneratedName(board?.title || '未命名看板', board?.titleAutoGenerated), minutes: formatFocusDecimal(creditedMinutes) }))
     } else if (focus.targetType === 'global') {
-      ctx.showNotice(formatLocalized('已经结束全局推进，并记录了 {minutes} 分钟、{pomodoros} 个番茄', 'Ended global focus and recorded {minutes} minutes ({pomodoros} pomodoros)', { minutes: formatFocusDecimal(creditedMinutes), pomodoros: formatFocusDecimal(credit.pomodoros) }))
+      ctx.showNotice(formatLocalized('已经结束快速推进，并记录了 {minutes} 分钟', 'Ended quick focus and recorded {minutes} minutes', { minutes: formatFocusDecimal(creditedMinutes) }))
     } else {
       const card = ctx.allCards.find((item) => item.id === focus.cardId)
-      ctx.showNotice(formatLocalized('已经结束卡片“{card}”的推进，并记录了 {minutes} 分钟、{pomodoros} 个番茄', 'Ended focus for card “{card}” and recorded {minutes} minutes ({pomodoros} pomodoros)', { card: localizeGeneratedName(card?.title || '无标题', card?.titleAutoGenerated), minutes: formatFocusDecimal(creditedMinutes), pomodoros: formatFocusDecimal(credit.pomodoros) }))
+      ctx.showNotice(formatLocalized('已经结束卡片“{card}”的推进，并记录了 {minutes} 分钟', 'Ended focus for card “{card}” and recorded {minutes} minutes', { card: localizeGeneratedName(card?.title || '无标题', card?.titleAutoGenerated), minutes: formatFocusDecimal(creditedMinutes) }))
     }
+    return true
   }
 
   async function selectDatabase(mode: 'create' | 'choose' | 'default' | 'delete', value?: string, parentDirectory?: string): Promise<DatabaseInfo | null> {
     if (switching) return null
     switching = true
+    ctx.setThemeEditor(null)
     ctx.setStorageSwitching(true)
     try {
       try {
@@ -2522,9 +2290,8 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
       // Re-normalizing and expanding every loaded project here defeated staged
       // hydration and cloned the workspace during a workspace switch.
       const normalized = result.state
-      ctx.clearOperationHistory()
-      ctx.markSnapshotIgnoredNext()
-      ctx.setState(normalized)
+      ctx.clearOperationHistory(true)
+      ctx.setSilentState(normalized)
       ctx.setView(normalized.lastView)
       ctx.setBoardDisplaySelections(normalized.boardDisplaySettings)
       const restoredProjectId = normalized.lastProjectId && normalized.projects.some((project) => project.id === normalized.lastProjectId && !project.deletedAt && !project.archivedAt)
@@ -2551,6 +2318,35 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     }
   }
 
+  function mergeLocatedBranch(boardContext: Board, active: () => boolean): void {
+    ctx.setState((current) => {
+      if (!current || !active()) return current
+      const existing = current.boards.find((board) => board.id === boardContext.id)
+      if (!existing) return { ...current, boards: [...current.boards, boardContext], deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1 }
+      const knownIds = new Set(existing.cards.map((card) => card.id))
+      const branch = boardContext.cards.filter((card) => !knownIds.has(card.id))
+      if (!branch.length) return current
+      return {
+        ...current,
+        boards: current.boards.map((board) => board.id === existing.id ? { ...board, cards: [...board.cards, ...branch] } : board),
+        deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1
+      }
+    })
+  }
+
+  async function locateStatisticsTask(id: string, visible: () => boolean): Promise<boolean> {
+    const active = captureWorkspaceGuard()
+    const context = await workspaceRepository.loadCardContext(id)
+    const board = context?.board
+    const task = board?.cards.find(card => card.id === id)
+    if (!active() || !visible() || !board || board.status !== 'active' || !task || lifecycleStatusOf(task) !== 'normal') return false
+    mergeLocatedBranch(board, active)
+    openSearchResult({ id, type: 'card', title: task.title, content: '', lifecycle: 'active',
+      projectId: board.projectId || null, boardId: board.id, cardStatus: null, cardKind: 'task',
+      updatedAt: null, navigable: true }, board)
+    return true
+  }
+
   function openSearchResult(result: SearchResult, loadedBoard?: Board, returnable = true): void {
     if (!ctx.state) return
     // Navigation must resolve from SQLite even when a global query has placed
@@ -2559,21 +2355,27 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     // immediately after navigation.
     if (result.type === 'card' && !loadedBoard) {
       const active = captureWorkspaceGuard()
-      void workspaceRepository.loadCardContext(result.id).then((context) => {
-        if (!context || !active()) return
-        ctx.setState((current) => {
-          if (!current || !active()) return current
-          const existing = current.boards.find((board) => board.id === context.board.id)
-          if (!existing) return { ...current, boards: [...current.boards, context.board], deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1 }
-          const knownIds = new Set(existing.cards.map((card) => card.id))
-          const branch = context.board.cards.filter((card) => !knownIds.has(card.id))
-          if (!branch.length) return current
-          return {
-            ...current,
-            boards: current.boards.map((board) => board.id === existing.id ? { ...board, cards: [...board.cards, ...branch] } : board),
-            deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1
+      const note = noteSearchHit(result)
+      if (note && note.lifecycle !== 'active') {
+        void locateInactiveNote(note.id, note.lifecycle).then(owner => {
+          if (!active()) return
+          if (!owner) {
+            ctx.showImportantNotice(localize('笔记位置已变更，请重新搜索。', 'The note moved. Search again.'))
+            return
           }
+          ctx.setSearchOpen(false)
+          ctx.locateDataManagementResult({ ...owner, sourceTitle: note.title,
+            inherited: owner.type !== 'card' || owner.id !== note.id, requestId: ++dataManagementLocateRequestId, returnable })
+          ctx.setView('settings')
+        }).catch(() => {
+          if (active()) ctx.showImportantNotice(localize('无法定位笔记，请重试。', 'Unable to locate the note. Please try again.'))
         })
+        return
+      }
+      const pending = note ? loadNotePath(note.id) : workspaceRepository.loadCardContext(result.id)
+      void pending.then((context) => {
+        if (!context || !active()) return
+        mergeLocatedBranch(context.board, active)
         openSearchResult(result, context.board, returnable)
       }).catch((error) => console.error('加载搜索结果位置失败', error))
       return
@@ -2628,7 +2430,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     const board = loadedBoard || ctx.state.boards.find((item) => item.id === result.boardId)
     const card = board?.cards.find((item) => item.id === result.id)
     if (!card) return
-    if (card.kind === 'note' && result.projectId) {
+    if (cardTypeOf(card) === 'note' && result.projectId) {
       ctx.setActiveViewIds((current) => ({ ...current, [result.projectId!]: NOTES_VIEW_ID }))
       ctx.setState((current) => {
         if (!current) return current
@@ -2636,7 +2438,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
           ...current.tagViewSettings,
           [result.projectId!]: {
             ...(current.tagViewSettings[result.projectId!] || {
-              activeViewId: null, projectInboxVisible: true, taskViewPinned: true, statusViewPinned: true, notesViewPinned: true, notesShowArchived: false, notesHideEmptyContainers: false, views: [],
+              activeViewId: null, projectInboxVisible: true, taskViewPinned: true, statusViewPinned: false, notesViewPinned: false, notesShowArchived: false, notesHideEmptyContainers: false, views: [],
               statusViewBoardOrder: [], statusViewBoardHeights: {}, statusViewWaitingMergeRepeats: true
             }),
             activeViewId: NOTES_VIEW_ID,
@@ -2684,41 +2486,20 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     ctx.setView('boards')
   }
 
-  function openThemeEditor(themeId: string | null): void {
+  function openThemeEditor(themeId: string | null, copyId?: string): void {
     const currentState = ctx.state
     if (!currentState) return
-    const activeSavedTheme = currentState.themeSettings.themes.find((theme) => theme.id === currentState.themeSettings.activeThemeId)
-    const selectedTheme = themeId ? currentState.themeSettings.themes.find((theme) => theme.id === themeId) : null
-    const currentPalette = currentState.themeSettings.activeThemeId === 'custom'
-      ? currentState.themeSettings.customDraft
-      : activeSavedTheme || DEFAULT_THEME_PALETTE
-    const draft = normalizeThemePalette(selectedTheme || currentPalette)
-    ctx.setThemeEditor({
-      themeId,
-      previousActiveThemeId: currentState.themeSettings.activeThemeId,
-      previousDraft: { ...currentState.themeSettings.customDraft }
-    })
-    ctx.setState((current) => current ? {
-      ...current,
-      themeSettings: { ...current.themeSettings, activeThemeId: 'custom', customDraft: draft }
-    } : current)
-    ctx.setView('boards')
+    const sourceId = themeId ?? copyId
+    const source = currentState.themeSettings.themes.find(theme => theme.id === sourceId)
+    const draft = normalizeThemePalette(source ?? defaultThemeTemplate)
+    ctx.setThemeEditor({ themeId, draft, comparing: false })
   }
 
   function updateThemeEditorPalette(palette: ThemePalette): void {
-    ctx.setState((current) => current ? {
-      ...current,
-      themeSettings: { ...current.themeSettings, activeThemeId: 'custom', customDraft: normalizeThemePalette(palette) }
-    } : current)
+    ctx.setThemeEditor(current => current && { ...current, draft: normalizeThemePalette(palette) })
   }
 
   function cancelThemeEditor(): void {
-    if (!ctx.themeEditor) return
-    const previous = ctx.themeEditor
-    ctx.setState((current) => current ? {
-      ...current,
-      themeSettings: { ...current.themeSettings, activeThemeId: previous.previousActiveThemeId, customDraft: previous.previousDraft }
-    } : current)
     ctx.setThemeEditor(null)
   }
 
@@ -2726,14 +2507,14 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     if (!ctx.themeEditor) return
     const title = titleValue.trim().slice(0, 30)
     if (!title) return
-    const editingId = ctx.themeEditor.themeId
+    const { themeId: editingId, draft } = ctx.themeEditor
     ctx.setState((current) => {
       if (!current) return current
-      const theme: SavedTheme = { id: editingId || uid(), title, ...current.themeSettings.customDraft }
+      const theme: SavedTheme = { id: editingId || uid(), title, ...draft }
       const themes = editingId
         ? current.themeSettings.themes.map((item) => item.id === editingId ? theme : item)
         : [...current.themeSettings.themes, theme]
-      return { ...current, themeSettings: { ...current.themeSettings, activeThemeId: theme.id, themes } }
+      return { ...current, themeSettings: { ...current.themeSettings, activeThemeId: theme.id, customDraft: draft, themes } }
     })
     ctx.setThemeEditor(null)
   }
@@ -2766,13 +2547,14 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     updateCard,
     setRepeatPaused,
     completeRepeatOccurrence,
-    openNewCard, convertCardKind,
+    openNewCard, makeDirectory, notes,
     addCardsBatch,
     openCardEditor,
     closeCardEditor,
     addBoard,
     addInboxCard,
     saveBoard,
+    requestAddProject,
     addProject,
     selectActiveProject,
     renameProject,
@@ -2785,8 +2567,6 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     finishBoardDrag,
     setBoardStatus,
     restoreProject,
-    restoreCard,
-    restoreTag,
     permanentlyDelete,
     toggleCollapse,
     setChildDisplaySelection,
@@ -2797,7 +2577,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     confirmCardCanStart,
     cycleCardStatus,
     moveCard,
-    moveNote,
+    moveNote: notes.move,
     moveCardInTagView,
     startCardDrag,
     previewCardPosition,
@@ -2809,7 +2589,7 @@ export function createBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOp
     stopFocus,
     selectDatabase,
     locateCardInProject,
-    openSearchResult,
+    locateStatisticsTask, openSearchResult,
     openThemeEditor,
     updateThemeEditorPalette,
     cancelThemeEditor,
@@ -2831,3 +2611,5 @@ export function useBoardAppOperations(ctx: BoardAppOperationsCtx): BoardAppOpera
   }), [])
   return useMemo(() => createBoardAppOperations(liveContext), [liveContext])
 }
+
+export interface CardFocusOptions { untimed?: boolean; minutes: number; countUp: boolean; onStarted: () => void }

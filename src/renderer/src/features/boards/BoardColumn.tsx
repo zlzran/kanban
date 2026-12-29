@@ -33,7 +33,6 @@ interface BoardColumnProps {
   waitingMergeRepeats?: boolean
   onWaitingMergeRepeatsChange?: (value: boolean) => void
   autoEditTitle: boolean; onAutoEditTitleComplete: () => void
-  autoEditCardId: string | null; autoEditCardField: 'title' | 'content'; onAutoEditComplete: () => void
   childDisplaySelections: Record<string, ChildDisplay>; onSetChildDisplay: (cardId: string, display: ChildDisplay) => void
   onAddCard: (boardId: string, parentId?: string | null) => void
   onAddDirectory?: (boardId: string, parentId?: string | null) => void
@@ -51,6 +50,7 @@ interface BoardColumnProps {
   onCardDragEnter: (boardId: string, beforeId?: string | null) => void
   onDropCard: (cardId: string, boardId: string, beforeId?: string | null) => void; onStartFocus: (cardId: string) => void
   hasMoreCards?: boolean
+  manualPageAvailable?: boolean
   pageLoadResetKey?: string | number
   onLoadMoreCards?: (boardId: string, onSettled?: () => void) => void
   totalCardCount?: number
@@ -100,18 +100,15 @@ export default function BoardColumn(props: BoardColumnProps): React.JSX.Element 
   const [hasHiddenCardsBelow, setHasHiddenCardsBelow] = useState(false)
   const [showResizeLimit, setShowResizeLimit] = useState(false)
   const [renaming, setRenaming] = useState(false)
-  const [titleDraft, setTitleDraft] = useState(editableBoardTitle)
 
   useEffect(() => setPreviewHeight(resolvedHeight), [resolvedHeight])
   useEffect(() => () => {
     if (resizeLimitTimerRef.current !== null) window.clearTimeout(resizeLimitTimerRef.current)
   }, [])
-  useEffect(() => { if (!renaming) setTitleDraft(editableBoardTitle) }, [editableBoardTitle, renaming])
 
   useLayoutEffect(() => {
     if (!props.autoEditTitle || props.virtual) return
     cancelRenameRef.current = false
-    setTitleDraft(editableBoardTitle)
     setRenaming(true)
   }, [board.id, editableBoardTitle, props.autoEditTitle, props.virtual])
 
@@ -163,18 +160,33 @@ export default function BoardColumn(props: BoardColumnProps): React.JSX.Element 
     let measurementFrame: number | null = null
     const measureOverflow = (): void => {
       measurementFrame = null
-      setHasHiddenCardsBelow(contentExceedsMaximum && cardsList.scrollHeight - cardsList.scrollTop - cardsList.clientHeight > 2)
+      // Bottom padding and pagination sentinels are not hidden cards.
+      const last = cardsList.querySelector<HTMLElement>(':scope > .card-item:nth-last-child(1 of .card-item)')
+      const clipped = last && last.getBoundingClientRect().bottom > cardsList.getBoundingClientRect().bottom + 1
+      setHasHiddenCardsBelow(Boolean(contentExceedsMaximum && clipped
+        && cardsList.scrollHeight - cardsList.scrollTop - cardsList.clientHeight > 2))
     }
     const updateOverflow = (): void => {
       if (measurementFrame !== null) return
       measurementFrame = window.requestAnimationFrame(measureOverflow)
     }
     updateOverflow()
+    // A height-limited list can keep the same size while groups appear,
+    // collapse or disappear. Observe its rows as well as the viewport.
     const observer = new ResizeObserver(updateOverflow)
-    observer.observe(cardsList)
+    const observeRows = (): void => {
+      observer.disconnect()
+      observer.observe(cardsList)
+      for (const row of cardsList.children) observer.observe(row)
+      updateOverflow()
+    }
+    const mutations = new MutationObserver(observeRows)
+    mutations.observe(cardsList, { childList: true })
+    observeRows()
     cardsList.addEventListener('scroll', updateOverflow, { passive: true })
     return () => {
       if (measurementFrame !== null) window.cancelAnimationFrame(measurementFrame)
+      mutations.disconnect()
       observer.disconnect()
       cardsList.removeEventListener('scroll', updateOverflow)
     }
@@ -230,22 +242,19 @@ export default function BoardColumn(props: BoardColumnProps): React.JSX.Element 
 
   function startRename(): void {
     cancelRenameRef.current = false
-    setTitleDraft(editableBoardTitle)
     setRenaming(true)
     if (props.manageOpen) props.onManage()
   }
 
-  function finishRename(): void {
+  function finishRename(event: React.FocusEvent<HTMLInputElement>): void {
     if (cancelRenameRef.current) {
       cancelRenameRef.current = false
-      setTitleDraft(editableBoardTitle)
       setRenaming(false)
       if (props.autoEditTitle) props.onAutoEditTitleComplete()
       return
     }
-    const title = titleDraft.trim()
+    const title = event.currentTarget.value.trim()
     if (title && title !== editableBoardTitle) props.onRename(title)
-    if (!title) setTitleDraft(editableBoardTitle)
     setRenaming(false)
     if (props.autoEditTitle) props.onAutoEditTitleComplete()
   }
@@ -354,9 +363,10 @@ export default function BoardColumn(props: BoardColumnProps): React.JSX.Element 
       if (props.dragCardId) props.onDragStart(null)
       if (!draggedBoardId) props.onBoardDragEnd()
     }}>
-    <header className="board-header" draggable={!renaming && boardDraggable} aria-grabbed={props.dragBoardId === board.id}
-      data-drag-tooltip={renaming || !boardDraggable || props.showBoardDragTooltip === false ? undefined : localize('按住并拖拽调整看板位置', 'Hold and drag to reorder boards')}
-      data-selection-tooltip={props.titleHoverDescription || undefined}
+    <header className="board-header" style={{ '--kanban-mark': board.color } as React.CSSProperties} draggable={!renaming && boardDraggable} aria-grabbed={props.dragBoardId === board.id}
+      data-drag-tooltip={renaming || !boardDraggable || props.showBoardDragTooltip === false ? undefined : localize('按住并拖拽调整看板位置', 'Hold and drag to reorder kanbans')}
+      data-selection-tooltip={props.virtual || isProjectInbox ? props.titleHoverDescription || undefined
+        : [props.titleHoverDescription, localize('点击编辑', 'Click to edit')].filter(Boolean).join('\n')}
       onDragStart={(event) => {
         if (!boardDraggable) { event.preventDefault(); return }
         const article = articleRef.current
@@ -373,15 +383,17 @@ export default function BoardColumn(props: BoardColumnProps): React.JSX.Element 
       }}>
       <span className="board-color" style={{ backgroundColor: board.color }} />
       {renaming
-        ? <input ref={titleInputRef} className="board-title board-title-input" value={titleDraft} maxLength={40} aria-label={localize("重命名看板", "Rename board")}
+        ? <input ref={titleInputRef} className="board-title board-title-input" defaultValue={editableBoardTitle} maxLength={40} aria-label={localize("重命名看板", "Rename kanban")}
           onPointerDown={(event) => event.stopPropagation()} onDragStart={(event) => event.preventDefault()}
-          onChange={(event) => setTitleDraft(event.target.value)} onBlur={finishRename}
+          onBlur={finishRename}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
             if (event.key === 'Enter') event.currentTarget.blur()
             if (event.key === 'Escape') { cancelRenameRef.current = true; event.currentTarget.blur() }
           }} />
-        : <button className="board-title" draggable={boardDraggable} onClick={() => { if (!props.virtual && !isProjectInbox && !suppressRenameRef.current) startRename() }}>{localizeGeneratedName(board.title, board.titleAutoGenerated)}</button>}
-      <span className="board-count">{props.statistics?.cardCount ?? props.totalCardCount ?? visibleCount}</span>
+        : <button className="board-title" title={props.virtual ? localizeGeneratedName(board.title, board.titleAutoGenerated) : undefined}
+          draggable={boardDraggable} onClick={() => { if (!props.virtual && !isProjectInbox && !suppressRenameRef.current) startRename() }}>{localizeGeneratedName(board.title, board.titleAutoGenerated)}</button>}
+      <span className="board-count" data-loaded-count={props.virtual ? board.cards.length : undefined}>{props.statistics?.cardCount ?? props.totalCardCount ?? visibleCount}</span>
       {isProjectInbox && !props.virtual && props.onHideProjectInbox && <button type="button"
         className="project-inbox-hide" aria-label={localize('隐藏项目收件箱', 'Hide project inbox')}
         onPointerDown={event => event.stopPropagation()}
@@ -406,7 +418,7 @@ export default function BoardColumn(props: BoardColumnProps): React.JSX.Element 
           <ExecutionModeIcon mode={board.executionMode} />
         </button>)}
       {!props.virtual && (!isProjectInbox || hasBoardFocusStats) &&
-        <FocusTotal scope="board" minutes={boardFocusMinutes} pomodoros={boardPomodoroCount} />}
+        <FocusTotal projectId={board.projectId} boardId={board.id} scope="board" minutes={boardFocusMinutes} pomodoros={boardPomodoroCount} />}
       {props.onWaitingMergeRepeatsChange && <div className="board-header-filter-action"
         onPointerDown={(event) => event.stopPropagation()} onDragStart={(event) => event.preventDefault()}>
         <MergeRepeatsButton mode="merge" value={props.waitingMergeRepeats !== false}
@@ -416,8 +428,7 @@ export default function BoardColumn(props: BoardColumnProps): React.JSX.Element 
         onOpen={() => { if (props.manageOpen) props.onManage() }} onChange={props.onFilterChange} />}
       {!props.virtual && !isProjectInbox && <BoardManagementMenu board={board} projects={props.projects} open={props.manageOpen} onToggle={props.onManage} onClose={props.onCloseManage}
         onBatchAdd={() => props.onBatchAddCards(board.id)} onAddDirectory={props.onAddDirectory ? () => props.onAddDirectory?.(board.id) : undefined}
-        onRename={startRename} onSetStatus={props.onSetStatus}
-        onSetExecutionMode={props.onSetExecutionMode} onSetProject={props.onSetProject} />}
+        onSetStatus={props.onSetStatus} onSetProject={props.onSetProject} />}
     </header>
     <CardList {...props} aggregate={false} parentDisplay={undefined} disableDrag={Boolean(props.disableCardDrag)} mergeRepeats={props.mergeRepeats}
       showNoteTaskGroups={props.showNoteTaskGroups}
@@ -443,6 +454,6 @@ export default function BoardColumn(props: BoardColumnProps): React.JSX.Element 
         event.stopPropagation()
         setPreviewHeight(defaultHeight)
         props.onSetHeight(null)
-      }} title={localize("拖拽调整看板最大高度，双击恢复默认高度", "Drag to resize the board maximum height; double-click to restore the default")} aria-label={localize("调整看板最大高度", "Resize board maximum height")} />
+      }} title={localize("拖拽调整看板最大高度，双击恢复默认高度", "Drag to set the maximum kanban height. Double-click to reset.")} aria-label={localize("调整看板最大高度", "Resize kanban maximum height")} />
   </article>
 }

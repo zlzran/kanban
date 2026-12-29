@@ -1,15 +1,29 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useFloatingMenu } from '../hooks/useContextMenuPosition'
+import type { StatusColumn } from '../platform/statusColumns'
+import { Pause } from '../components/icons/Glyph'
+import { useFocusHistory } from '../features/focus/FocusHistory'
+import { focusBannerTargetTitle } from '../../../shared/utils/focusBanner'
+import { focusItems, MAX_FOCUS_SESSIONS } from '../../../shared/utils/focusSessions'
+import { focusDisplayMs } from '../../../shared/utils/focusClock'
+import { CardFocusProvider, FocusSettings, DurationPicker, validFocusMinutes } from '../features/focus/CardFocusPanel'
+import type { CardFocusOptions } from '../operations/boardAppOperations'
+import { SyncConflictDialog } from '../features/settings/SyncConflicts'
+import { subscribeEntities } from '../platform/entitySubscriptions'
+import ReminderCenter from '../components/ReminderCenter'
+import { captureWorkspaceGuard, workspaceRepository } from '../platform/electronWorkspaceRepository'
+import { idleOptions, usePrivacyTimeout } from '../hooks/usePrivacyTimeout'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { formatLocalized, localize } from '../contexts/LanguageContext'
-import { CardActionIcon, CloudSyncIcon, FootprintIcon, PrivacyLockIcon, ProjectFocusIcon, ReminderBellIcon, SearchIcon } from '../components/icons/AppIcons'
+import { EyeIcon, CardActionIcon, CloudSyncIcon, FootprintIcon, PrivacyLockIcon, ProjectFocusIcon, ReminderBellIcon, SearchIcon } from '../components/icons/AppIcons'
 import { formatShortcut, shortcutMatches } from '../utils/shortcuts'
 import { ProjectBar, ProjectInfoBar, ProjectName } from '../features/projects/ProjectComponents'
-import { AppSidebar, FocusPanel, type AppView, type VisitHistoryEntry } from './AppSidebar'
+import { AppSidebar, FocusPanel, FocusSessionSummary, bannerProgress, type AppView, type VisitHistoryEntry } from './AppSidebar'
 import { formatDuration as _formatDuration, formatFocusDecimal } from '../../../shared/utils'
 import type { BoardLayoutTuning } from '../features/settings/BoardLayoutTuner'
-import type { ProjectPrivacyState, ReminderActivityPage, SidebarItemId } from '../../../shared/types'
+import type { ProjectPrivacyState, SidebarItemId } from '../../../shared/types'
 import { syncService } from '../platform/electronSyncService'
-import { showAppAlert } from '../components/feedback/AppDialogPopover'
+import { showAppAlert, showAppConfirm } from '../components/feedback/AppDialogPopover'
 import { PROJECT_PRIVACY_SECURITY_QUESTION_IDS } from '../../../shared/constants'
 import type { ProjectPrivacySecurityAnswer, ProjectPrivacySecurityQuestionId } from '../../../shared/types'
 
@@ -19,7 +33,9 @@ export interface AppLayoutSurfaceBrightness {
   card: number
 }
 
+type ReadHistory = import('../hooks/useUndoRedo').UseUndoRedoResult['readHistory']
 export interface AppLayoutProps {
+  readHistory: ReadHistory
   view: AppView
   fontSize: BoardState['displaySettings']['fontSize']
   surfaceThemeColor: string
@@ -28,6 +44,10 @@ export interface AppLayoutProps {
   defaultTheme: boolean
   boardLayoutTuning?: BoardLayoutTuning | null
   activeProjects: Project[]
+  openProjects: Project[]
+  pinnedProjectIds: ReadonlySet<string>
+  onToggleProjectPin: (id: string) => void
+  onCloseProjectTab: (id: string) => void
   focusProjects: Project[]
   activeProjectId: string | null
   requestedProjectRenameId: string | null
@@ -37,11 +57,18 @@ export interface AppLayoutProps {
   projectPomodoroCount: number
   visibleBoards: Board[]
   activeTags: CardTag[]
+  statusColumns: StatusColumn[]
+  onToggleStatusColumn: (status: StatusColumn) => void
+  projectHasNotes: boolean
   tagViewSettings?: ProjectTagViewSettings
   focus: BoardState['focus']
+  countUp: boolean
+  onCountUpChange: (value: boolean) => void
+  focusIndicators: FocusIndicators
+  onFocusIndicatorChange: (key: keyof FocusIndicators, enabled: boolean) => void
+  onFocusDurationChange: (minutes: number) => void
+  pausedActions: { title: string; resume: () => void }[]
   globalFocusDurationMinutes: number
-  inAppFocusBannerEnabled: boolean
-  globalFocusStatistics: { totalMinutes: number; totalPomodoros: number }
   focusHeading: string
   focusTargetTitle: string | null
   shortcuts: Pick<BoardState['shortcuts'], 'boards' | 'inboxView' | 'important' | 'habits' | 'plan' | 'tags' | 'settings' | 'projectTabs' | 'projectFocus' | 'syncWorkspace' | 'globalFocus'>
@@ -51,13 +78,15 @@ export interface AppLayoutProps {
   sidebarOrder: SidebarItemId[]
   sidebarPinned: SidebarItemId[]
   onSidebarLayoutChange: (order: SidebarItemId[], pinned: SidebarItemId[]) => void
+  navigation: React.ReactNode
+  locationStatus: React.ReactNode
   visitHistory: VisitHistoryEntry[]
   onVisitHistoryEntry: (key: string) => void
   projectFocusEnabled: boolean
   projectFocusIds: Set<string>
   onProjectFocusChange: (enabled: boolean, ids: Set<string>) => void
   onSelectActiveProject: (projectId: string) => void
-  onAddProject: () => string | null
+  onAddProject: () => void
   onRenameProject: (projectId: string, title: string) => void
   onProjectRenameComplete: (projectId: string, confirmed: boolean) => void
   onReorderProjects: (draggedId: string, targetId: string) => void
@@ -69,9 +98,14 @@ export interface AppLayoutProps {
   onDeleteProject: (projectId: string) => void
   projectPrivacy: ProjectPrivacyState
   onProjectPrivacyChange: (state: ProjectPrivacyState) => void
+  canAddPrivateProject: boolean
+  onPrivacyUpgrade: () => void
   onStartGlobalFocus: (durationMinutes?: number) => void
   onToggleFocusRun: () => void
-  onStopFocus: () => void
+  onStartTaskTimer: (id: string, options?: CardFocusOptions) => void
+  directFocusSwitch: boolean
+  onDirectFocusSwitch: (enabled: boolean) => void
+  onStopFocus: (item?: NonNullable<BoardState['focus']>, discard?: boolean) => void
   onLocateFocusCard?: () => void
   onOpenSearch: () => void
   onOpenReminderCard: (cardId: string) => void
@@ -83,19 +117,37 @@ export interface AppLayoutProps {
 export function AppLayout(props: AppLayoutProps): React.JSX.Element {
   const {
     view, fontSize, surfaceThemeColor, surfaceBrightness, surfacePalette, defaultTheme, boardLayoutTuning,
-    activeProjects, focusProjects, activeProjectId, requestedProjectRenameId,
+    activeProjects, openProjects, pinnedProjectIds, onToggleProjectPin, onCloseProjectTab, focusProjects, activeProjectId, requestedProjectRenameId,
     selectedProject, visibleProjectCardCount, projectFocusMinutes, projectPomodoroCount, visibleBoards,
-    activeTags, tagViewSettings,
-    focus, globalFocusDurationMinutes, inAppFocusBannerEnabled, globalFocusStatistics, focusHeading, focusTargetTitle, shortcuts, searchShortcut, visitHistoryShortcut,
+    activeTags, statusColumns, onToggleStatusColumn, projectHasNotes, tagViewSettings,
+    focus, globalFocusDurationMinutes, focusIndicators, focusHeading, focusTargetTitle, shortcuts, searchShortcut, visitHistoryShortcut,
     onViewChange, sidebarOrder, sidebarPinned, onSidebarLayoutChange, visitHistory, onVisitHistoryEntry, projectFocusEnabled, projectFocusIds, onProjectFocusChange,
     onSelectActiveProject, onAddProject, onRenameProject, onProjectRenameComplete, onReorderProjects,
     onRenameRequestHandled, onTagViewChange, onViewPinValidationFailure, onRenameRequest, onArchiveProject, onDeleteProject, projectPrivacy, onProjectPrivacyChange, onStartGlobalFocus,
     onToggleFocusRun, onStopFocus, onLocateFocusCard, onOpenSearch, onOpenReminderCard, onFocusTargetPointerDown,
     children, overlays
   } = props
+  // Local presentation only. Selecting a marker never switches the active clock.
+  const [bannerMarker, setBannerMarker] = useState<string | null>()
+  useLayoutEffect(() => setBannerMarker(undefined), [focus?.sessionId, focus?.cardId, focus?.targetType, focus?.untimed, focusIndicators.inAppFocusBannerEnabled])
+  const showBanner = focusIndicators.inAppFocusBannerEnabled && (!focus?.untimed || bannerMarker !== null)
   const [privacyDialog, setPrivacyDialog] = useState<{ mode: 'setup' | 'unlock' | 'manage'; anchor: DOMRect; pendingProject?: { id: string; isPrivate: boolean } } | null>(null)
 
+  const lockPrivacy = useCallback(() => {
+    const active = captureWorkspaceGuard()
+    void window.api.lockProjectPrivacy().then((next) => {
+      if (!active()) return
+      onProjectPrivacyChange(next)
+      setPrivacyDialog(null)
+    }).catch(() => showAppAlert({
+      title: localize('无法锁定隐私空间', 'Could not lock private space'),
+      message: localize('请再次点击锁定。', 'Please click Lock again.')
+    }))
+  }, [onProjectPrivacyChange])
+  const timeout = usePrivacyTimeout(projectPrivacy.unlocked, lockPrivacy)
+
   const requestProjectPrivacy = (projectId: string, isPrivate: boolean, anchor: DOMRect): void => {
+    if (isPrivate && !props.canAddPrivateProject) return props.onPrivacyUpgrade()
     if (!projectPrivacy.configured) { setPrivacyDialog({ mode: 'setup', anchor, pendingProject: { id: projectId, isPrivate } }); return }
     if (!projectPrivacy.unlocked) { setPrivacyDialog({ mode: 'unlock', anchor, pendingProject: { id: projectId, isPrivate } }); return }
     void window.api.setProjectPrivate(projectId, isPrivate).then(onProjectPrivacyChange).catch(() => showAppAlert({
@@ -121,6 +173,7 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
         } : {})
       } as React.CSSProperties}
     >
+      <div className="window-top-drag" aria-hidden="true" />
       <AppSidebar view={view} shortcuts={shortcuts} sidebarOrder={sidebarOrder} sidebarPinned={sidebarPinned}
         onViewChange={onViewChange} onSidebarLayoutChange={onSidebarLayoutChange} />
       <main className={`workspace page-workspace ${view}-workspace`} onPointerDownCapture={onFocusTargetPointerDown}>
@@ -128,19 +181,31 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
           {view === 'boards' && (
             <>
               <ProjectBar
-                projects={activeProjects}
+                projects={openProjects}
+                allProjects={activeProjects}
+                pinnedProjectIds={pinnedProjectIds}
+                onToggleProjectPin={onToggleProjectPin}
+                onCloseTab={onCloseProjectTab}
                 privateProjectIds={new Set(projectPrivacy.privateProjectIds)}
                 activeProjectId={activeProjectId}
                 projectTabsShortcut={shortcuts.projectTabs}
                 requestedRenameId={requestedProjectRenameId}
                 onRenameRequestHandled={onRenameRequestHandled}
                 onSelect={onSelectActiveProject}
-                onAdd={() => onAddProject()}
+                onAdd={onAddProject}
                 onRename={onRenameProject}
                 onRenameComplete={onProjectRenameComplete}
                 onReorder={onReorderProjects}
               />
-              <ProjectInfoBar
+              {!openProjects.length && activeProjects.length > 0 && !activeProjectId ? (
+                <section className="project-tab-picker page-content-region">
+                  <h2>{localize('打开项目', 'Open a project')}</h2>
+                  <div>{activeProjects.map(project => <button key={project.id} onClick={() => onSelectActiveProject(project.id)}>
+                    <span className="project-tab-dot" style={{ backgroundColor: project.color }} />
+                    <ProjectName project={project} privateProjectIds={new Set(projectPrivacy.privateProjectIds)} />
+                  </button>)}</div>
+                </section>
+              ) : <ProjectInfoBar
                 project={selectedProject}
                 projectCount={activeProjects.length}
                 boardCount={visibleBoards.length}
@@ -148,6 +213,8 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
                 focusMinutes={projectFocusMinutes}
                 pomodoroCount={projectPomodoroCount}
                 tags={activeTags}
+                statusColumns={statusColumns} onToggleStatusColumn={onToggleStatusColumn}
+                projectHasNotes={projectHasNotes}
                 tagViewSettings={tagViewSettings}
                 onTagViewChange={onTagViewChange}
                 onViewPinValidationFailure={onViewPinValidationFailure}
@@ -156,18 +223,18 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
                 onDelete={onDeleteProject}
                 privateProjectIds={new Set(projectPrivacy.privateProjectIds)}
                 onTogglePrivate={requestProjectPrivacy}
-              />
+              />}
             </>
           )}
-          {children}
-          {inAppFocusBannerEnabled && focus && (
+          <CardFocusProvider settings={props}>{children}</CardFocusProvider>
+          {showBanner && focus && (
             <div className="page-focus-region">
               <FocusPanel
-                running={focus.running}
+                marker={bannerMarker} onMarkerChange={setBannerMarker}
+                focus={focus}
                 heading={focusHeading}
+                pausedActions={props.pausedActions}
                 title={focusTargetTitle}
-                endsAt={focus.endsAt}
-                pausedRemainingMs={focus.remainingMs}
                 formatDuration={_formatDuration}
                 onToggleRun={onToggleFocusRun}
                 onStop={onStopFocus}
@@ -177,14 +244,22 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
           )}
         </div>
       </main>
-      <BottomBar entries={visitHistory} onOpenEntry={onVisitHistoryEntry} projects={focusProjects}
+      <BottomBar onShowMarker={setBannerMarker} navigation={props.navigation} locationStatus={props.locationStatus} readHistory={props.readHistory} entries={visitHistory} onOpenEntry={onVisitHistoryEntry} projects={focusProjects}
         projectFocusEnabled={projectFocusEnabled} projectFocusIds={projectFocusIds} onProjectFocusChange={onProjectFocusChange}
         visitHistoryShortcut={visitHistoryShortcut} projectFocusShortcut={shortcuts.projectFocus}
         syncWorkspaceShortcut={shortcuts.syncWorkspace} globalFocusShortcut={shortcuts.globalFocus} projectPrivacy={projectPrivacy} focus={focus}
-        globalFocusDurationMinutes={globalFocusDurationMinutes}
-        globalFocusStatistics={globalFocusStatistics} onStartGlobalFocus={onStartGlobalFocus} onToggleFocusRun={onToggleFocusRun}
+        countUp={props.countUp} onCountUpChange={props.onCountUpChange}
+        globalFocusDurationMinutes={globalFocusDurationMinutes} focusIndicators={focusIndicators}
+        onFocusDurationChange={props.onFocusDurationChange} onFocusIndicatorChange={props.onFocusIndicatorChange}
+        directFocusSwitch={props.directFocusSwitch} onDirectFocusSwitch={props.onDirectFocusSwitch}
+        currentTitle={focus?.targetType === 'global' ? localize('快速推进', 'Quick focus') : focusTargetTitle} onLocateCurrent={onLocateFocusCard}
+        onStopFocus={onStopFocus}
+        pausedActions={props.pausedActions} onStartGlobalFocus={onStartGlobalFocus} onToggleFocusRun={onToggleFocusRun}
         onOpenReminderCard={onOpenReminderCard}
-        onOpenPrivacy={(anchor) => setPrivacyDialog({ mode: projectPrivacy.configured ? projectPrivacy.unlocked ? 'manage' : 'unlock' : 'setup', anchor })} />
+        onOpenPrivacy={(anchor) => {
+          if (!projectPrivacy.pending && !projectPrivacy.configured && !props.canAddPrivateProject) return props.onPrivacyUpgrade()
+          setPrivacyDialog({ mode: projectPrivacy.pending ? 'unlock' : projectPrivacy.configured ? projectPrivacy.unlocked ? 'manage' : 'unlock' : 'setup', anchor })
+        }} />
       <button
         type="button"
         className="global-search-trigger"
@@ -196,7 +271,8 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
         <SearchIcon />
       </button>
       {overlays}
-      {privacyDialog && <PrivacyPopover mode={privacyDialog.mode} anchor={privacyDialog.anchor} privacyState={projectPrivacy}
+      <SyncConflictDialog locked={projectPrivacy.configured && !projectPrivacy.unlocked} />
+      {privacyDialog && <PrivacyPopover timeout={timeout} onLock={lockPrivacy} mode={privacyDialog.mode} anchor={privacyDialog.anchor} privacyState={projectPrivacy}
         onStateChange={async (next) => {
           onProjectPrivacyChange(next)
           if (privacyDialog.pendingProject) {
@@ -208,9 +284,17 @@ export function AppLayout(props: AppLayoutProps): React.JSX.Element {
   )
 }
 
-function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projectFocusIds, onProjectFocusChange,
-  visitHistoryShortcut, projectFocusShortcut, syncWorkspaceShortcut, globalFocusShortcut, projectPrivacy, focus, globalFocusDurationMinutes, globalFocusStatistics, onStartGlobalFocus, onToggleFocusRun, onOpenReminderCard, onOpenPrivacy }: {
+type FocusIndicators = Pick<BoardState['displaySettings'], 'dockTimerEnabled' | 'statusBarTimerEnabled' | 'inAppFocusBannerEnabled'>
+
+function BottomBar({ onShowMarker, navigation, locationStatus, currentTitle, onLocateCurrent, directFocusSwitch, onDirectFocusSwitch, countUp, onCountUpChange, focusIndicators, onFocusIndicatorChange, onFocusDurationChange, onStopFocus, readHistory, entries, onOpenEntry, projects, projectFocusEnabled, projectFocusIds, onProjectFocusChange,
+  visitHistoryShortcut, projectFocusShortcut, syncWorkspaceShortcut, globalFocusShortcut, projectPrivacy, focus, pausedActions, globalFocusDurationMinutes, onStartGlobalFocus, onToggleFocusRun, onOpenReminderCard, onOpenPrivacy }: {
+  onShowMarker: (id: string) => void
+  readHistory: ReadHistory
   entries: VisitHistoryEntry[]
+  currentTitle: string | null
+  onLocateCurrent?: () => void
+  navigation: React.ReactNode
+  locationStatus: React.ReactNode
   onOpenEntry: (key: string) => void
   projects: Project[]
   projectFocusEnabled: boolean
@@ -222,8 +306,16 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
   globalFocusShortcut: string
   projectPrivacy: ProjectPrivacyState
   focus: BoardState['focus']
+  countUp: boolean
+  onCountUpChange: (value: boolean) => void
+  focusIndicators: FocusIndicators
+  onFocusIndicatorChange: (key: keyof FocusIndicators, enabled: boolean) => void
+  onFocusDurationChange: (minutes: number) => void
+  directFocusSwitch: boolean
+  onDirectFocusSwitch: (enabled: boolean) => void
+  onStopFocus: (item?: NonNullable<BoardState['focus']>, discard?: boolean) => void
+  pausedActions: { title: string; resume: () => void }[]
   globalFocusDurationMinutes: number
-  globalFocusStatistics: { totalMinutes: number; totalPomodoros: number }
   onStartGlobalFocus: (durationMinutes?: number) => void
   onToggleFocusRun: () => void
   onOpenReminderCard: (cardId: string) => void
@@ -231,62 +323,153 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
 }): React.JSX.Element {
   const twoColumnProjects = navigator.platform.toLowerCase().includes('mac') && projects.length > 8
   const [open, setOpen] = useState(false)
+  const [actions, setActions] = useState<ReturnType<ReadHistory> | null>(null)
+  const actionsButton = useRef<HTMLButtonElement>(null)
+  const actionsPanel = useFloatingMenu<HTMLElement>(actions ? actionsButton : null, 'start', 'above')
+  type Range = { direction: 'undo' | 'redo'; count: number }
+  const [direction, setDirection] = useState<Range['direction']>('undo')
+  const [preview, setPreview] = useState<Range | null>(null)
+  const [pendingRange, setPendingRange] = useState<Range | null>(null)
+  const historyOpen = actions !== null
+  useLayoutEffect(() => {
+    if (!historyOpen) return
+    const refresh = (): void => {
+      setPendingRange(null)
+      setPreview(null)
+      setActions(readHistory())
+    }
+    window.addEventListener('yishankanban:history-changed', refresh)
+    return () => window.removeEventListener('yishankanban:history-changed', refresh)
+  }, [historyOpen, readHistory])
+  const range = pendingRange ?? preview
+  const applyRange = ({ direction, count }: Range): void => {
+    const item = actions?.[direction][count - 1]
+    setPreview(null)
+    setPendingRange(null)
+    item?.apply()
+  }
   const [focusOpen, setFocusOpen] = useState(false)
+  const [allMinutes, setAllMinutes] = useState(0)
+  const [globalMinutes, setGlobalMinutes] = useState(0)
+  const [latest, setLatest] = useState<import('../../../shared/types').GlobalFocusStatistics['latest']>()
+  const assignLatest = async (projectId: string): Promise<void> => {
+    const project = projects.find(item => item.id === projectId)
+    if (!project || !latest) return
+    const active = captureWorkspaceGuard()
+    setGlobalFocusOpen(false)
+    const time = new Date(latest.completedAt).toLocaleString()
+    if (!await showAppConfirm({
+      title: localize('分配快速推进', 'Assign quick focus'),
+      message: localize('将这次推进计入项目？', 'Credit this session to the project?') +
+        ' ' + project.title + ' · ' + time + ' · ' + formatFocusDecimal(latest.minutes) + ' min'
+    }) || !active()) return
+    try {
+      await workspaceRepository.assignGlobalFocusRecord(latest.id, 'project', project.id)
+      if (active()) setLatest(current => current?.id === latest.id ? undefined : current)
+    } catch {
+      if (active()) void showAppAlert({
+        title: localize('未能分配推进', 'Could not assign focus'),
+        message: localize('请核对推进记录和项目状态后重试。', 'Check the session and project, then try again.')
+      })
+    }
+  }
+  useEffect(() => {
+    let generation = 0
+    const refresh = (): void => {
+      const request = ++generation
+      void workspaceRepository.loadGlobalFocusStatistics()
+        .then(value => { if (request === generation) { setAllMinutes(value.allMinutes ?? value.totalMinutes); setGlobalMinutes(value.totalMinutes); setLatest(value.latest) } })
+        .catch(error => console.error('加载快速推进统计失败', error))
+    }
+    const stop = subscribeEntities(['focus_record'], refresh)
+    const switched = (): void => { setAllMinutes(0); setGlobalMinutes(0); setLatest(undefined); refresh() }
+    window.addEventListener('yishankanban:workspace-switched', switched)
+    refresh()
+    return () => {
+      generation++
+      stop()
+      window.removeEventListener('yishankanban:workspace-switched', switched)
+    }
+  }, [])
   const [globalFocusOpen, setGlobalFocusOpen] = useState(false)
+  useEffect(() => window.api.onFocusListAction((target) => {
+    if (target?.end && focus && focus.cardId === target.cardId && focus.endsAt === target.endsAt
+      && (focus.targetType || 'card') === (target.targetType || 'card')) {
+      setGlobalFocusOpen(false)
+      onStopFocus()
+      return
+    }
+    if (target && !target.end) {
+      const index = focus?.pausedSessions?.findIndex(item => item.cardId === target.cardId &&
+        (item.targetType || 'card') === (target.targetType || 'card') && item.endsAt === target.endsAt)
+      if (index != null && index >= 0) {
+        setGlobalFocusOpen(false)
+        pausedActions[index].resume()
+        return
+      }
+    }
+    setReminderOpen(false)
+    setFocusOpen(false)
+    setOpen(false)
+    setGlobalFocusOpen(true)
+  }), [focus, pausedActions, onStopFocus])
+  const [showHistory, setShowHistory] = useState(false)
+  useEffect(() => {
+    const openHistory = (): void => {
+      setShowHistory(true)
+      setReminderOpen(true)
+      setOpen(false)
+      setFocusOpen(false)
+      setGlobalFocusOpen(false)
+    }
+    window.addEventListener('open-reminder-history', openHistory)
+    return () => window.removeEventListener('open-reminder-history', openHistory)
+  }, [])
   const [reminderOpen, setReminderOpen] = useState(false)
-  const [reminderActivity, setReminderActivity] = useState<ReminderActivityPage>({ items: [], unreadCount: 0 })
+  const [unreadCount, setUnreadCount] = useState(0)
   const [clock, setClock] = useState(Date.now())
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'success' | 'failed'>('idle')
 
   useLayoutEffect(() => {
-    if (focus?.targetType !== 'global' || !focus.running) return
+    if (!focus?.running || (focus.targetType !== 'global' && focusIndicators.inAppFocusBannerEnabled && !globalFocusOpen)) return
     setClock(Date.now())
     const timer = window.setInterval(() => setClock(Date.now()), 1_000)
     return () => window.clearInterval(timer)
-  }, [focus?.endsAt, focus?.running, focus?.targetType])
+  }, [focus?.endsAt, focus?.running, focus?.targetType, focusIndicators.inAppFocusBannerEnabled, globalFocusOpen])
   const buttonRef = useRef<HTMLButtonElement | null>(null)
   const focusButtonRef = useRef<HTMLButtonElement | null>(null)
   const reminderButtonRef = useRef<HTMLButtonElement | null>(null)
   const globalFocusButtonRef = useRef<HTMLButtonElement | null>(null)
-  const popoverRef = useRef<HTMLElement | null>(null)
-  const focusPopoverRef = useRef<HTMLElement | null>(null)
-  const reminderPopoverRef = useRef<HTMLElement | null>(null)
-  const globalFocusPopoverRef = useRef<HTMLElement | null>(null)
-  const [position, setPosition] = useState({ left: 78, bottom: 38 })
-  const [focusPosition, setFocusPosition] = useState({ left: 112, bottom: 38 })
-  const [reminderPosition, setReminderPosition] = useState({ left: 146, bottom: 38 })
-  const [globalFocusPosition, setGlobalFocusPosition] = useState({ left: 214, bottom: 38 })
+  const popoverRef = useFloatingMenu<HTMLElement>(open ? buttonRef : null, 'start', 'above')
+  const focusPopoverRef = useFloatingMenu<HTMLElement>(focusOpen ? focusButtonRef : null, 'start', 'above')
+  const reminderPopoverRef = useFloatingMenu<HTMLElement>(reminderOpen ? reminderButtonRef : null, 'start', 'above')
+  const openFocusHistory = useFocusHistory()
+  const globalFocusPopoverRef = useFloatingMenu<HTMLElement>(globalFocusOpen ? globalFocusButtonRef : null, 'start', 'above')
 
-  useLayoutEffect(() => {
-    if (!open || !buttonRef.current) return
-    const rect = buttonRef.current.getBoundingClientRect()
-    setPosition({ left: rect.left, bottom: Math.max(8, window.innerHeight - rect.top + 7) })
-  }, [open])
-  useLayoutEffect(() => {
-    if (!focusOpen || !focusButtonRef.current) return
-    const rect = focusButtonRef.current.getBoundingClientRect()
-    setFocusPosition({ left: rect.left, bottom: Math.max(8, window.innerHeight - rect.top + 7) })
-  }, [focusOpen])
-  useLayoutEffect(() => {
-    if (!reminderOpen || !reminderButtonRef.current) return
-    const rect = reminderButtonRef.current.getBoundingClientRect()
-    setReminderPosition({ left: rect.left, bottom: Math.max(8, window.innerHeight - rect.top + 7) })
-  }, [reminderOpen])
-  useLayoutEffect(() => {
-    if (!globalFocusOpen || !globalFocusButtonRef.current) return
-    const rect = globalFocusButtonRef.current.getBoundingClientRect()
-    setGlobalFocusPosition({ left: Math.max(8, rect.left), bottom: Math.max(8, window.innerHeight - rect.top + 7) })
-  }, [globalFocusOpen])
-
-  const refreshReminderActivity = (): void => {
-    void window.api.loadReminderActivity(50).then(setReminderActivity)
-      .catch((error) => console.error('加载提醒记录失败', error))
-  }
+  const [workspaceVersion, setWorkspaceVersion] = useState(0)
+  useEffect(() => {
+    const reset = (): void => {
+      setReminderOpen(false)
+      setUnreadCount(0)
+      setWorkspaceVersion((value) => value + 1)
+    }
+    window.addEventListener('yishankanban:workspace-switched', reset)
+    return () => window.removeEventListener('yishankanban:workspace-switched', reset)
+  }, [])
 
   useEffect(() => {
-    refreshReminderActivity()
-    return window.api.onReminderActivityChanged(refreshReminderActivity)
-  }, [])
+    if (reminderOpen) return
+    let version = 0
+    const refresh = (): void => {
+      const request = ++version
+      void workspaceRepository.loadReminderActivity(1, false).then((page) => {
+        if (request === version) setUnreadCount(page.unreadCount)
+      }).catch(() => { /* Retry on the next activity change or open. */ })
+    }
+    refresh()
+    const unsubscribe = window.api.onReminderActivityChanged(refresh)
+    return () => { version++; unsubscribe() }
+  }, [reminderOpen, projectPrivacy.unlocked, workspaceVersion])
 
   useEffect(() => {
     let eventReceived = false
@@ -304,9 +487,11 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
   useEffect(() => {
     const closeOutside = (event: PointerEvent): void => {
       const path = event.composedPath()
+      if (!path.includes(actionsButton.current as EventTarget) && !path.includes(actionsPanel.current as EventTarget)) setActions(null)
       if (!path.includes(buttonRef.current as EventTarget) && !path.includes(popoverRef.current as EventTarget)) setOpen(false)
       if (!path.includes(focusButtonRef.current as EventTarget) && !path.includes(focusPopoverRef.current as EventTarget)) setFocusOpen(false)
-      if (!path.includes(reminderButtonRef.current as EventTarget) && !path.includes(reminderPopoverRef.current as EventTarget)) setReminderOpen(false)
+      if (!(event.target as Element).closest?.('.themed-picker-popover')
+        && !path.includes(reminderButtonRef.current as EventTarget) && !path.includes(reminderPopoverRef.current as EventTarget)) setReminderOpen(false)
       if (!path.includes(globalFocusButtonRef.current as EventTarget) && !path.includes(globalFocusPopoverRef.current as EventTarget)) setGlobalFocusOpen(false)
     }
     const closeOnEscape = (event: KeyboardEvent): void => {
@@ -367,13 +552,12 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
       }
       if (shortcutMatches(event, globalFocusShortcut)) {
         event.preventDefault()
-        if (focus?.targetType === 'global') onToggleFocusRun()
-        else { setGlobalFocusOpen((current) => !current); setOpen(false); setFocusOpen(false); setReminderOpen(false) }
+        if (!event.repeat) toggleFocusPopover()
       }
     }
     window.addEventListener('keydown', handleBottomBarShortcut, true)
     return () => window.removeEventListener('keydown', handleBottomBarShortcut, true)
-  }, [focus?.targetType, globalFocusShortcut, onToggleFocusRun, projectFocusShortcut, syncState, syncWorkspaceShortcut])
+  }, [globalFocusShortcut, projectFocusShortcut, syncState, syncWorkspaceShortcut])
 
   useEffect(() => {
     const syncAfterNetworkRecovery = (): void => {
@@ -398,13 +582,31 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
     : syncState === 'success' ? localize('当前空间同步成功', 'Current workspace synced')
       : syncState === 'failed' ? localize('同步失败，点击重试', 'Sync failed; click to retry')
         : localize('立即同步当前空间', 'Sync current workspace now')
-  const globalFocusActionTitle = focus?.targetType === 'global'
-    ? focus.running ? localize('暂停全局推进', 'Pause global focus') : localize('继续全局推进', 'Continue global focus')
-    : localize('开始全局推进', 'Start global focus')
-  const globalFocusTitle = `${globalFocusActionTitle} · ${formatShortcut(globalFocusShortcut)}\n${formatLocalized('总时长 {minutes} 分钟 · 番茄数 {pomodoros}', 'Total {minutes} min · {pomodoros} pomodoros', {
-    minutes: formatFocusDecimal(globalFocusStatistics.totalMinutes),
-    pomodoros: formatFocusDecimal(globalFocusStatistics.totalPomodoros)
-  })}`
+  function toggleFocusPopover(): void {
+    setGlobalFocusOpen(current => !current)
+    setOpen(false)
+    setFocusOpen(false)
+    setReminderOpen(false)
+  }
+  const focusTime = focus ? _formatDuration(focusDisplayMs(focus, clock)) : ''
+  const count = focus ? pausedActions.length + 1 : 0
+  const [quickMinutes, setQuickMinutes] = useState(String(globalFocusDurationMinutes))
+  useEffect(() => {
+    if (!globalFocusOpen) setQuickMinutes(String(globalFocusDurationMinutes))
+  }, [globalFocusOpen, globalFocusDurationMinutes])
+  const startQuick = () => {
+    if (!countUp && !validFocusMinutes(quickMinutes)) return
+    setGlobalFocusOpen(false)
+    onStartGlobalFocus(countUp ? undefined : Number(quickMinutes))
+  }
+  const items = focusItems(focus)
+  const quick = items.find(item => item.targetType === 'global')
+  const focusPanelTitle = localize('快速推进', 'Quick focus')
+  const globalFocusActionTitle = focus ? localize('推进控制与设置', 'Focus controls and settings') : localize('开始快速推进', 'Start quick focus')
+  const globalFocusTitle = [globalFocusActionTitle + ' · ' + formatShortcut(globalFocusShortcut),
+    formatLocalized('总推进时长 {minutes} 分钟', 'Total focus: {minutes} min', { minutes: formatFocusDecimal(allMinutes) }),
+    formatLocalized('快速推进时长 {minutes} 分钟', 'Quick focus: {minutes} min', { minutes: formatFocusDecimal(globalMinutes) })
+  ].join('\n')
   useEffect(() => {
     const close = (): void => { setOpen(false); setFocusOpen(false); setReminderOpen(false); setGlobalFocusOpen(false) }
     window.addEventListener('yishankanban:dismiss-bottom-popovers', close)
@@ -432,6 +634,7 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
   }, [focusOpen, globalFocusOpen, open, reminderOpen])
 
   return <div className="app-bottom-bar">
+    <nav className="page-navigation" aria-label={localize('页面导航', 'Page navigation')}>{navigation}</nav>
     <button ref={buttonRef} type="button" className={open ? 'bottom-bar-history-button active' : 'bottom-bar-history-button'}
       onClick={() => { setOpen((current) => !current); setFocusOpen(false); setReminderOpen(false); setGlobalFocusOpen(false) }}
       title={formatLocalized('足迹 · {shortcut}', 'Visit history · {shortcut}', { shortcut: formatShortcut(visitHistoryShortcut) })}
@@ -439,6 +642,80 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
       aria-expanded={open}>
       <FootprintIcon />
     </button>
+    <button ref={actionsButton} type="button" className={'bottom-bar-history-button' + (actions ? ' active' : '')}
+      title={localize('撤销历史', 'Undo history')} aria-label={localize('撤销历史', 'Undo history')}
+      aria-expanded={!!actions} onClick={() => {
+        setPreview(null)
+        setPendingRange(null)
+        const next = actions ? null : readHistory()
+        setDirection(next?.redo.length && !next.undo.length ? 'redo' : 'undo')
+        setActions(next)
+      }}>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M9 5 4 10l5 5M4 10h10a6 6 0 0 1 6 6v2" />
+      </svg>
+    </button>
+    {actions && createPortal(<section ref={actionsPanel} className="visit-history-popover undo-history app-floating-menu app-floating-menu-portal"
+      style={{ maxHeight: 'min(430px, calc(100vh - 46px))' }} role="menu" aria-label={localize('撤销历史', 'Undo history')}>
+      <div className="history-tabs" role="tablist" aria-label={localize('操作类型', 'Action type')}>
+        {(['undo', 'redo'] as const).map(key => <button key={key} type="button" role="tab"
+          aria-selected={direction === key} disabled={!!pendingRange}
+          onKeyDown={event => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+            event.preventDefault()
+            event.stopPropagation()
+            const other = event.currentTarget.parentElement?.querySelectorAll('button')[key === 'undo' ? 1 : 0]
+            other?.focus()
+            other?.click()
+          }}
+          onClick={() => { setPreview(null); setDirection(key) }}>
+          {key === 'undo' ? localize('撤销', 'Undo') : localize('重做', 'Redo')} ({actions[key].length})
+        </button>)}
+      </div>
+      {(actions.undo.length > 0 || actions.redo.length > 0) && !pendingRange && <button type="button" className="clear-local-history"
+        onClick={async () => {
+          setActions(null)
+          if (await showAppConfirm({
+            title: localize('清空操作历史？', 'Clear history?'),
+            message: localize('将清空当前工作区在本机的撤销和重做记录，已保存的内容保持不变。', 'Clear undo and redo on this device for this workspace. Saved content will stay unchanged.'),
+            confirmLabel: localize('确认清空', 'Clear history')
+          })) actions.clear()
+        }}>{localize('清空历史', 'Clear history')}</button>}
+      <div key={direction} className="history-rows" role="tabpanel" aria-label={direction === 'undo' ? localize('撤销', 'Undo') : localize('重做', 'Redo')}>
+        {!actions[direction].length && <span className="visit-history-empty">{direction === 'undo'
+          ? localize('暂无可撤销的操作', 'Nothing to undo') : localize('暂无可重做的操作', 'Nothing to redo')}</span>}
+        {actions[direction].map((item, i) => <button type="button" role="menuitem" key={i}
+          data-in-range={range?.direction === direction && i < range.count}
+          disabled={!!pendingRange}
+          onMouseEnter={() => setPreview({ direction, count: i + 1 })}
+          onFocus={() => setPreview({ direction, count: i + 1 })}
+          onMouseLeave={() => setPreview(null)}
+          onBlur={() => setPreview(null)}
+          onClick={() => {
+            const selection = { direction, count: i + 1 }
+            if (selection.count > 5) setPendingRange(selection)
+            else applyRange(selection)
+          }}>
+          <span>{item.label}</span><time>{new Date(item.createdAt).toLocaleTimeString()}</time>
+          {item.detail && (!projectPrivacy.configured || projectPrivacy.unlocked
+            || item.projectIds?.every(id => !projectPrivacy.privateProjectIds.includes(id))) && <small>{item.detail}</small>}
+        </button>)}
+      </div>
+      {(actions[direction].length > 0) && <div className="history-range">
+        <span role="status">{!range ? localize('选择操作以预览范围', 'Select an action to preview')
+          : range.direction === 'undo'
+            ? formatLocalized('撤销以上 {count} 项操作', 'Undo top {count}', { count: range.count })
+            : formatLocalized('重做以上 {count} 项操作', 'Redo top {count}', { count: range.count })}</span>
+        {pendingRange && <>
+          <button type="button" onClick={() => {
+            setPendingRange(null)
+            setPreview(null)
+          }}>{localize('取消', 'Cancel')}</button>
+          <button type="button" onClick={() => applyRange(pendingRange)}>{pendingRange.direction === 'undo'
+            ? localize('确认撤销', 'Confirm undo') : localize('确认重做', 'Confirm redo')}</button>
+        </>}
+      </div>}
+    </section>, document.body)}
     <button ref={focusButtonRef} type="button"
       className={projectFocusEnabled || focusOpen ? 'bottom-bar-project-focus-button active' : 'bottom-bar-project-focus-button'}
       onClick={() => { setFocusOpen((current) => !current); setOpen(false); setReminderOpen(false); setGlobalFocusOpen(false) }}
@@ -451,20 +728,13 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
       className={reminderOpen ? 'bottom-bar-reminder-button active' : 'bottom-bar-reminder-button'}
       onClick={() => {
         const next = !reminderOpen
+        setShowHistory(false)
         setReminderOpen(next); setOpen(false); setFocusOpen(false); setGlobalFocusOpen(false)
-        if (next) {
-          void window.api.markReminderActivityRead().then(() => {
-            return window.api.loadReminderActivity(50)
-          }).then(setReminderActivity).catch(() => {
-            setReminderActivity((current) => ({ ...current, unreadCount: 0,
-              items: current.items.map((item) => ({ ...item, read: true })) }))
-          })
-        }
       }} title={localize('提醒中心', 'Reminder center')} aria-label={localize('提醒中心', 'Reminder center')}
       aria-expanded={reminderOpen}>
       <ReminderBellIcon />
-      {reminderActivity.unreadCount > 0 && <span className="bottom-bar-reminder-count">
-        {reminderActivity.unreadCount > 99 ? '99+' : reminderActivity.unreadCount}
+      {unreadCount > 0 && <span className="bottom-bar-reminder-count">
+        {unreadCount > 99 ? '99+' : unreadCount}
       </span>}
     </button>
     <button type="button" className={`bottom-bar-sync-button ${syncState}`} disabled={syncState === 'syncing'}
@@ -473,66 +743,118 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
       aria-label={`${syncTitle} · ${formatShortcut(syncWorkspaceShortcut)}`} aria-live="polite">
       <CloudSyncIcon state={syncState} />
     </button>
-    <button ref={globalFocusButtonRef} type="button" className={`bottom-bar-global-focus-button${focus?.targetType === 'global' || globalFocusOpen ? ' active' : ''}`}
-      onClick={() => {
-        if (focus?.targetType === 'global') { onToggleFocusRun(); setGlobalFocusOpen(false); return }
-        setGlobalFocusOpen((current) => !current); setOpen(false); setFocusOpen(false); setReminderOpen(false)
-      }} title={globalFocusTitle} aria-label={globalFocusTitle} aria-expanded={focus?.targetType === 'global' ? undefined : globalFocusOpen}>
+    <button ref={globalFocusButtonRef} type="button" className={`bottom-bar-global-focus-button${focus || globalFocusOpen ? ' active' : ''}`}
+      onClick={toggleFocusPopover} title={globalFocusTitle} aria-label={globalFocusTitle} aria-haspopup="dialog" aria-expanded={globalFocusOpen}>
       <CardActionIcon name="focus" />
-      {focus?.targetType === 'global' && <span className="bottom-bar-global-focus-time">{_formatDuration(focus.running ? Math.max(0, focus.endsAt - clock) : focus.remainingMs)}</span>}
+      {count > 1 && <span className="focus-count">{count}</span>}
+      {focus && !focus.untimed && !focus.running && <span className="focus-pause-label">{localize('已暂停', 'Paused')}</span>}
+      {focus && !focus.untimed && (focus.targetType === 'global' || !focusIndicators.inAppFocusBannerEnabled) &&
+        <span className="bottom-bar-global-focus-time">{focusTime}</span>}
     </button>
+    {locationStatus}
     <button type="button" className={`bottom-bar-privacy-button${projectPrivacy.unlocked ? ' active' : ''}`}
       onClick={(event) => onOpenPrivacy(event.currentTarget.getBoundingClientRect())} title={projectPrivacy.unlocked ? localize('管理隐私空间', 'Manage private space') : localize('解锁隐私空间', 'Unlock private space')}
       aria-label={projectPrivacy.unlocked ? localize('管理隐私空间', 'Manage private space') : localize('解锁隐私空间', 'Unlock private space')}>
       <PrivacyLockIcon unlocked={projectPrivacy.unlocked} />
     </button>
     {open && createPortal(<section ref={popoverRef} className="visit-history-popover app-floating-menu app-floating-menu-portal"
-      style={position} role="menu" aria-label={localize('最近访问', 'Recently visited')}>
+      role="menu" aria-label={localize('最近访问', 'Recently visited')}>
       <strong>{localize('最近访问', 'Recently visited')}</strong>
       {entries.length === 0
         ? <span className="visit-history-empty">{localize('暂无访问记录', 'No visit history')}</span>
-        : entries.map((entry) => <button type="button" role="menuitem" key={entry.key} onClick={() => {
+        : entries.map((entry) => <button type="button" role="menuitem" key={entry.key} aria-label={entry.label} title={entry.label.replaceAll(' > ', ' › ')} onClick={() => {
           onOpenEntry(entry.key)
           setOpen(false)
-        }}><span>{entry.label}</span></button>)}
+        }}>
+          {entry.label.split(' > ').map((part, index) =>
+            <span className="visit-history-crumb" key={index}>{part}</span>)}
+        </button>)}
     </section>, document.body)}
-    {globalFocusOpen && focus?.targetType !== 'global' && createPortal(<section ref={globalFocusPopoverRef}
-      className="global-focus-duration-popover app-floating-menu app-floating-menu-portal" style={globalFocusPosition}
-      role="menu" aria-label={localize('选择全局推进时长', 'Choose global focus duration')}>
-      {[
-        { key: 'current', minutes: undefined, label: formatLocalized('推进 | {minutes}分钟（当前设置）', 'Focus | {minutes} minutes (current setting)', { minutes: globalFocusDurationMinutes }) },
-        { key: '20', minutes: 20, label: localize('推进 | 20分钟', 'Focus | 20 minutes') },
-        { key: '40', minutes: 40, label: localize('推进 | 40分钟', 'Focus | 40 minutes') },
-        { key: '60', minutes: 60, label: localize('推进 | 1小时', 'Focus | 1 hour') },
-        { key: '120', minutes: 120, label: localize('推进 | 2小时', 'Focus | 2 hours') }
-      ].map((option) => <button type="button" role="menuitem" key={option.key} onClick={() => {
-        setGlobalFocusOpen(false)
-        onStartGlobalFocus(option.minutes)
-      }}>{option.label}</button>)}
+    {globalFocusOpen && createPortal(<section ref={globalFocusPopoverRef}
+      className="global-focus-duration-popover app-floating-menu app-floating-menu-portal"
+      role="dialog" aria-label={focusPanelTitle}>
+      <header><strong>{focusPanelTitle}{focus && ` · ${count}/${MAX_FOCUS_SESSIONS}`}</strong><kbd>{formatShortcut(globalFocusShortcut)}</kbd></header>
+      {count >= MAX_FOCUS_SESSIONS && <small>{localize('推进列表已满，结束一项后可新增。', 'End a session to make room for a new one.')}</small>}
+      {!focus && latest && projects.length > 0 && <select value="" aria-label={localize('分配最近一次快速推进', 'Assign latest quick focus')}
+        onChange={event => { void assignLatest(event.target.value) }}>
+        <option value="" disabled>{localize('分配最近一次快速推进', 'Assign latest quick focus')} · {formatLocalized('{n} 分钟', '{n} min', { n: formatFocusDecimal(latest.minutes) })}</option>
+        {projects.map(project => <option key={project.id} value={project.id}>{project.title}</option>)}
+      </select>}
+      {quick ? <>
+        <div className="focus-session-status" data-live={quick.running}>
+          <span>{quick.running ? localize('快速推进中', 'Quick focus in progress') : localize('快速推进已暂停', 'Quick focus paused')}</span>
+          <time role="timer">{_formatDuration(focusDisplayMs(quick, clock))}</time>
+          {quick.elapsedMs == null && <progress className="focus-progress" aria-label={localize('推进进度', 'Focus progress')}
+            max={Math.max(1, quick.durationMs)} value={Math.max(0, quick.durationMs - focusDisplayMs(quick, clock))} />}
+        </div>
+        <div className="focus-session-actions">
+          <button type="button" onClick={() => {
+            if (quick === focus) onToggleFocusRun()
+            else { setGlobalFocusOpen(false); onStartGlobalFocus() }
+          }}>{!quick.running && <Pause className="focus-resume-icon" />}{quick.running ? localize('暂停', 'Pause') : localize('继续', 'Resume')}</button>
+          <button type="button" onClick={() => { setGlobalFocusOpen(false); onStopFocus(quick) }}>
+            {localize('结束推进', 'End focus')}
+          </button>
+        </div>
+      </> : count < MAX_FOCUS_SESSIONS && <>
+        <div className="focus-session-actions focus-mode" role="group" aria-label={localize('计时方式', 'Timer mode')}>
+          <button type="button" aria-pressed={!countUp} onClick={() => onCountUpChange(false)}>{localize('倒计时', 'Countdown')}</button>
+          <button type="button" aria-pressed={countUp} onClick={() => onCountUpChange(true)}>{localize('正计时', 'Stopwatch')}</button>
+        </div>
+        {!countUp && <DurationPicker minutes={quickMinutes} setMinutes={setQuickMinutes}
+          start={startQuick} presets={[20, 40, 60, 120]} />}
+        <button type="button" className="focus-start-default" onClick={startQuick}
+          disabled={!countUp && !validFocusMinutes(quickMinutes)}>
+          <CardActionIcon name="focus" />
+          {localize('开始快速推进', 'Start quick focus')}
+        </button>
+      </>}
+      {items.some(item => item !== quick) && (
+        <div className="focus-queue">
+          {items.map((item, index) => {
+            if (item === quick) return null
+            const action = pausedActions[index - 1]
+            const kind = item.targetType || 'card'
+            const name = focusBannerTargetTitle(kind, action ? action.title : currentTitle)
+            const time = focusDisplayMs(item, clock)
+            const locate = !action ? onLocateCurrent : kind === 'card' ? () => onOpenReminderCard(item.cardId) : undefined
+            return <div className="focus-session-row focus-queue-row" data-live={item.running || !!item.untimed} key={kind + ':' + item.cardId}>
+              <FocusSessionSummary session={item} name={name} duration={_formatDuration(time)} current={!action}
+                percent={bannerProgress(item, time)} onLocate={locate ? () => { setGlobalFocusOpen(false); locate() } : undefined} />
+              {item.untimed && focusIndicators.inAppFocusBannerEnabled &&
+                <button type="button" title={localize('显示推进条', 'Show focus banner')}
+                  aria-label={localize('显示推进条', 'Show focus banner') + ' ' + name}
+                  onClick={() => { onShowMarker(item.cardId); setGlobalFocusOpen(false) }}><EyeIcon /></button>}
+              {!action && !item.untimed && (!item.running || !focusIndicators.inAppFocusBannerEnabled) &&
+                <button type="button" onClick={() => onToggleFocusRun()}>
+                  {!item.running && <Pause className="focus-resume-icon" />}{item.running ? localize('暂停', 'Pause') : localize('继续', 'Resume')}
+                </button>}
+              {(action || item.untimed || !focusIndicators.inAppFocusBannerEnabled) && <>
+                {action && !item.untimed && <button type="button" aria-label={localize('继续', 'Resume') + ' ' + name}
+                  onClick={() => { setGlobalFocusOpen(false); action.resume() }}><Pause className="focus-resume-icon" />{localize('继续', 'Resume')}</button>}
+                <button type="button" aria-label={localize('结束', 'End') + ' ' + name}
+                  onClick={() => { setGlobalFocusOpen(false); onStopFocus(item) }}>{localize('结束', 'End')}</button>
+                <button type="button" className="focus-discard" aria-label={localize('放弃', 'Discard') + ' ' + name}
+                  title={localize('放弃本次推进', 'Discard this session')}
+                  onClick={() => { setGlobalFocusOpen(false); onStopFocus(item, true) }}>×</button>
+              </>}
+            </div>
+          })}
+        </div>
+      )}
+      <button type="button" className="focus-current-title" onClick={() => { setGlobalFocusOpen(false); openFocusHistory({}) }}>
+        {localize('查看推进记录', 'View focus history')}
+      </button>
+      <FocusSettings {...{ directFocusSwitch, onDirectFocusSwitch, focusIndicators, onFocusIndicatorChange,
+        focus: quick ?? null, countUp, globalFocusDurationMinutes, onFocusDurationChange }} />
     </section>, document.body)}
     {reminderOpen && createPortal(<section ref={reminderPopoverRef} className="reminder-center-popover app-floating-menu app-floating-menu-portal"
-      style={reminderPosition} aria-label={localize('提醒中心', 'Reminder center')}>
-      <header><strong>{localize('提醒中心', 'Reminder center')}</strong>
-        {reminderActivity.items.length > 0 && <button type="button" onClick={() => {
-          void window.api.clearReminderActivity().then(() => setReminderActivity({ items: [], unreadCount: 0 }))
-        }}>{localize('清空', 'Clear')}</button>}
-      </header>
-      {reminderActivity.items.length === 0
-        ? <span className="reminder-center-empty">{localize('暂无提醒记录', 'No reminder activity')}</span>
-        : <div className="reminder-center-list">{reminderActivity.items.map((item) => {
-          const status = item.kind === 'missed' ? localize('已错过', 'Missed')
-            : item.kind === 'snoozed' ? localize('稍后提醒', 'Snoozed') : localize('已投递', 'Delivered')
-          const anchor = item.anchor === 'start' ? localize('开始', 'Start') : localize('截止', 'Due')
-          const displayedAt = item.kind === 'snoozed' ? item.occurredAt : item.scheduledAt
-          return <button type="button" key={item.id} onClick={() => { onOpenReminderCard(item.cardId); setReminderOpen(false) }}>
-            <span className={`reminder-center-status ${item.kind}`}>{status}</span>
-            <strong>{item.title || localize('未命名卡片', 'Untitled card')}</strong>
-            <small>{anchor} · {new Date(displayedAt).toLocaleString()}</small>
-          </button>
-        })}</div>}
+      aria-label={localize('提醒中心', 'Reminder center')}>
+      <ReminderCenter showHistory={showHistory} key={String(projectPrivacy.unlocked) + String(showHistory)} onUnread={setUnreadCount}
+        onLocate={(id) => { setReminderOpen(false); onOpenReminderCard(id) }} />
     </section>, document.body)}
     {focusOpen && createPortal(<section ref={focusPopoverRef} className={`project-focus-popover app-floating-menu app-floating-menu-portal${twoColumnProjects ? ' two-columns' : ''}`}
-      style={focusPosition} role="menu" aria-label={localize('聚焦', 'Focus')}>
+      role="menu" aria-label={localize('聚焦', 'Focus')}>
       <header>
         <strong>{localize('聚焦', 'Focus')}</strong>
         <button type="button" className="project-focus-all" onClick={() => onProjectFocusChange(false, new Set())}>
@@ -553,15 +875,15 @@ function BottomBar({ entries, onOpenEntry, projects, projectFocusEnabled, projec
   </div>
 }
 
-function PrivacyPopover({ mode: initialMode, anchor, privacyState, onStateChange, onClose }: {
+function PrivacyPopover({ timeout, onLock, mode: initialMode, anchor, privacyState, onStateChange, onClose }: {
   mode: 'setup' | 'unlock' | 'manage'
   anchor: DOMRect
+  timeout: ReturnType<typeof usePrivacyTimeout>
+  onLock: () => void
   privacyState: ProjectPrivacyState
   onStateChange: (state: ProjectPrivacyState) => Promise<void>
   onClose: () => void
 }): React.JSX.Element {
-  const popoverRef = useRef<HTMLElement | null>(null)
-  const [position, setPosition] = useState({ left: Math.max(8, anchor.left), top: Math.max(8, anchor.bottom + 7) })
   const [mode, setMode] = useState<'setup' | 'unlock' | 'manage' | 'recover' | 'security-questions' | 'change-password'>(initialMode)
   const [password, setPassword] = useState('')
   const [currentPassword, setCurrentPassword] = useState('')
@@ -573,7 +895,7 @@ function PrivacyPopover({ mode: initialMode, anchor, privacyState, onStateChange
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const passwordModal = mode !== 'manage'
-
+  const popoverRef = useFloatingMenu<HTMLElement>(passwordModal ? null : anchor, 'end', 'below')
   const questionLabel = (id: ProjectPrivacySecurityQuestionId): string => ({
     first_school: localize('你就读的第一所学校叫什么？', 'What was the name of your first school?'),
     childhood_nickname: localize('你小时候最常用的昵称是什么？', 'What was your most common childhood nickname?'),
@@ -586,18 +908,6 @@ function PrivacyPopover({ mode: initialMode, anchor, privacyState, onStateChange
     { questionId: questionOne, answer: answerOne },
     { questionId: questionTwo, answer: answerTwo }
   ]
-
-  useLayoutEffect(() => {
-    const popover = popoverRef.current
-    if (!popover) return
-    const rect = popover.getBoundingClientRect()
-    const left = Math.min(window.innerWidth - rect.width - 8, Math.max(8, anchor.right - rect.width))
-    const below = anchor.bottom + 7
-    const top = below + rect.height <= window.innerHeight - 8
-      ? below
-      : Math.max(8, anchor.top - rect.height - 7)
-    setPosition({ left, top })
-  }, [anchor, mode])
 
   useEffect(() => {
     if (passwordModal) return
@@ -615,6 +925,7 @@ function PrivacyPopover({ mode: initialMode, anchor, privacyState, onStateChange
     }
   }, [onClose, passwordModal])
 
+  const approvePolicy = privacyState.pending && (!privacyState.configured || privacyState.unlocked)
   const run = async (): Promise<void> => {
     setError('')
     if ((mode === 'setup' || mode === 'recover' || mode === 'change-password') && password !== confirmation) {
@@ -638,8 +949,9 @@ function PrivacyPopover({ mode: initialMode, anchor, privacyState, onStateChange
         await onStateChange(await window.api.setupProjectPrivacy(password, securityAnswers()))
         onClose()
       } else if (mode === 'unlock') {
-        const result = await window.api.unlockProjectPrivacy(password)
+        const result = await window.api.unlockProjectPrivacy(password, approvePolicy)
         await onStateChange(result)
+        if (result.pending) { setPassword(''); return }
         if (result.needsSecurityQuestions) {
           setCurrentPassword(password); setPassword(''); setMode('security-questions')
         } else onClose()
@@ -669,11 +981,11 @@ function PrivacyPopover({ mode: initialMode, anchor, privacyState, onStateChange
 
   const panel = <section ref={popoverRef}
       className={passwordModal ? 'board-settings-modal privacy-dialog' : 'privacy-dialog app-floating-menu app-floating-menu-portal'}
-      style={passwordModal ? undefined : position} role="dialog" aria-modal={passwordModal}
+      role="dialog" aria-modal={passwordModal}
       aria-labelledby={mode === 'manage' ? undefined : 'privacy-dialog-title'} aria-label={mode === 'manage' ? localize('隐私空间', 'Private space') : undefined}
       onPointerDown={(event) => event.stopPropagation()}>
       {mode !== 'manage' && <header><h2 id="privacy-dialog-title">{mode === 'setup' ? localize('设置隐私空间', 'Set up private space')
-          : mode === 'unlock' ? localize('解锁隐私空间', 'Unlock private space')
+          : mode === 'unlock' ? approvePolicy ? localize('输入同步后的密码并应用隐私设置', 'Enter the synced password to apply privacy settings') : localize('解锁隐私空间', 'Unlock private space')
             : mode === 'recover' ? localize('通过安全问题重置密码', 'Reset password with security questions')
               : mode === 'security-questions' ? localize('设置安全问题', 'Set security questions')
                 : mode === 'change-password' ? localize('更改隐私密码', 'Change privacy password')
@@ -682,13 +994,17 @@ function PrivacyPopover({ mode: initialMode, anchor, privacyState, onStateChange
       </header>}
       <div className="modal-body privacy-dialog-body">{mode === 'manage' ? <>
         <div className="privacy-management-menu" role="menu">
-          <button type="button" role="menuitem" className="board-menu-action" onClick={async () => { await onStateChange(await window.api.lockProjectPrivacy()); onClose() }}>{localize('锁定', 'Lock')}</button>
+          <button type="button" role="menuitem" className="board-menu-action" onClick={onLock}>{localize('锁定', 'Lock')}</button>
           <button type="button" role="menuitem" className="board-menu-action" onClick={() => { setMode('security-questions'); setCurrentPassword(''); setAnswerOne(''); setAnswerTwo(''); setError('') }}>{localize('更改安全问题', 'Change security questions')}</button>
           <button type="button" role="menuitem" className="board-menu-action" onClick={() => { setMode('change-password'); setPassword(''); setCurrentPassword(''); setConfirmation(''); setError('') }}>{localize('更改密码', 'Change password')}</button>
-          <button type="button" role="menuitem" className="board-menu-action" onClick={() => void showAppAlert({
-            title: localize('自动锁定设置', 'Automatic lock settings'),
-            message: localize('入口已添加，自动锁定的触发条件和时间规则将在后续确定。', 'The entry is ready. Automatic-lock triggers and timing rules will be decided later.')
-          })}>{localize('自动锁定设置', 'Automatic lock settings')}</button>
+          <label className="board-menu-action" style={{ justifyContent: 'space-between' }}>
+            {localize('无操作后自动锁定', 'Auto-lock after inactivity')}
+            <select value={timeout.minutes} onChange={(event) => timeout.changeMinutes(Number(event.target.value))}>
+              {idleOptions.map(value => <option key={value} value={value}>
+                {value ? localize(`${value} 分钟`, value === 1 ? '1 minute' : `${value} minutes`) : localize('永不', 'Never')}
+              </option>)}
+            </select>
+          </label>
         </div>
       </> : <>
         {mode === 'setup' && <>

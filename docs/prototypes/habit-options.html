@@ -1,0 +1,87 @@
+<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>习惯 · 移动端交互预览</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#e9efed;color:#203632;font:15px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;--accent:#007f70;--soft:#e2f4ef}main{max-width:416px;background:#f6f8f7;min-height:740px;margin:4vh auto;border-radius:26px;overflow:hidden;box-shadow:0 14px 50px #16393515}header{padding:24px 18px 15px;background:white}section{padding:0 16px 20px}button,input{font:inherit;color:inherit;border:0;background:transparent;cursor:pointer}button{min-height:44px;padding:0 9px}button:disabled{opacity:.35;cursor:default}button:active{opacity:.6}h1,h2,p{margin:0}h1{font-size:25px}h2{font-size:19px}small,.muted{color:#687c76;font-size:13px;font-weight:400}.row,article{display:flex;align-items:center;justify-content:space-between}.green{color:var(--accent);font-weight:600}.week{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;margin-top:9px;text-align:center}.week button{padding:5px 0;border-radius:14px;font-weight:600}.week small{display:block;margin-bottom:6px}.week .selected,.primary{background:var(--accent);color:white}.selected small{color:white}progress{width:100%;height:6px;appearance:none;display:block;margin:10px 0 4px}progress::-webkit-progress-bar{background:#e3ebe8;border-radius:4px}progress::-webkit-progress-value{background:var(--accent);border-radius:4px}article{background:white;padding:12px 11px 12px 16px;border-bottom:1px solid #eff2f1;gap:6px}article:first-child{border-radius:18px 18px 0 0}article:last-child{border-radius:0 0 18px 18px;border:none}article:only-child{border-radius:18px}.name{text-align:left;flex:1;font-size:16px;font-weight:600;padding:0}.name small{display:block;margin-top:6px}.action,.primary{border-radius:14px;min-width:50px;font-weight:600}.action{color:var(--accent);background:var(--soft)}.summary{padding:22px 3px 13px}.summary b{font-size:16px}footer{padding:20px;text-align:center;color:#70827c;font-size:12px;line-height:1.8}dialog{border:0;border-radius:24px;width:min(390px,96vw);padding:18px 20px;color:inherit;box-shadow:0 15px 80px #0002}dialog::backdrop{background:#0b252550}input{font-size:28px;background:#eff6f3;border-radius:12px;width:100%;padding:12px;margin:14px 0}dialog .primary{width:100%;margin-top:16px}.calendar button{min-height:36px;border-radius:10px}.calendar .hit{background:var(--soft);color:var(--accent)}.calendar .chosen{outline:2px solid var(--accent);outline-offset:-2px}#toast{position:fixed;bottom:7vh;left:50%;transform:translateX(-50%);background:#223c37;color:white;padding:0 14px;border-radius:14px;white-space:nowrap}#toast button{color:#9ce8d9} @media(max-width:500px){main{margin:0;min-height:100dvh;border-radius:0;box-shadow:none}}
+</style>
+<style>
+body{background:#e6eeec}main{margin:0 auto;min-height:720px}nav{display:flex;max-width:416px;margin:15px auto 10px;background:#d5e2de;padding:4px;border-radius:14px}nav button{flex:1;min-height:38px;padding:0;font-size:13px;font-weight:550}nav button.on{background:white;border-radius:11px;color:#006f60;box-shadow:0 2px 4px #1244}header{padding-bottom:19px}.stamp{font-size:12px;color:#68817b;font-weight:600;letter-spacing:.05em;margin:0 0 9px}.part{margin:18px 0 10px;font-size:13px;color:#5d7570}.dots{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}.dots button{border-radius:11px;background:#f1f5f4;min-height:44px;padding:0;font-size:12px;font-weight:600;line-height:1.4}.dots button b{display:block;font-size:14px}.dots button.hit{background:#138375;color:white}.dots button.partial{background:#d6efe9;color:#00695c}.dots button.now{box-shadow:inset 0 0 0 1.6px #0e8675}.dots button:disabled{background:#f5f6f6}.dots button.off{color:#728280;background:transparent}.band{background:white;padding:0 9px 11px;border-radius:15px;margin:9px 0}.band .name{font-size:15px;padding-left:3px}.band small{font-size:12px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:11px;margin-top:15px}.tile{background:white;border-radius:19px;padding:14px;display:grid;text-align:center;align-items:center;justify-items:center;gap:9px}.tile .name{text-align:center;min-height:29px}.tile .action,.tile .primary{width:100%}.ring{--size:102px;width:var(--size);height:var(--size);border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--t) var(--p),#e9f0ee 0)}.ring span{background:white;border-radius:50%;width:84%;height:84%;display:flex;align-items:center;justify-content:center;flex-direction:column;font-size:23px;font-weight:650;gap:1px}.ring small{font-size:11px}.focus{background:white;margin-top:18px;border-radius:24px;padding:22px;display:flex;align-items:center;flex-direction:column;gap:17px}.focus .ring{--size:174px}.focus .ring span{font-size:42px}.focus .ring small{font-size:15px}.focus .name{font-size:25px;text-align:center}.focus .primary{width:100%;height:52px;font-size:17px}.tabs{display:flex;gap:5px;margin-top:12px;overflow:auto}.tabs button{flex:1;min-width:65px;white-space:nowrap;border-radius:13px;background:white;font-size:13px;padding:6px}.tabs button.on{background:#203e39;color:white}.tabs small{display:block;font-size:11px;margin-top:5px;color:inherit;opacity:.7}.tabs button:disabled{opacity:.55}.hint{text-align:center;color:#607973;font-size:12px;margin-top:15px;line-height:1.65}.strip{display:flex;justify-content:space-between;align-items:center;margin-top:12px}.strip button{border-radius:12px;background:#f0f5f3;font-size:14px}.strip .date{min-width:145px;font-weight:600}.link{color:var(--accent);font-size:13px}.focus .dots{width:100%}.focus .dots button{min-height:42px}.summary{padding-top:16px}.demo{margin:12px auto;max-width:416px;text-align:center;font-size:12px;color:#607670}.demo button{color:#007f70}.dateHead{font-size:16px}.heading{margin:0 auto;max-width:416px;padding:17px 7px 0;display:flex;justify-content:space-between;align-items:center;font-size:13px;color:#4c6862}footer{padding:14px 0}#toast{z-index:3} @media(max-width:500px){nav{margin:6px auto}main{min-height:0;border-radius:16px}.heading{padding:8px 12px 0}body{padding:0 5px}}@media(max-width:355px){.dots{gap:2px}.tile{padding:9px}.focus{padding:14px}.grid{gap:7px}section{padding:0 10px 12px}}
+</style>
+<div class="heading"><b>移山看板 · 习惯</b><span>移动端交互预览</span></div>
+<nav></nav>
+<main id="app"></main><div class="demo">示例数据 · 切换方案保留记录 <button onclick="reset()">重置体验</button></div><dialog id="sheet"></dialog><div id="toast" hidden></div>
+<script>
+const app=document.querySelector('#app'),sheet=document.querySelector('#sheet'),toast=document.querySelector('#toast')
+const items=[['晨间阅读',1,''],['跑步',30,'分钟'],['喝水',8,'杯'],['睡前拉伸',1,''],['游泳',20,'分钟']]
+const today=23, week='日一二三四五六',weekday=d=>(d+1)%7,scheduled=(i,d)=>i!==4||[1,4].includes(weekday(d))
+let day=today,collapsed=true,only=false,timer
+const values=items.map((h,i)=>Array.from({length:32},(_,d)=>d&&d<today&&scheduled(i,d)&&(d+i*2)%5?h[1]:0))
+;[1,12,5,0,0].forEach((v,i)=>values[i][today]=v)
+const done=(i,d)=>values[i][d]>=items[i][1]
+function listView(){
+const start=day-weekday(day),ids=items.map((_,i)=>i),active=ids.filter(i=>scheduled(i,day)),n=active.filter(i=>done(i,day)).length
+function card(i){
+let [name,target,unit]=items[i],v=values[i][day],off=!scheduled(i,day)
+return '<article><button class="name" onclick="historyFor('+i+')">'+name+'<small>'+(off?'每周一、四 · '+target+unit:unit?v+' / '+target+' '+unit:done(i,day)?'已完成':'每天一次')+'</small></button>'+(off?'<span class="muted">休息日</span>':'<button class="'+(done(i,day)?'primary':'action')+'" aria-label="'+name+'打卡" onclick="act('+i+')">'+(done(i,day)?'✓':i===2?'+1 杯':unit?'记录':'打卡')+'</button>')+'</article>'
+}
+app.innerHTML='<header><div class="row"><h1>习惯</h1><button class="green" onclick="only=!only;render()">'+(only?'显示全部':'只看未完成')+'</button></div><div class="row"><b>2026 年 12 月</b><div><button onclick="pick(day-7)" '+(day<=7?'disabled':'')+'>‹</button><button class="green" onclick="pick(today)">今天</button><button onclick="pick(Math.min(today,day+7))" '+(start+6>=today?'disabled':'')+'>›</button></div></div><div class="week">'+Array.from({length:7},(_,i)=>{let d=start+i;return '<button class="'+(d===day?'selected':'')+'" '+(d<1||d>today?'disabled':'')+' onclick="pick('+d+')"><small>'+week[i]+'</small>'+(d>0?d:'')+'</button>'}).join('')+'</div></header><section><div class="summary"><div class="row"><b>'+(day===today?'今天':'12 月 '+day+' 日 · 补打')+'</b><span class="green">已完成 '+n+' / '+active.length+'</span></div><progress max="'+active.length+'" value="'+n+'"></progress></div><div>'+(active.filter(i=>!only||!done(i,day)).map(card).join('')||'<article>当天计划已全部完成</article>')+'</div>'+(only||active.length===ids.length?'':'<button class="muted" onclick="collapsed=!collapsed;render()">当日无安排 · '+(ids.length-active.length)+(collapsed?'  ﹀':'  ︿')+'</button><div>'+(collapsed?'':ids.filter(i=>!scheduled(i,day)).map(card).join(''))+'</div>')+'</section><footer>交互原型 · 12 月示例数据<br>点名称查看月历和统计，点右侧记录<br>刷新可还原，不写入工作区</footer>'
+}
+function pick(d){day=d;render()}
+function openSheet(html){sheet.innerHTML=html;if(!sheet.open)sheet.showModal()}
+function save(i,d,v){
+const before=values[i][d];values[i][d]=v;sheet.close();render();clearTimeout(timer);toast.hidden=false
+toast.innerHTML=items[i][0]+' · '+d+' 日已更新 <button>撤销</button>'
+toast.querySelector('button').onclick=()=>{values[i][d]=before;toast.hidden=true;render()};timer=setTimeout(()=>toast.hidden=true,4000)}
+function act(i,d=day,edit=false){
+const [name,target,unit]=items[i],v=values[i][d]
+if(!edit&&!unit&&!v)return save(i,d,1)
+if(!edit&&i===2&&v<target)return save(i,d,v+1)
+openSheet('<div class="row"><h2>'+name+' · 12 月 '+d+' 日</h2><button onclick="sheet.close()">取消</button></div>'+(unit?'<form><label>当日累计 · 目标 '+target+unit+'<input type="number" inputmode="decimal" required min="0" step="'+(i===2?'1':'any')+'" value="'+v+'"></label><div class="row">'+[0,Math.floor(target/2),target].map(k=>'<button type="button" class="action" onclick="sheet.querySelector(\'input\').value='+k+'">'+k+unit+'</button>').join('')+'</div><button class="primary">保存</button></form>':'<button class="primary" onclick="save('+i+','+d+','+(v?0:1)+')">'+(v?'取消该日打卡':'确认补打')+'</button>'))
+if(unit)sheet.querySelector('form').onsubmit=e=>{e.preventDefault();save(i,d,Number(sheet.querySelector('input').value))}
+}
+function historyFor(i){
+const days=Array.from({length:31},(_,j)=>j+1),plan=days.filter(d=>d<=today&&scheduled(i,d)),count=plan.filter(d=>done(i,d)).length
+openSheet('<div class="row"><h2>'+items[i][0]+' · 12 月</h2><button class="green" onclick="sheet.close()">完成</button></div><p>本月完成 '+count+' / '+plan.length+' 天 · '+Math.round(count/plan.length*100)+'%</p><div class="week calendar">'+[...week].map(w=>'<small>'+w+'</small>').join('')+'<i></i><i></i>'+days.map(d=>'<button class="'+(done(i,d)?'hit ':'')+(d===day?'chosen':'')+'" '+(d>today||!scheduled(i,d)?'disabled':'')+' onclick="act('+i+','+d+',true)">'+d+'</button>').join('')+'</div><footer>淡绿表示达标 · 点日期补打或修改</footer>')
+}
+const modes=['今日清单','一周打卡表','进度卡片','单项专注']
+let mode=Number(location.hash.slice(1))||0,focusId=1
+const initial=values.map(row=>row.slice())
+const colors=['#078578','#ce7433','#377fc0','#8e71ba','#337f80']
+function switchMode(m){mode=m;render()}
+function reset(){values.forEach((r,i)=>r.splice(0,r.length,...initial[i]));day=today;only=false;collapsed=true;focusId=1;toast.hidden=true;render()}
+function ring(i){
+ const [,t,u]=items[i],v=values[i][day]
+ return '<div class="ring" style="--t:'+colors[i]+';--p:'+Math.min(100,100*v/t)+'%"><span>'+(u?v:done(i,day)?'✓':'0')+'<small>'+(u?'目标 '+t+' '+u:done(i,day)?'已完成':'目标 1 次')+'</small></span></div>'
+}
+function action(i){
+ const v=values[i][day]
+ return '<button class="'+(done(i,day)?'primary':'action')+'" onclick="act('+i+')">'+(done(i,day)?'✓ 已完成':i===2?'+1 杯':items[i][2]?'记录'+(i===1?'跑步':'时间'):'打卡')+'</button>'
+}
+function title(i){return '<button class="name" onclick="historyFor('+i+')">'+items[i][0]+'</button>'}
+function ribbon(i,rolling=false){
+ const start=rolling?day-6:day-weekday(day)
+ return '<div class="dots">'+Array.from({length:7},(_,j)=>{
+ const d=start+j,off=!scheduled(i,d),v=values[i][d],hit=done(i,d)
+ return '<button aria-label="'+items[i][0]+d+'日" class="'+(off?'off':hit?'hit':v?'partial':'')+(d===today?' now':'')+'" '+(off||d<1||d>today?'disabled':'')+' onclick="act('+i+','+d+')">'+(d<1?'':d+'<b>'+(off?'—':hit?'✓':d>today?'·':v||'＋')+'</b>')+'</button>'
+ }).join('')+'</div>'
+}
+function render(){
+ document.querySelector('nav').innerHTML=modes.map((name,i)=>'<button class="'+(i===mode?'on':'')+'" onclick="switchMode('+i+')">'+String.fromCharCode(65+i)+' '+name+'</button>').join('')
+ if(!mode){listView();return}
+ const all=items.map((_,i)=>i),active=all.filter(i=>scheduled(i,day)),n=active.filter(i=>done(i,day)).length
+ const weekly=mode===1,step=weekly?7:1,start=day-weekday(day)
+ const date=weekly?'12/'+Math.max(1,start)+' — 12/'+(start+6):'12 月 '+day+' 日 · 周'+week[weekday(day)]
+ const head='<header><div class="row"><h1>习惯</h1><button class="green" onclick="pick(today)">回到今天</button></div><div class="strip"><button aria-label="前一期" onclick="pick(Math.max(1,day-'+step+'))" '+((weekly?start:day)<=1?'disabled':'')+'>‹</button><span class="dateHead">'+date+'</span><button aria-label="后一期" onclick="pick(Math.min(today,day+'+step+'))" '+((weekly?start+6:day)>=today?'disabled':'')+'>›</button></div></header>'
+ const summary='<div class="summary"><div class="row"><b>'+(day===today?'今天':'当日')+'</b><span class="green">已完成 '+n+' / '+active.length+'</span></div><progress max="'+active.length+'" value="'+n+'"></progress></div>'
+ let content=''
+ if(weekly){
+ content='<div class="dots part">'+[...week].map(w=>'<center>'+w+'</center>').join('')+'</div>'+items.map(([name,t,u],i)=>'<div class="band"><div class="row">'+title(i)+'<small>'+(u?'目标 '+t+' '+u:'每天一次')+'</small></div>'+ribbon(i)+'</div>').join('')+'<div class="hint">点日期直接记录 · 数字表示部分完成 · 横线表示休息</div>'
+ }else if(mode===2){
+ content=summary+'<div class="grid">'+active.map(i=>'<div class="tile">'+title(i)+ring(i)+action(i)+'</div>').join('')+'</div>'+all.filter(i=>!active.includes(i)).map(i=>'<div class="row muted">'+title(i)+'<small>休息日 · 每周一、四</small></div>').join('')
+ }else{
+ if(!active.includes(focusId))focusId=active[0]
+ let i=focusId
+ content=summary+'<div class="tabs">'+active.map(j=>'<button class="'+(i===j?'on':'')+'" onclick="focusId='+j+';render()">'+items[j][0]+'<small>'+(done(j,day)?'已完成':values[j][day]?values[j][day]+items[j][2]:'待打卡')+'</small></button>').join('')+'</div><div class="focus">'+title(i)+ring(i)+action(i).replace('class="action"','class="primary"')+'<div class="row" style="width:100%"><small>最近七天</small><button class="link" onclick="historyFor('+i+')">月历与统计 ›</button></div>'+ribbon(i,true)+'</div><div class="hint">点上方习惯切换 · 点下方日期补打</div>'
+ }
+ app.innerHTML=head+'<section>'+content+'</section>'
+}
+render()
+</script></html>

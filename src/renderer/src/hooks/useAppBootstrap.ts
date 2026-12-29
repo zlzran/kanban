@@ -93,8 +93,8 @@ export function useAppBootstrap(params: UseAppBootstrapParams): void {
   // path without replacing BoardState and invalidating workspace-wide caches.
   useEffect(() => {
     if (!loaded) return
-    void workspaceRepository.saveNavigation(activeProjectId, view).catch((error) => console.error('保存上次页面失败', error))
-  }, [activeProjectId, loaded, view])
+    void workspaceRepository.saveNavigation(activeProjectId, view, state?.closedProjectIds, state?.pinnedProjectIds).catch((error) => console.error('保存上次页面失败', error))
+  }, [activeProjectId, loaded, view, state?.closedProjectIds, state?.pinnedProjectIds])
 
   // Font offset CSS variable driven by the display settings font size.
   useEffect(() => {
@@ -146,7 +146,7 @@ export function useAppBootstrap(params: UseAppBootstrapParams): void {
   // can restart their own bounded query without reloading the workspace.
   useEffect(() => window.api.onEntitiesChanged((changes, localMutation = false) => {
     if (!changes.length) return
-    window.dispatchEvent(new CustomEvent<RemoteEntityChange[]>('yishankanban:entities-changed', { detail: changes }))
+    window.dispatchEvent(Object.assign(new CustomEvent<RemoteEntityChange[]>('yishankanban:entities-changed', { detail: changes }), { localMutation }))
     if (changes.some((change) => change.entityType === 'card_relation')) {
       window.dispatchEvent(new Event('yishankanban:reference-relations-changed'))
     }
@@ -155,6 +155,38 @@ export function useAppBootstrap(params: UseAppBootstrapParams): void {
     // prevents the operation-history layer from ever observing the mutation.
     if (localMutation) return
     const isCurrentWorkspace = captureWorkspaceGuard()
+    if (changes.some(change => change.entityType === 'app_state' && ['focus', 'kernel-event-gap'].includes(change.entityId))) {
+      const generation = params.loadGenerationRef.current
+      void workspaceRepository.loadActiveFocus().then(focus => {
+        setState(current => !current || !isCurrentWorkspace() || generation !== params.loadGenerationRef.current
+          || JSON.stringify(current.focus) === JSON.stringify(focus) ? current : { ...current, focus })
+      }).catch(error => console.error('刷新推进失败', error))
+    }
+    if (changes.some(change => change.entityType === 'tag' ||
+      (change.entityType === 'app_state' && change.entityId === 'tag_preferences'))) {
+      const generation = params.loadGenerationRef.current
+      void workspaceRepository.load().then(snapshot => {
+        if (!snapshot) return
+        setState(current => !current || !isCurrentWorkspace() || generation !== params.loadGenerationRef.current ? current : {
+          ...current, tags: snapshot.tags, tagPreferences: snapshot.tagPreferences,
+          deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1
+        })
+      }).catch(error => console.error('刷新标签失败', error))
+    }
+    if (changes.some(change => change.entityType === 'app_state' && change.entityId === 'kernel-event-gap')) {
+      const generation = params.loadGenerationRef.current
+      void workspaceRepository.load().then(snapshot => {
+        if (!snapshot) return
+        setState(current => !current || !isCurrentWorkspace() || generation !== params.loadGenerationRef.current ? current : {
+          ...current, projects: snapshot.projects, boards: snapshot.boards, tags: snapshot.tags, tagPreferences: snapshot.tagPreferences,
+          deferredProjectIds: snapshot.deferredProjectIds, backgroundProjectIds: snapshot.backgroundProjectIds,
+          deferredBoardIds: snapshot.deferredBoardIds, boardPageCursors: snapshot.boardPageCursors,
+          pagedBoardIds: snapshot.pagedBoardIds, boardCardCounts: snapshot.boardCardCounts,
+          focusRecords: snapshot.focusRecords,
+          deferredHydrationVersion: (current.deferredHydrationVersion || 0) + 1
+        })
+      }).catch(error => console.error('刷新工作区失败', error))
+    }
     const deletedCardIds = new Set(changes.filter((change) => change.entityType === 'card' && change.operation === 'delete')
       .map((change) => change.entityId))
     const ownersFor = (boards: Board[], ids: string[]) => {
@@ -220,7 +252,7 @@ export function useAppBootstrap(params: UseAppBootstrapParams): void {
   useEffect(() => {
     if (!state || !activeProjectId) return
     if (state.projects.some((project) => project.id === activeProjectId && !project.deletedAt && !project.archivedAt)) return
-    const fallbackProjectId = state.projects.find((project) => !project.deletedAt && !project.archivedAt)?.id || null
+    const fallbackProjectId = state.projects.find((project) => !project.deletedAt && !project.archivedAt && !state.closedProjectIds?.includes(project.id))?.id || null
     setActiveProjectId(fallbackProjectId)
     setState((current) => (current ? { ...current, lastProjectId: fallbackProjectId } : current))
   }, [activeProjectId, setActiveProjectId, setState, state])

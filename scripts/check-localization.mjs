@@ -17,7 +17,19 @@ for (const filename of sourceFiles(sourceRoot)) {
   const text = fs.readFileSync(filename, 'utf8')
   const relative = path.relative(process.cwd(), filename)
   for (const risky of ['MutationObserver', 'data-i18n-ignore', 'ENGLISH_TEXT', 'location.reload']) {
-    if (text.includes(risky)) failures.push(`${relative}: contains retired localization mechanism “${risky}”`)
+    // Card-list geometry is observed only to recompute overflow after rows change.
+    let checked = risky === 'MutationObserver' && relative === 'src/renderer/src/features/boards/BoardColumn.tsx'
+      ? text.replace('new MutationObserver(observeRows)', '') : text
+    // The timing probe only records detachment. Match its entire read-only callback.
+    if (risky === 'MutationObserver' && relative === 'src/preload/interactionTiming.ts') {
+      checked = checked.replace(`new MutationObserver(() => {
+      if (row.isConnected) return
+      timings.record('feedback', 'row-detached', start)
+      observer.disconnect()
+      clearTimeout(timeout)
+    })`, '')
+    }
+    if (checked.includes(risky)) failures.push(`${relative}: contains retired localization mechanism “${risky}”`)
   }
   const source = ts.createSourceFile(filename, text, ts.ScriptTarget.Latest, true,
     filename.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)

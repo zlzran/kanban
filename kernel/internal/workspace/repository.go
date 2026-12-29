@@ -1,13 +1,22 @@
 package workspace
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	_ "embed"
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"yishankanban/kernel/internal/syncv2"
 
+	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
 )
 
@@ -17,8 +26,24 @@ var (
 )
 
 type Repository struct {
-	db       *sql.DB
-	writable bool
+	searchCache               *searchWindowCache
+	readConn                  *sql.Conn
+	search                    *localSearch
+	stats                     *statisticsIndex
+	v2                        *syncv2.Store
+	v2Generation, v2Workspace string
+	privacyMu                 sync.Mutex
+	unlockedPolicy            atomic.Value
+	hasSettings               bool
+	freeEdition               bool
+	// Only the short-lived repository created by MutateWorkspace borrows a transaction.
+	batchTx       *sql.Tx
+	batchResult   *WorkspaceResult
+	db            database
+	readers       *sql.DB
+	readerDSN     string
+	snapshotOwner *Repository
+	writable      bool
 }
 
 func OpenReadOnly(filename string) (*Repository, error) {
@@ -62,70 +87,237 @@ func open(filename string, writable bool) (*Repository, error) {
 	}
 	db.SetMaxOpenConns(1)
 	repository := &Repository{db: db, writable: writable}
+	if writable {
+		if err := activateSlotCutover(db, absolute); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
 	if err := repository.validate(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	if writable {
-		if err := repository.ensureKernelSchema(); err != nil {
+		if err := repository.ensureKernelSchema(absolute); err != nil {
 			_ = db.Close()
 			return nil, err
 		}
+		var missing bool
+		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('focus_records'))
+			AND NOT EXISTS(SELECT 1 FROM pragma_table_info('focus_records') WHERE name='journal')`).Scan(&missing); err != nil {
+			db.Close()
+			return nil, err
+		}
+		if missing {
+			if _, err := db.Exec("ALTER TABLE focus_records ADD COLUMN journal TEXT"); err != nil {
+				db.Close()
+				return nil, err
+			}
+		}
+	}
+	if writable {
+		var mode string
+		if err := db.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil {
+			db.Close()
+			return nil, err
+		}
+		if mode != "wal" {
+			if err := db.QueryRow("PRAGMA journal_mode=WAL").Scan(&mode); err != nil {
+				db.Close()
+				return nil, err
+			}
+		}
+	}
+	if writable && repository.v2 == nil {
+		if err := reconcilePageSync(db); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	if err := repository.preparePrivacy(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if writable {
+		if err := installStatisticsVersions(db); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	var revisioned bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='local_stats_revision')").Scan(&revisioned); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if revisioned {
+		repository.stats = &statisticsIndex{}
+	}
+	query.Set("mode", "ro")
+	query.Del("_txlock")
+	query.Add("_pragma", "query_only(1)")
+	repository.readerDSN = (&url.URL{Scheme: "file", Path: absolute, RawQuery: query.Encode()}).String()
+	readers, err := sql.Open("sqlite", repository.readerDSN)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	readers.SetMaxOpenConns(3)
+	readers.SetMaxIdleConns(3)
+	repository.readers = readers
+	repository.searchCache = &searchWindowCache{}
+	if writable {
+		repository.search = newLocalSearch(db, readers)
+		repository.search.startFamilies()
 	}
 	return repository, nil
 }
 
 func (repository *Repository) Writable() bool { return repository != nil && repository.writable }
 
-func (repository *Repository) ensureKernelSchema() error {
-	// The desktop migrator owns versioned databases. Check before any DDL.
+//go:embed split_items.sql
+var splitItemsSQL string
+
+//go:embed split_search.sql
+var splitSearchSQL string
+
+//go:embed recurrence_triggers.sql
+var recurrenceTriggersSQL string
+
+// Preserve committed WAL data beside the selected file before the one-time
+// split, using the same directory and filename convention as the Mac runner.
+func (repository *Repository) protectBeforeSplit(path string, from int) error {
+	dir := filepath.Join(filepath.Dir(path), ".yishankanban-backups")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	name := regexp.MustCompile("[^a-zA-Z0-9._-]+").ReplaceAllString(filepath.Base(path), "-")
+	if len(name) > 80 {
+		name = name[:80]
+	}
+	hash := sha256.Sum256([]byte(path))
+	filename := fmt.Sprintf("%s-%x-schema-%d-to-%d-%s-%s.sqlite", name, hash[:6], from, workspaceSchemaVersion, strings.ReplaceAll(time.Now().UTC().Format("2006-01-02T15-04-05.000Z"), ".", "-"), uuid.NewString()[:8])
+	_, err := repository.db.Exec("VACUUM INTO ?", filepath.Join(dir, filename))
+	return err
+}
+
+//go:embed card_indexes.sql
+var cardIndexesSQL string
+
+func (repository *Repository) ensureKernelSchema(path string) error {
+	if err := repository.ensureCoreSchema(path); err != nil {
+		return err
+	}
+	// Local query accelerators only. Older fixtures may still use a cards table.
+	var split bool
+	if err := repository.db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_items')").Scan(&split); err != nil {
+		return err
+	}
+	if split {
+		var upgrade bool
+		if err := repository.db.QueryRow(`SELECT count(*)<>4 FROM sqlite_schema WHERE type='index' AND tbl_name='workspace_items' AND name IN ('idx_cards_scheduled_order','idx_cards_updated_order','idx_cards_parent_board_order','idx_cards_rule_children')`).Scan(&upgrade); err != nil {
+			return err
+		}
+		if upgrade {
+			tx, err := repository.db.Begin()
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			if _, err = tx.Exec(cardIndexesSQL); err != nil {
+				return err
+			}
+			if err = tx.Commit(); err != nil {
+				return err
+			}
+		}
+		if _, err := repository.db.Exec(statisticsDetailIndex); err != nil {
+			return fmt.Errorf("prepare statistics index: %w", err)
+		}
+		if _, err := repository.db.Exec(kanbanStatisticsIndexes); err != nil {
+			return fmt.Errorf("prepare kanban aggregates: %w", err)
+		}
+		var locations bool
+		if err := repository.db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='ys_locations')").Scan(&locations); err != nil {
+			return err
+		}
+		if locations {
+			if _, err := repository.db.Exec("CREATE INDEX IF NOT EXISTS local_stats_locations ON ys_locations(board)"); err != nil {
+				return err
+			}
+		}
+		if _, err := repository.db.Exec(calendarOrdinaryIndexes + timelineIndexes + nowExceptionIndex); err != nil {
+			return fmt.Errorf("prepare planning indexes: %w", err)
+		}
+	}
+	if repository.v2 != nil {
+		if err := repository.retryNullableJournals(); err != nil {
+			return err
+		}
+	}
+	_, err := repository.db.Exec(journalRetention)
+	return err
+}
+
+func (repository *Repository) ensureCoreSchema(path string) error {
+	// v2 and v3 upgrades share the Mac split migration.
 	var declared int
 	errVersion := repository.db.QueryRow("SELECT value FROM metadata WHERE key='schema_version'").Scan(&declared)
 	if errVersion != nil && !errors.Is(errVersion, sql.ErrNoRows) {
 		return ErrInvalidWorkspace
 	}
-	if errVersion == nil && declared != workspaceSchemaVersion {
+	if errVersion == nil && declared != workspaceSchemaVersion && declared != 2 && declared != 3 && declared != 4 && declared != 5 {
 		return ErrInvalidWorkspace
 	}
-	if err := repository.ensureCardCompatibilityColumns(); err != nil {
+	if declared == workspaceSchemaVersion {
+		var count int
+		if err := repository.db.QueryRow("SELECT count(*) FROM pragma_table_info('cards') WHERE name='repeat_policy'").Scan(&count); err != nil || count != 1 {
+			return ErrInvalidWorkspace
+		}
+		if err := repository.db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE (type='table' AND name IN ('workspace_items','notes','directories','task_cards'))
+ OR (type='trigger' AND tbl_name='cards' AND name IN ('cards_update','cards_insert','cards_delete'))
+ OR (type='view' AND name='cards')`).Scan(&count); err != nil || count != 8 {
+			return ErrInvalidWorkspace
+		}
+		return nil
+	}
+	if declared == 2 || declared == 3 || declared == 4 || declared == 5 {
+		if err := repository.protectBeforeSplit(path, declared); err != nil {
+			return fmt.Errorf("protect workspace before split: %w", err)
+		}
+	}
+	tx, err := repository.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if declared == 5 {
+		return migrateHabitTargets(tx)
+	}
+	if declared == 4 {
+		if err := migrateRecurrencePolicy(tx); err != nil {
+			return err
+		}
+		return migrateHabitTargets(tx)
+	}
+	if err := ensureCardCompatibilityColumns(tx); err != nil {
 		return err
 	}
 	var hadReminderSettings int
-	if err := repository.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='card_reminder_settings'`).Scan(&hadReminderSettings); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='card_reminder_settings'`).Scan(&hadReminderSettings); err != nil {
 		return fmt.Errorf("inspect reminder settings schema: %w", err)
 	}
-	_, err := repository.db.Exec(`CREATE TABLE IF NOT EXISTS sync_field_revisions (
+	_, err = tx.Exec(`CREATE TABLE IF NOT EXISTS sync_field_revisions (
 		entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,field_path TEXT NOT NULL,revision INTEGER NOT NULL,
 		device_id TEXT,PRIMARY KEY(entity_type,entity_id,field_path));
 		CREATE INDEX IF NOT EXISTS idx_sync_field_revisions_entity ON sync_field_revisions(entity_type,entity_id,revision);
-		CREATE TABLE IF NOT EXISTS kernel_commands (
-		command_id TEXT PRIMARY KEY, response_json TEXT NOT NULL, created_at TEXT NOT NULL);
-		CREATE TABLE IF NOT EXISTS kernel_events (
-		sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE, command_id TEXT,
-		entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, operation TEXT NOT NULL,
-		project_id TEXT, kanban_id TEXT, changed_fields_json TEXT NOT NULL DEFAULT '[]', occurred_at TEXT NOT NULL);
-		CREATE INDEX IF NOT EXISTS idx_kernel_events_sequence ON kernel_events(sequence);
 		CREATE TABLE IF NOT EXISTS note_versions (
 		id TEXT PRIMARY KEY,note_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,format TEXT NOT NULL,
 		schema_version INTEGER NOT NULL DEFAULT 1,document_json TEXT,markdown TEXT NOT NULL DEFAULT '',
 		plain_text TEXT NOT NULL DEFAULT '',source_revision INTEGER NOT NULL DEFAULT 0,kind TEXT NOT NULL,name TEXT,
 		pinned INTEGER NOT NULL DEFAULT 0,content_hash TEXT NOT NULL,asset_manifest_json TEXT NOT NULL DEFAULT '[]',created_at TEXT NOT NULL);
 		CREATE INDEX IF NOT EXISTS idx_note_versions_note_created ON note_versions(note_id,created_at DESC,id DESC);
-		CREATE TABLE IF NOT EXISTS reminders (
-			id TEXT PRIMARY KEY,card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
-			anchor TEXT NOT NULL CHECK(anchor IN ('start','due')),offset_minutes INTEGER NOT NULL DEFAULT 0,
-			trigger_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','delivered','cancelled')),
-			delivered_at TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
-			UNIQUE(card_id,anchor,offset_minutes));
-		CREATE INDEX IF NOT EXISTS idx_reminders_pending_time ON reminders(status,trigger_at,id);
-		CREATE INDEX IF NOT EXISTS idx_reminders_card ON reminders(card_id,status);
-		CREATE TABLE IF NOT EXISTS reminder_activity (
-			id TEXT PRIMARY KEY,reminder_id TEXT NOT NULL,card_id TEXT NOT NULL,project_id TEXT,title TEXT NOT NULL DEFAULT '',
-			anchor TEXT NOT NULL CHECK(anchor IN ('start','due')),scheduled_at TEXT NOT NULL,occurred_at TEXT NOT NULL,
-			kind TEXT NOT NULL CHECK(kind IN ('delivered','missed','snoozed')),read_at TEXT);
-		CREATE INDEX IF NOT EXISTS idx_reminder_activity_time ON reminder_activity(occurred_at DESC,id DESC);
-		CREATE INDEX IF NOT EXISTS idx_reminder_activity_unread ON reminder_activity(read_at,occurred_at DESC);
-		CREATE TABLE IF NOT EXISTS card_reminder_settings (
+		` + reminderTables + `
+    CREATE TABLE IF NOT EXISTS card_reminder_settings (
 			card_id TEXT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
 			specs_json TEXT NOT NULL DEFAULT '[]',updated_at TEXT NOT NULL,
 			record_version INTEGER NOT NULL DEFAULT 1,sync_revision INTEGER NOT NULL DEFAULT 0,
@@ -136,20 +328,139 @@ func (repository *Repository) ensureKernelSchema() error {
 	if err != nil {
 		return fmt.Errorf("prepare kernel schema: %w", err)
 	}
+	var originalTriggerColumn int
+	if err = tx.QueryRow(`SELECT count(*) FROM pragma_table_info('reminders') WHERE name='original_trigger_at'`).Scan(&originalTriggerColumn); err != nil {
+		return err
+	}
+	if originalTriggerColumn == 0 {
+		if _, err = tx.Exec("ALTER TABLE reminders ADD COLUMN original_trigger_at TEXT"); err != nil {
+			return err
+		}
+	}
+	var legacy int
+	if err = tx.QueryRow("SELECT count(*) FROM sqlite_master WHERE name IN ('reminders','reminder_activity') AND instr(lower(sql),'check')>0 AND instr(sql,?)=0", "'at'").Scan(&legacy); err != nil {
+		return err
+	}
+	if legacy != 0 {
+		if _, err = tx.Exec(`ALTER TABLE reminders RENAME TO reminders_before_fixed;
+      ALTER TABLE reminder_activity RENAME TO activity_before_fixed;
+      DROP INDEX IF EXISTS idx_reminders_pending_time;
+      DROP INDEX IF EXISTS idx_reminders_card;
+      DROP INDEX IF EXISTS idx_reminder_activity_time;
+      DROP INDEX IF EXISTS idx_reminder_activity_unread;
+      ` + reminderTables + `
+      INSERT INTO reminders(id,card_id,anchor,offset_minutes,trigger_at,status,delivered_at,created_at,updated_at,original_trigger_at)
+        SELECT id,card_id,anchor,offset_minutes,trigger_at,status,delivered_at,created_at,updated_at,original_trigger_at FROM reminders_before_fixed;
+      INSERT INTO reminder_activity(id,reminder_id,card_id,project_id,title,anchor,scheduled_at,occurred_at,kind,read_at)
+        SELECT id,reminder_id,card_id,project_id,title,anchor,scheduled_at,occurred_at,kind,read_at FROM activity_before_fixed;
+      DROP TABLE activity_before_fixed;
+      DROP TABLE reminders_before_fixed;`); err != nil {
+			return err
+		}
+	}
 	if hadReminderSettings == 0 {
-		if _, err = repository.db.Exec(`DELETE FROM metadata WHERE key IN ('sync_baseline_cursor','sync_baseline_complete')`); err != nil {
+		if _, err = tx.Exec(`DELETE FROM metadata WHERE key IN ('sync_baseline_cursor','sync_baseline_complete')`); err != nil {
 			return fmt.Errorf("reset reminder sync baseline: %w", err)
 		}
 	}
-	return nil
+	if declared == 2 {
+		if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at TEXT NOT NULL);
+			INSERT INTO schema_migrations(version,name,applied_at) VALUES(3,'fixed_and_snoozed_reminders',strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+			UPDATE metadata SET value='3' WHERE key='schema_version';
+			PRAGMA user_version=3;`); err != nil {
+			return fmt.Errorf("upgrade v2 reminders: %w", err)
+		}
+	}
+	if declared == 2 || declared == 3 {
+		var search int
+		if err = tx.QueryRow("SELECT count(*) FROM sqlite_schema WHERE name='cards_fts'").Scan(&search); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(splitItemsSQL); err != nil {
+			return fmt.Errorf("split workspace items: %w", err)
+		}
+		if search != 0 {
+			if _, err = tx.Exec(splitSearchSQL); err != nil {
+				return err
+			}
+		}
+		var invalid int
+		if err = tx.QueryRow("SELECT count(*) FROM pragma_foreign_key_check").Scan(&invalid); err != nil || invalid != 0 {
+			return ErrInvalidWorkspace
+		}
+		if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at TEXT NOT NULL);
+      INSERT INTO schema_migrations(version,name,applied_at) VALUES(4,'split_workspace_items',strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+      UPDATE metadata SET value='4' WHERE key='schema_version'; PRAGMA user_version=4;`); err != nil {
+			return err
+		}
+	}
+	if declared == 2 || declared == 3 {
+		if err := migrateRecurrencePolicy(tx); err != nil {
+			return err
+		}
+	}
+	if declared == 2 || declared == 3 {
+		return migrateHabitTargets(tx)
+	}
+	return tx.Commit()
 }
+
+func migrateHabitTargets(tx *sql.Tx) error {
+	var n int
+	if err := tx.QueryRow("SELECT count(*) FROM pragma_table_info('habit_checkins') WHERE name='target_at_checkin'").Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := tx.Exec("ALTER TABLE habit_checkins ADD COLUMN target_at_checkin REAL"); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO schema_migrations(version,name,applied_at) VALUES(6,'habit_checkin_target',strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+ UPDATE metadata SET value='6' WHERE key='schema_version'; PRAGMA user_version=6;`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func migrateRecurrencePolicy(tx *sql.Tx) error {
+	var count int
+	if err := tx.QueryRow("SELECT count(*) FROM pragma_table_info('workspace_items') WHERE name='repeat_policy'").Scan(&count); err != nil {
+		return err
+	}
+	if count == 0 {
+		if _, err := tx.Exec("ALTER TABLE workspace_items ADD COLUMN repeat_policy TEXT"); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(recurrenceTriggersSQL); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`INSERT INTO schema_migrations(version,name,applied_at) VALUES(5,'recurrence_policy',strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+		UPDATE metadata SET value='5' WHERE key='schema_version'; PRAGMA user_version=5;`)
+	return err
+}
+
+const reminderTables = `CREATE TABLE IF NOT EXISTS reminders (
+			id TEXT PRIMARY KEY,card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+			anchor TEXT NOT NULL CHECK(anchor IN ('start','due','at')),offset_minutes INTEGER NOT NULL DEFAULT 0,
+			trigger_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','delivered','cancelled')),
+			delivered_at TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
+			original_trigger_at TEXT, UNIQUE(card_id,anchor,offset_minutes));
+		CREATE INDEX IF NOT EXISTS idx_reminders_pending_time ON reminders(status,trigger_at,id);
+		CREATE INDEX IF NOT EXISTS idx_reminders_card ON reminders(card_id,status);
+		CREATE TABLE IF NOT EXISTS reminder_activity (
+			id TEXT PRIMARY KEY,reminder_id TEXT NOT NULL,card_id TEXT NOT NULL,project_id TEXT,title TEXT NOT NULL DEFAULT '',
+			anchor TEXT NOT NULL CHECK(anchor IN ('start','due','at')),scheduled_at TEXT NOT NULL,occurred_at TEXT NOT NULL,
+			kind TEXT NOT NULL CHECK(kind IN ('delivered','missed','snoozed')),read_at TEXT);
+		CREATE INDEX IF NOT EXISTS idx_reminder_activity_time ON reminder_activity(occurred_at DESC,id DESC);
+		CREATE INDEX IF NOT EXISTS idx_reminder_activity_unread ON reminder_activity(read_at,occurred_at DESC);`
 
 // ensureCardCompatibilityColumns keeps the native kernel able to open older
 // Electron-created snapshots directly. iOS may download a workspace that has
 // not been opened by the current desktop release, so it cannot rely on the
 // Electron migration runner having introduced every compatibility mirror.
-func (repository *Repository) ensureCardCompatibilityColumns() error {
-	rows, err := repository.db.Query(`PRAGMA table_info(cards)`)
+func ensureCardCompatibilityColumns(tx *sql.Tx) error {
+	rows, err := tx.Query(`PRAGMA table_info(cards)`)
 	if err != nil {
 		return fmt.Errorf("inspect card schema: %w", err)
 	}
@@ -188,7 +499,7 @@ func (repository *Repository) ensureCardCompatibilityColumns() error {
 		{"started_at", "TEXT"}, {"repeat_paused", "INTEGER NOT NULL DEFAULT 0"},
 		{"repeat_paused_at", "TEXT"}, {"repeat_instance", "INTEGER NOT NULL DEFAULT 0"},
 		{"is_directory", "INTEGER NOT NULL DEFAULT 0"}, {"repeat_interval", "INTEGER NOT NULL DEFAULT 1"},
-		{"repeat_unit", "TEXT NOT NULL DEFAULT 'day'"}, {"repeat_start", "TEXT"},
+		{"repeat_unit", "TEXT NOT NULL DEFAULT 'day'"}, {"repeat_start", "TEXT"}, {"repeat_policy", "TEXT"},
 		{"repeat_weekdays", "TEXT NOT NULL DEFAULT '[]'"}, {"repeat_month_days", "TEXT NOT NULL DEFAULT '[]'"},
 		{"repeat_auto_abandon_enabled", "INTEGER NOT NULL DEFAULT 0"},
 		{"repeat_auto_abandon_after", "INTEGER NOT NULL DEFAULT 1"},
@@ -196,17 +507,17 @@ func (repository *Repository) ensureCardCompatibilityColumns() error {
 		{"repeat_due_unit", "TEXT NOT NULL DEFAULT 'hour'"}, {"repeat_cycle_interval", "INTEGER"},
 		{"repeat_cycle_unit", "TEXT"}, {"child_mode", "TEXT NOT NULL DEFAULT 'parallel'"},
 		{"focus_minutes", "REAL NOT NULL DEFAULT 0"}, {"pomodoro_count", "REAL NOT NULL DEFAULT 0"},
-		{"record_version", "INTEGER NOT NULL DEFAULT 1"}, {"sync_revision", "INTEGER NOT NULL DEFAULT 0"},
+		{"record_version", "INTEGER NOT NULL DEFAULT 1"}, {"sync_revision", "INTEGER NOT NULL DEFAULT 0"}, {"last_modified_device_id", "TEXT"},
 	}
 	for _, column := range columns {
 		if existing[column.name] {
 			continue
 		}
-		if _, err := repository.db.Exec(`ALTER TABLE cards ADD COLUMN ` + column.name + ` ` + column.definition); err != nil {
+		if _, err := tx.Exec(`ALTER TABLE cards ADD COLUMN ` + column.name + ` ` + column.definition); err != nil {
 			return fmt.Errorf("add card compatibility column %s: %w", column.name, err)
 		}
 	}
-	_, err = repository.db.Exec(`UPDATE cards SET
+	_, err = tx.Exec(`UPDATE cards SET
 		kind=COALESCE(NULLIF(kind,''),'task'), card_type=COALESCE(NULLIF(card_type,''),CASE WHEN kind='note' THEN 'note' ELSE 'task' END),
 		content_mode=COALESCE(NULLIF(content_mode,''),CASE WHEN kind='note' THEN 'note' ELSE 'standard' END),
 		execution_status=COALESCE(NULLIF(execution_status,''),CASE WHEN status='staged' THEN 'staged' WHEN status='done' THEN 'done' WHEN status='abandoned' THEN 'paused' ELSE 'in_progress' END),
@@ -222,12 +533,24 @@ func (repository *Repository) Close() error {
 	if repository == nil || repository.db == nil {
 		return nil
 	}
+	if repository.search != nil {
+		repository.search.close()
+	}
+	if repository.stats != nil && repository.stats.disk != nil && repository.readers != nil {
+		repository.stats.disk.close()
+	}
+	if repository.v2 != nil {
+		repository.v2.Shutdown()
+	}
+	if repository.readers != nil {
+		return errors.Join(repository.readers.Close(), repository.db.Close())
+	}
 	return repository.db.Close()
 }
 
 func (repository *Repository) validate() error {
 	rows, err := repository.db.Query(`SELECT name FROM sqlite_master
-		WHERE type = 'table' AND name IN ('metadata', 'projects', 'boards', 'cards', 'board_card_metrics')`)
+		WHERE (type = 'table' OR (type='view' AND name='cards')) AND name IN ('metadata', 'projects', 'boards', 'cards', 'board_card_metrics')`)
 	if err != nil {
 		return fmt.Errorf("inspect workspace: %w", err)
 	}
@@ -245,7 +568,39 @@ func (repository *Repository) validate() error {
 			return ErrInvalidWorkspace
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	var fenced bool
+	if err := repository.db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='v2_identity')").Scan(&fenced); err != nil {
+		return err
+	}
+	if fenced {
+		var id syncv2.Identity
+		if err := repository.db.QueryRow(`SELECT workspace,device,replica,g.value FROM v2_identity,metadata g WHERE singleton=1
+ AND g.key='sync_v2_generation' AND length(g.value)>0
+ AND workspace=(SELECT value FROM metadata WHERE key='workspace_sync_id')
+ AND replica=(SELECT value FROM metadata WHERE key='replica_id')
+ AND (SELECT value FROM metadata WHERE key='sync_protocol') IN ('2','2.1')`).Scan(&id.Workspace, &id.Device, &id.Replica, &repository.v2Generation); err != nil {
+			return ErrInvalidWorkspace
+		}
+		repository.v2Workspace = id.Workspace
+		if repository.writable {
+			db, ok := repository.db.(*sql.DB)
+			if !ok {
+				return ErrInvalidWorkspace
+			}
+			engine, err := syncv2.Open(db, id, projectV2)
+			if err != nil {
+				return err
+			}
+			repository.v2 = engine.WithBatch(batchV2)
+		}
+	}
+	return nil
 }
 
 func (repository *Repository) ListProjects(cursor *ProjectCursor, limit int, includeArchived bool) (ProjectPage, error) {
@@ -258,9 +613,32 @@ func (repository *Repository) ListProjects(cursor *ProjectCursor, limit int, inc
 	if cursor != nil && strings.TrimSpace(cursor.ID) == "" {
 		return ProjectPage{}, ErrInvalidCursor
 	}
+	return repository.projectPage(cursor, limit, includeArchived, false)
+}
+
+type WorkspaceCatalog struct {
+	Projects []Project `json:"projects"`
+	Tags     []Tag     `json:"tags"`
+}
+
+// The desktop shell also needs tombstones for history and data management.
+// Read both collections from the same snapshot, without truncating the shell.
+func (repository *Repository) WorkspaceCatalog() (WorkspaceCatalog, error) {
+	page, err := repository.projectPage(nil, 0, true, true)
+	if err != nil {
+		return WorkspaceCatalog{}, err
+	}
+	tags, err := repository.tags(true)
+	return WorkspaceCatalog{Projects: page.Items, Tags: tags}, err
+}
+
+func (repository *Repository) projectPage(cursor *ProjectCursor, limit int, includeArchived, all bool) (ProjectPage, error) {
 	query := `SELECT id, title, title_auto_generated, color, sort, focus_minutes, pomodoro_count,
 		record_version, sync_revision, created_at, updated_at, deleted_at, archived_at
-		FROM projects WHERE deleted_at IS NULL`
+		FROM projects WHERE 1=1`
+	if !all {
+		query += " AND deleted_at IS NULL"
+	}
 	arguments := []any{}
 	if !includeArchived {
 		query += ` AND archived_at IS NULL`
@@ -269,8 +647,11 @@ func (repository *Repository) ListProjects(cursor *ProjectCursor, limit int, inc
 		query += ` AND (sort > ? OR (sort = ? AND id > ?))`
 		arguments = append(arguments, cursor.Sort, cursor.Sort, cursor.ID)
 	}
-	query += ` ORDER BY sort, id LIMIT ?`
-	arguments = append(arguments, limit+1)
+	query += ` ORDER BY sort, id`
+	if !all {
+		query += " LIMIT ?"
+		arguments = append(arguments, limit+1)
+	}
 	rows, err := repository.db.Query(query, arguments...)
 	if err != nil {
 		return ProjectPage{}, fmt.Errorf("list projects: %w", err)
@@ -295,7 +676,7 @@ func (repository *Repository) ListProjects(cursor *ProjectCursor, limit int, inc
 		return ProjectPage{}, fmt.Errorf("list projects: %w", err)
 	}
 	page := ProjectPage{Items: projects}
-	if len(projects) > limit {
+	if !all && len(projects) > limit {
 		page.Items = projects[:limit]
 		last := page.Items[len(page.Items)-1]
 		page.NextCursor = &ProjectCursor{Sort: last.Sort, ID: last.ID}
@@ -304,13 +685,18 @@ func (repository *Repository) ListProjects(cursor *ProjectCursor, limit int, inc
 }
 
 func (repository *Repository) ListKanbanShells(projectID string) ([]KanbanShell, error) {
+	table, err := itemMetadataTable(repository.db)
+	if err != nil {
+		return nil, err
+	}
+	cardCount, rootCount := homeCountSQL(table)
 	rows, err := repository.db.Query(`
 		SELECT b.id, COALESCE(b.project_id, ''), b.status, b.status_changed_at, b.title,
 			b.title_auto_generated, b.color, b.sort, b.height, b.execution_mode,
 			b.focus_minutes, b.pomodoro_count, b.filter_pending, b.filter_staged,
 			b.filter_in_progress, b.filter_done, b.filter_abandoned, b.filter_deleted,
 			b.record_version, b.sync_revision, b.created_at, b.updated_at, b.deleted_at,
-			COALESCE(m.active_card_count, 0), COALESCE(m.active_root_count, 0)
+			`+cardCount+`, `+rootCount+`
 		FROM boards b LEFT JOIN board_card_metrics m ON m.board_id = b.id
 		WHERE COALESCE(b.project_id, '') = ? AND b.status = 'active'
 		ORDER BY b.sort, b.id`, projectID)

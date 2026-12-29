@@ -33,3 +33,8 @@ test('hidden execution candidates are scanned until the filtered child target is
   assert.equal(shouldContinueChildPageScan(true, 5, 5), false)
   assert.equal(shouldContinueChildPageScan(false, 1, 5), false)
 })
+
+test('automatic child paging distinguishes a missing parent from an expanded empty page', () => {
+  assert.equal(shouldContinueChildPageScan(true, undefined, 6), false)
+  assert.equal(shouldContinueChildPageScan(true, 0, 6), true)
+})

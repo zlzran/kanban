@@ -2,6 +2,9 @@ import { expect, test } from './fixtures'
 import { cardFixture } from '../contracts/cardFixture'
 import { INBOX_BOARD_ID } from '../../src/shared/constants'
 
+// The A → B → A scenario requires two disposable workspaces.
+test.use({ freeEdition: false })
+
 test('a delayed remote read cannot publish after switching A to B and back to A', async ({ mainPage, electronApp }) => {
   const id = 'same-id'
   const makeCard = (title: string) => cardFixture({ id, boardId: INBOX_BOARD_ID, title })

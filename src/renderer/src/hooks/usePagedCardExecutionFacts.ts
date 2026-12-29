@@ -1,3 +1,4 @@
+import { subscribeEntities } from '../platform/entitySubscriptions'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { BoardCard, BoardState, CardExecutionContext, RemoteEntityChange } from '../../../shared/types'
 import { executionChangesAffectCards, executionContextBatches, executionContextCardStamp, requiresExecutionContext, type ExecutionCheck } from '../../../shared/utils/executionContexts'
@@ -50,10 +51,11 @@ export function usePagedCardExecutionFacts(cards: BoardCard[], state: BoardState
   const candidateKey = useMemo(() => candidates
     .map(executionContextCardStamp).sort().join('|'), [candidates])
   const [revision, setRevision] = useState(0)
+  const [boardRevisions, setBoardRevisions] = useState<Map<string, number>>(() => new Map())
   const retry = useCallback(() => setRevision((value) => value + 1), [])
   type Entry = { stamp: string; context?: CardExecutionContext; classified: boolean; error: boolean }
   const [entries, setEntries] = useState<Record<string, Entry>>({})
-  const stamp = (card: BoardCard): string => `${revision}/${executionContextCardStamp(card)}`
+  const stamp = (card: BoardCard): string => `${revision}/${boardRevisions.get(card.boardId) ?? 0}/${executionContextCardStamp(card)}`
   const desiredStampsRef = useRef(new Map<string, string>())
   const inFlightRef = useRef(new Set<string>())
   const generationRef = useRef(0)
@@ -66,20 +68,31 @@ export function usePagedCardExecutionFacts(cards: BoardCard[], state: BoardState
   })), [cards, entries])
 
   useEffect(() => {
-    const changed = (event: Event): void => {
-      if (executionChangesAffectCards((event as CustomEvent<RemoteEntityChange[]>).detail || [], cards, contexts)) retry()
-    }
-    window.addEventListener('yishankanban:entities-changed', changed)
+    const stop = subscribeEntities(['card', 'board', 'project', 'card_relation'], (changes: RemoteEntityChange[], local) => {
+      // A local creation cannot reopen an existing cross-kanban prerequisite.
+      // Revalidate its sequential siblings without disabling every other column.
+      if (local && changes.length && changes.every(change => change.entityType === 'card' &&
+        change.operation === 'upsert' && change.boardId)) {
+        const touched = new Set(changes.map(change => change.boardId))
+        const resident = new Set(cards.map(card => card.boardId))
+        if (cards.some(card => touched.has(card.boardId))) setBoardRevisions(previous => {
+          const next = new Map<string, number>()
+          for (const id of resident) next.set(id, (previous.get(id) ?? 0) + Number(touched.has(id)))
+          return next
+        })
+      } else if (executionChangesAffectCards(changes, cards, contexts)) retry()
+    })
     const switched = (): void => {
       generationRef.current += 1
       desiredStampsRef.current = new Map()
       inFlightRef.current.clear()
+      setBoardRevisions(new Map())
       setEntries({})
       retry()
     }
     window.addEventListener('yishankanban:workspace-switched', switched)
     return () => {
-      window.removeEventListener('yishankanban:entities-changed', changed)
+      stop()
       window.removeEventListener('yishankanban:workspace-switched', switched)
     }
   }, [cards, contexts, retry])
@@ -136,7 +149,7 @@ export function usePagedCardExecutionFacts(cards: BoardCard[], state: BoardState
     }
     setEntries((current) => Object.fromEntries(Object.entries(current).filter(([id]) => stamps.has(id))))
     for (const chunk of executionContextBatches(ids)) void load(chunk)
-  }, [candidateKey, revision])
+  }, [candidateKey, revision, boardRevisions])
 
   return useMemo(() => ({
     blockers: pageExecutionFacts(cards, state, contexts, minuteNow),
@@ -144,5 +157,5 @@ export function usePagedCardExecutionFacts(cards: BoardCard[], state: BoardState
       entries[card.id]?.stamp !== stamp(card) || entries[card.id]?.error)
       .map((card) => [card.id, { status: entries[card.id]?.stamp === stamp(card) && entries[card.id]?.error ? 'error' as const : 'loading' as const,
         classified: entries[card.id]?.classified || false, retry }]))
-  }), [cards, candidates, state, contexts, minuteNow, entries, revision, retry])
+  }), [cards, candidates, state, contexts, minuteNow, entries, revision, boardRevisions, retry])
 }

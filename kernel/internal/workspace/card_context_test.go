@@ -81,12 +81,64 @@ func TestExecutionContextIgnoresNonExecutableCardsInSerialOrder(t *testing.T) {
 	if context == nil {
 		t.Fatal("expected execution context")
 	}
+	if len(context.ExecutionPath) == 0 || context.ExecutionPath[0].CardID != "root-1" || context.ExecutionPath[0].PreviousID == "directory-first" {
+		t.Fatal(context.ExecutionPath)
+	}
 	if len(context.UnfinishedDependencies) != 0 {
 		t.Fatalf("deleted prerequisite became an active blocker: %#v", context.UnfinishedDependencies)
 	}
 	for _, card := range context.Kanban.Cards {
 		if card.ID == "directory-first" {
 			t.Fatalf("non-executable directory became a serial blocker: %#v", context.Kanban.Cards)
+		}
+	}
+}
+
+func TestProjectCardPathSkipsUnrelatedBranchesAndRejectsBrokenChains(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "path.sqlite")
+	createCardFixture(t, file)
+	r, err := OpenReadWrite(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	exec := func(q string) {
+		t.Helper()
+		if _, err := r.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("UPDATE cards SET parent_id='root-3' WHERE id='root-1'")
+	path, err := r.LoadProjectCardPath("child-1")
+	if err != nil || path == nil || path.ProjectID != "project-a" || path.BoardID != "kanban-a" || len(path.Titles) != 3 || path.Titles[0] != "Staged" || path.Titles[1] != "First" || path.Titles[2] != "Child" {
+		t.Fatal(path, err)
+	}
+	for _, query := range []string{
+		"UPDATE cards SET status='done' WHERE id='root-1'",
+		"UPDATE cards SET status='in_progress',lifecycle_status='deleted' WHERE id='root-1'",
+		"UPDATE cards SET lifecycle_status='normal',parent_id='child-1' WHERE id='root-1'",
+		"UPDATE cards SET parent_id=NULL WHERE id='root-1'; UPDATE projects SET archived_at='2026-01-01' WHERE id='project-a'",
+	} {
+		exec(query)
+		if path, err := r.LoadProjectCardPath("child-1"); err != nil || path != nil {
+			t.Fatal(query, path, err)
+		}
+	}
+}
+
+func TestContextStatusIsAReadOnlyProjection(t *testing.T) {
+	for _, test := range []struct{ legacy, execution, lifecycle, want string }{
+		{"waiting", "in_progress", "normal", "in_progress"},
+		{"paused", "paused", "normal", "abandoned"},
+		{"archived", "done", "archived", "done"},
+		{"", "staged", "normal", "staged"},
+		{"paused", "paused", "deleted", "deleted"},
+		{"done", "in_progress", "normal", "done"},
+	} {
+		c := Card{Status: test.legacy, ExecutionStatus: test.execution, LifecycleStatus: test.lifecycle}
+		got := executionContextCard(c)
+		if got.Status != test.want || c.Status != test.legacy || got.ExecutionStatus != test.execution || got.LifecycleStatus != test.lifecycle {
+			t.Fatalf("unexpected projection %+v", test)
 		}
 	}
 }

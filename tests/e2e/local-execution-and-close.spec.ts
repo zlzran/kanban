@@ -4,7 +4,7 @@ import { cardFixture } from '../contracts/cardFixture'
 
 async function createProject(page: import('@playwright/test').Page): Promise<void> {
   await page.getByRole('button', { name: '添加项目' }).click()
-  const title = page.getByRole('textbox', { name: '重命名项目' })
+  const title = page.getByRole('textbox', { name: '项目名称' })
   await title.fill('本地执行与保存回归')
   await title.press('Enter')
 }

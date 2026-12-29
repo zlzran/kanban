@@ -1,16 +1,14 @@
 import { useLayoutEffect, useRef } from 'react'
-import type { HoverTooltip } from '../hooks/useHoverTooltip'
+import { useHoverTooltip } from '../hooks/useHoverTooltip'
 import { createPortal } from 'react-dom'
 
-export interface HoverTooltipPortalProps {
-  hoverTooltip: HoverTooltip | null
-}
-
-export function HoverTooltipPortal({ hoverTooltip }: HoverTooltipPortalProps): React.JSX.Element | null {
+export function HoverTooltipPortal(): React.JSX.Element | null {
+  const hoverTooltip = useHoverTooltip()
   const tooltipRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const element = tooltipRef.current
     if (!element || !hoverTooltip) return
+    if (!element.matches(':popover-open')) element.showPopover()
     // Measure the actual localized text at the active font size before first paint.
     const { width, height } = element.getBoundingClientRect()
     const { left, top, anchorTop, rightOfSidebar } = hoverTooltip
@@ -23,7 +21,7 @@ export function HoverTooltipPortal({ hoverTooltip }: HoverTooltipPortalProps): R
 
   if (!hoverTooltip) return null
   const className = `global-hover-tooltip${hoverTooltip.rightOfSidebar ? ' right-of-sidebar' : ''}${hoverTooltip.text.includes('\n') ? ' multiline' : ''}`
-  return createPortal(<div ref={tooltipRef} className={className} role="tooltip">{hoverTooltip.text}</div>, document.body)
+  return createPortal(<div popover="manual" ref={tooltipRef} className={className} role="tooltip">{hoverTooltip.text}</div>, document.body)
 }
 
 export interface HistoryNoticeProps {

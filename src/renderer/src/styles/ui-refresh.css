@@ -535,7 +535,7 @@
 }
 
 .habit-grid {
-  overflow: hidden;
+  overflow: clip;
   border-color: var(--border-subtle);
   border-radius: var(--radius-lg);
   background: var(--surface-panel);
@@ -543,6 +543,9 @@
 }
 
 .habit-grid > header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
   color: var(--text-secondary);
   background: var(--surface-subtle);
 }
@@ -560,12 +563,17 @@
    document itself remains owned by the note editor theme contract. */
 .notes-workspace {
   position: relative;
-  grid-template-columns: clamp(190px, 17vw, 232px) minmax(0, 1fr);
+  --outline-size: min(50%, var(--outline-width, clamp(190px, 17vw, 232px)));
+  grid-template-columns: var(--outline-size) minmax(0, 1fr);
   border-radius: var(--radius-lg);
   background: var(--surface-panel);
   box-shadow: var(--shadow-panel);
 }
 
+.notes-outline-resizer {
+  position: absolute; inset-block: 0; left: var(--outline-size); transform: translateX(-50%);
+  width: 8px; z-index: 6; cursor: col-resize; touch-action: none; user-select: none;
+}
 .notes-workspace.outline-hidden { grid-template-columns: 36px minmax(0, 1fr); }
 .notes-workspace.outline-hidden .notes-sidebar { visibility: hidden; }
 .notes-outline-toggle {
@@ -585,10 +593,9 @@
 
 .notes-outline-toolbar {
   position: sticky; top: 0; z-index: 3; min-height: 44px;
-  padding: 0 0 0 31px; gap: 1px; margin: 0; border: 0;
+  padding: 0 0 0 31px; justify-content: flex-end; gap: 1px; margin: 0; border: 0;
   background: color-mix(in srgb, var(--surface-panel) 96%, var(--text-primary));
 }
-.notes-outline-toolbar strong { margin-right: auto; font-size: var(--font-control); color: var(--text-secondary); }
 
 .notes-outline-toolbar button,
 .notes-board-heading .board-menu button,
@@ -616,9 +623,17 @@
   border-bottom: 0;
 }
 .notes-outline .notes-board-group + .notes-board-group { margin-top: 3px; }
-.notes-outline .notes-title-row { height: 27px; min-height: 27px; }
-.notes-outline .notes-title-select > span:not(.notes-title-icon) { font-weight: 400; }
-.notes-outline .notes-title-icon { opacity: .62; }
+.notes-outline .notes-title-row { height: 25px; min-height: 25px; }
+.notes-outline .notes-title-select { height: 100%; }
+.notes-outline .notes-title-row .notes-title-select > span { font-weight: 400; }
+.notes-title-row[data-section] .notes-title-select > span {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.notes-title-row.active .notes-title-select > span {
+  color: var(--control-primary-hover);
+  font-weight: 600;
+}
 
 .notes-board-heading strong {
   color: var(--text-primary);
@@ -634,7 +649,7 @@
 }
 
 .notes-title-list {
-  gap: 1px;
+  gap: 0;
 }
 
 .notes-title-row {
@@ -663,7 +678,7 @@
   width: 100%; padding: 8px clamp(18px, 2.5%, 36px) 0;
 }
 .notes-workspace .note-editor > header {
-  width: 100%; min-height: 40px; border: 0;
+  width: 100%; min-height: 40px;
 }
 .notes-workspace .note-editor > header input {
   font-size: calc(var(--font-title) + 5px); font-weight: 600;
@@ -686,13 +701,11 @@
 }
 .notes-workspace .note-block-prosemirror li > p { margin-block: .2em; }
 
-.note-editor > header,
-.note-board-card-list > header {
+.note-editor > header {
   border-bottom-color: var(--border-subtle);
 }
 
 .note-editor > header input,
-.note-board-card-list > header .note-board-title-input,
 .note-container-heading {
   color: var(--text-primary);
 }
@@ -808,23 +821,13 @@
   color: var(--text-secondary);
 }
 
-.calendar-time-column {
-  border-left-color: var(--border-subtle);
-  background: repeating-linear-gradient(to bottom, transparent 0, transparent 47px, color-mix(in srgb, var(--border-subtle) 72%, transparent) 47px, color-mix(in srgb, var(--border-subtle) 72%, transparent) 48px);
-}
-
 .calendar-day {
   border-right-color: var(--border-subtle);
   border-bottom-color: var(--border-subtle);
-  background: var(--surface-panel);
-}
-
-.calendar-day.outside {
-  background: var(--surface-subtle);
 }
 
 .calendar-day > header time {
-  color: var(--text-primary);
+  color: var(--ink-kanban, var(--text-primary));
 }
 
 .calendar-event {
@@ -833,20 +836,8 @@
   transition: border-color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard);
 }
 
-.calendar-event:hover {
-  border-color: var(--control-border);
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--control-primary) 8%, transparent);
-}
-
 .calendar-view:is(.view-month, .view-week) .calendar-event {
   border-radius: var(--radius-xs);
-  box-shadow: none;
-}
-
-.calendar-view:is(.view-month, .view-week) .calendar-event:hover {
-  border-radius: var(--radius-xs);
-  background: var(--control-soft-hover);
-  box-shadow: none;
 }
 
 .calendar-card-detail-popover,
@@ -1038,7 +1029,7 @@
 }
 
 /* Focus and reminders */
-.focus-panel {
+.focus-panel, .focus-session-row {
   gap: var(--space-3);
   padding: var(--space-2) var(--space-3);
   border-color: color-mix(in srgb, var(--warning) 28%, var(--border-subtle));
@@ -1047,30 +1038,30 @@
   box-shadow: var(--shadow-panel) !important;
 }
 
-.focus-panel .focus-pulse {
+:is(.focus-panel, .focus-queue-row) .focus-pulse {
   background: var(--warning);
 }
 
-.focus-panel .focus-pulse.paused {
+:is(.focus-panel, .focus-queue-row) .focus-pulse.paused {
   background: var(--text-secondary);
 }
 
-.focus-panel .focus-copy small {
+:is(.focus-panel, .focus-queue-row) .focus-copy small {
   color: var(--warning-text);
 }
 
-.focus-panel .focus-copy strong,
-.focus-panel .focus-time {
+:is(.focus-panel, .focus-queue-row) .focus-copy strong,
+:is(.focus-panel, .focus-queue-row) .focus-time {
   color: var(--text-primary);
 }
 
-.focus-panel > button {
+:is(.focus-panel, .focus-queue-row) > button {
   border-radius: var(--radius-control);
   color: var(--warning-text);
   background: color-mix(in srgb, var(--warning) 14%, var(--surface-panel));
 }
 
-.focus-panel > button:hover {
+:is(.focus-panel, .focus-queue-row) > button:hover {
   background: color-mix(in srgb, var(--warning) 21%, var(--surface-panel));
 }
 
@@ -1169,7 +1160,7 @@
   .card-inline-input.title,
   .now-card-title,
   .now-recent-note strong,
-  .notes-title-select > span:not(.notes-title-icon),
+  .notes-title-select > span,
   .habit-name strong,
   .tag-tree-select,
   .data-item-copy strong,

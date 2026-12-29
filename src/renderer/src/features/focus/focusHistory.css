@@ -1,0 +1,28 @@
+button.project-focus-stat, button.board-focus-stat { cursor: pointer; }
+button.project-focus-stat:hover, button.board-focus-stat:hover, .focus-history button:hover { background: var(--control-soft-hover); color: var(--control-primary-hover); }
+.focus-history[open] {
+  width: min(740px, 94vw); max-height: 85vh; margin: auto; padding: 18px 20px 12px;
+  display: flex; flex-direction: column; gap: 12px; border: 1px solid var(--border);
+  border-radius: 15px; background: var(--card-surface); color: var(--text-primary);
+  font-size: var(--font-control); box-shadow: 0 20px 64px #0002;
+}
+.focus-history::backdrop { background: rgb(25 32 33 / 22%); backdrop-filter: blur(2px); }
+.focus-history header { display: flex; align-items: center; gap: 6px; }
+.focus-history header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: auto; font-size: 1.2em; }
+.focus-history button { border: 0; padding: 6px 9px; background: transparent; border-radius: 7px; color: var(--control-primary-hover); cursor: pointer; }
+.focus-history header button:last-child { font-size: 18px; line-height: 1; color: var(--text-muted); }
+.history-filters, .history-metrics { display: grid; gap: 8px; grid-template-columns: 1.2fr 1.3fr 1fr 1fr; }
+.history-filters select { min-width: 0; background: var(--board-surface); color: inherit; border: 1px solid var(--border); padding: 6px; border-radius: 7px; font: inherit; }
+.history-metrics { grid-template-columns: repeat(4, 1fr); background: var(--control-soft-hover); border-radius: 10px; padding: 14px; }
+.focus-history small { display: block; color: var(--text-muted); font-size: .9em; }
+.history-metrics strong { display: block; margin-top: 5px; font-size: 1.35em; font-variant-numeric: tabular-nums; }
+.focus-history .history-rows { overflow-y: auto; overscroll-behavior: contain; max-height: 48vh; min-height: 72px; }
+.focus-history .history-rows article { display: flex; align-items: start; justify-content: space-between; gap: 12px; border-top: 1px solid var(--border); padding: 12px 4px; overflow-wrap: anywhere; }
+.focus-history .history-rows article div:last-child { text-align: right; white-space: nowrap; }
+.focus-history .history-rows small { margin-top: 4px; }
+.focus-history .history-rows p { white-space: pre-wrap; margin: 6px 0 0; }
+.focus-history .history-rows > p, .focus-history .history-rows > button { display: block; text-align: center; margin: 18px auto; }
+@media (max-width: 580px) {
+  .history-filters { grid-template-columns: repeat(2, 1fr); }
+  .history-metrics { grid-template-columns: repeat(2, 1fr); }
+}

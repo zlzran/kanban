@@ -16,6 +16,7 @@ export interface UseKeyboardShortcutsParams {
   shortcuts: ShortcutSettings
   view: AppView
   activeProjects: Project[]
+  projectHasNotes: boolean
   activeProjectId: string | null
   setSearchOpen: (value: boolean) => void
   setView: React.Dispatch<React.SetStateAction<AppView>>
@@ -28,14 +29,15 @@ export interface UseKeyboardShortcutsParams {
   onNewChildCard: () => void
   onEditCardContent: () => void
   onDeleteSelectedCard: () => boolean
+  onNavigatePage: (direction: -1 | 1) => void
   onMoveCardSelection: (direction: 'up' | 'down' | 'left' | 'right') => boolean
 }
 
 export function useKeyboardShortcuts(params: UseKeyboardShortcutsParams): void {
   const {
-    shortcuts, view, activeProjects, activeProjectId, setSearchOpen, setView, setScheduleTab,
+    shortcuts, view, projectHasNotes, activeProjects, activeProjectId, setSearchOpen, setView, setScheduleTab,
     setActiveProjectId, setState, undo, redo, onNewSiblingCard, onNewChildCard, onEditCardContent,
-    onDeleteSelectedCard, onMoveCardSelection
+    onDeleteSelectedCard, onNavigatePage, onMoveCardSelection
   } = params
 
   useEffect(() => {
@@ -109,6 +111,13 @@ export function useKeyboardShortcuts(params: UseKeyboardShortcutsParams): void {
         return
       }
       if (editingText) return
+      if (event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey &&
+        (event.code === 'BracketLeft' || event.code === 'BracketRight' || event.key === '[' || event.key === ']')) {
+        if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open], .modal-backdrop, [aria-modal="true"]')) return
+        event.preventDefault()
+        if (!event.repeat) onNavigatePage(event.code === 'BracketLeft' || event.key === '[' ? -1 : 1)
+        return
+      }
       if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
         if (event.key === 'Backspace' && onDeleteSelectedCard()) {
           event.preventDefault()
@@ -135,11 +144,11 @@ export function useKeyboardShortcuts(params: UseKeyboardShortcutsParams): void {
         event.preventDefault()
         setState((current) => {
           if (!current) return current
-          const projectViews = current.tagViewSettings[activeProjectId] || { activeViewId: null, projectInboxVisible: true, taskViewPinned: true, statusViewPinned: true, notesViewPinned: true, notesShowArchived: false, notesHideEmptyContainers: false, views: [], statusViewBoardOrder: [], statusViewBoardHeights: {}, statusViewWaitingMergeRepeats: true }
+          const projectViews = current.tagViewSettings[activeProjectId] || { activeViewId: null, projectInboxVisible: true, taskViewPinned: true, statusViewPinned: false, notesViewPinned: false, notesShowArchived: false, notesHideEmptyContainers: false, views: [], statusViewBoardOrder: [], statusViewBoardHeights: {}, statusViewWaitingMergeRepeats: true }
           const orderedViewIds: Array<string | null> = [
             ...(projectViews.taskViewPinned ? [null] : []),
             ...(projectViews.statusViewPinned ? [STATUS_VIEW_ID] : []),
-            ...(projectViews.notesViewPinned ? [NOTES_VIEW_ID] : []),
+            ...(projectViews.notesViewPinned || projectHasNotes ? [NOTES_VIEW_ID] : []),
             ...projectViews.views.filter((item) => item.pinned).map((item) => item.id)
           ]
           const activeViewId = orderedViewIds[viewIndex - 1]
@@ -165,5 +174,5 @@ export function useKeyboardShortcuts(params: UseKeyboardShortcutsParams): void {
     }
     window.addEventListener('keydown', handleAppShortcut)
     return () => window.removeEventListener('keydown', handleAppShortcut)
-  }, [activeProjectId, activeProjects, onDeleteSelectedCard, onEditCardContent, onMoveCardSelection, onNewChildCard, onNewSiblingCard, redo, setActiveProjectId, setScheduleTab, setSearchOpen, setState, setView, shortcuts, undo, view])
+  }, [activeProjectId, activeProjects, projectHasNotes, onDeleteSelectedCard, onEditCardContent, onNavigatePage, onMoveCardSelection, onNewChildCard, onNewSiblingCard, redo, setActiveProjectId, setScheduleTab, setSearchOpen, setState, setView, shortcuts, undo, view])
 }

@@ -61,14 +61,14 @@ func TestRootCardCursorIsStableForEqualSortValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(first.Cards) != 1 || first.Cards[0].ID != "root-1" || first.NextCursor == nil {
+	if first.RootCount != 2 || len(first.Cards) != 1 || first.Cards[0].ID != "root-1" || first.NextCursor == nil {
 		t.Fatalf("unexpected first page: %#v", first)
 	}
 	second, err := repository.ListRootCards(CardPageRequest{KanbanID: "kanban-a", Cursor: first.NextCursor, Limit: 1, Query: query})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(second.Cards) != 1 || second.Cards[0].ID != "root-2" || second.NextCursor != nil {
+	if second.RootCount != 2 || len(second.Cards) != 1 || second.Cards[0].ID != "root-2" || second.NextCursor != nil {
 		t.Fatalf("unexpected second page: %#v", second)
 	}
 }
@@ -174,6 +174,30 @@ func TestCreateEmptyNoteInitializesBlockDocumentAtomically(t *testing.T) {
 	if documents != 1 || blocks != 1 || syncRows != 3 {
 		t.Fatalf("note creation was incomplete: documents=%d blocks=%d sync=%d", documents, blocks, syncRows)
 	}
+	t.Run("note metadata does not replace blocks", func(t *testing.T) {
+		id := result.Cards[0].ID
+		version := result.Cards[0].RecordVersion
+		read := func() string {
+			var payload string
+			if err := repository.db.QueryRow("SELECT document_json||revision FROM note_documents WHERE note_id=?", id).Scan(&payload); err != nil {
+				t.Fatal(err)
+			}
+			return payload
+		}
+		before := read()
+		for _, key := range []string{"content", "dueAt", "repeatEnabled", "focusMinutes"} {
+			if _, err := repository.PatchTaskCard("reject-note-"+key, id, version, map[string]any{key: "invalid"}); err == nil {
+				t.Fatal(key)
+			}
+		}
+		result, err := repository.PatchTaskCard("note-title-edit", id, version, map[string]any{"title": "新标题", "flagged": true})
+		if err != nil || result.Card.Title != "新标题" || !result.Card.Flagged || before != read() {
+			t.Fatalf("metadata save: %v", err)
+		}
+		if _, err := repository.PatchTaskCard("stale-note-title", id, version, map[string]any{"title": "old"}); err != ErrConflict {
+			t.Fatalf("stale patch: %v", err)
+		}
+	})
 }
 
 func TestCreateTaskInProjectInboxMaterializesInboxKanban(t *testing.T) {
@@ -239,7 +263,7 @@ func createCardFixture(t *testing.T, filename string) {
 			flagged INTEGER NOT NULL DEFAULT 0, due_at TEXT, trigger_at TEXT, available_at TEXT, started_at TEXT,
 			repeat_enabled INTEGER NOT NULL DEFAULT 0, repeat_paused INTEGER NOT NULL DEFAULT 0, repeat_paused_at TEXT,
 			repeat_instance INTEGER NOT NULL DEFAULT 0, is_directory INTEGER NOT NULL DEFAULT 0, repeat_interval INTEGER NOT NULL DEFAULT 1,
-			repeat_unit TEXT NOT NULL DEFAULT 'day', repeat_start TEXT, repeat_weekdays TEXT NOT NULL DEFAULT '[]',
+			repeat_unit TEXT NOT NULL DEFAULT 'day', repeat_start TEXT, repeat_policy TEXT, repeat_weekdays TEXT NOT NULL DEFAULT '[]',
 			repeat_month_days TEXT NOT NULL DEFAULT '[]', repeat_auto_abandon_enabled INTEGER NOT NULL DEFAULT 0,
 			repeat_auto_abandon_after INTEGER NOT NULL DEFAULT 1, repeat_due_enabled INTEGER NOT NULL DEFAULT 0,
 			repeat_due_interval INTEGER NOT NULL DEFAULT 1, repeat_due_unit TEXT NOT NULL DEFAULT 'hour', repeat_cycle_interval INTEGER,
@@ -262,5 +286,29 @@ func createCardFixture(t *testing.T, filename string) {
 	`)
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestChildDisclosureIgnoresParentFilterOnlyWhenRequested(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "child-filter.sqlite")
+	createCardFixture(t, filename)
+	db, err := sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("UPDATE cards SET status='done',execution_status='done' WHERE id='child-1'"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenReadOnly(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for _, independent := range []bool{false, true} {
+		page, err := r.ListRootCards(CardPageRequest{KanbanID: "kanban-a", Limit: 10, Query: &CardPageQuery{Statuses: []string{"in_progress"}, CardTypes: []string{"task"}, Now: "2026-01-02T12:00:00Z", IndependentChildren: independent}})
+		if err != nil || len(page.Cards) != 1 || (page.Cards[0].DirectChildCount == 1) != independent {
+			t.Fatalf("%v: %+v %v", independent, page, err)
+		}
 	}
 }

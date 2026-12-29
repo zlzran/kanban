@@ -50,10 +50,6 @@ func TestScopedHierarchyChildrenStatisticsAndSummary(t *testing.T) {
 	if workspace.ProjectCount != 2 || workspace.KanbanCount != 1 || workspace.CardCount != 4 {
 		t.Fatalf("unexpected workspace summary: %#v", workspace)
 	}
-	quotaCount, err := repository.CountProjectQuotaCards("project-a")
-	if err != nil || quotaCount != 4 {
-		t.Fatalf("unexpected project quota count: count=%d err=%v", quotaCount, err)
-	}
 	hasNotes, err := repository.HasActiveProjectNotes("project-a")
 	if err != nil || hasNotes {
 		t.Fatalf("unexpected note existence: value=%v err=%v", hasNotes, err)

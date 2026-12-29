@@ -38,9 +38,12 @@ export interface KernelClient {
   loadHierarchyStatistics(cardIds: string[], now: string): Promise<KernelResult<Record<string, import('../kernel/contracts').KernelHierarchyStatistics>>>
   loadKanbanStatistics(kanbanIds: string[]): Promise<KernelResult<Record<string, import('../kernel/contracts').KernelKanbanStatistics>>>
   hasActiveProjectNotes(projectId: string): Promise<KernelResult<{ exists: boolean }>>
+  loadNoteTaskGroups(boardId: string, now: string): Promise<KernelResult<import('../../shared/types').NoteTaskGroup[]>>
+  delayReminder(input: import('../../shared/types').ReminderDelay): Promise<KernelResult<boolean>>
+  loadWorkspaceCatalog(): Promise<KernelResult<import('../kernel/contracts').KernelWorkspaceCatalog>>
   loadWorkspaceSummary(): Promise<KernelResult<import('../kernel/contracts').KernelWorkspaceSummary>>
-  loadDeletionImpact(type: 'project' | 'board' | 'card' | 'habit' | 'tag', id: string): Promise<KernelResult<import('../kernel/contracts').KernelDeletionImpact>>
-  loadDataManagementPage(lifecycle: 'archived'|'deleted', limit: number, locate?: {type:'project'|'board'|'card'|'habit'|'tag';id:string}|null): Promise<KernelResult<import('../kernel/contracts').KernelDataManagementPage>>
+  loadDeletionImpact(type: 'project' | 'board' | 'card' | 'habit' | 'tag', id: string, mergeInto?: string): Promise<KernelResult<import('../kernel/contracts').KernelDeletionImpact>>
+  loadDataManagementPage(lifecycle: 'archived'|'deleted', limit: number, locate?: Pick<import('../../shared/types').DataManagementCursor, 'type' | 'id'> | null, after?: import('../../shared/types').DataManagementCursor): Promise<KernelResult<import('../kernel/contracts').KernelDataManagementPage>>
   loadCardEntities(cardIds:string[]):Promise<KernelResult<import('../../shared/types').BoardCard[]>>
   loadCardContext(cardId:string):Promise<KernelResult<import('../../shared/types').CardLoadContext|null>>
   loadCardExecutionContext(cardId:string):Promise<KernelResult<import('../../shared/types').CardExecutionContext|null>>
@@ -67,18 +70,22 @@ export interface KernelClient {
   stageRemoteSyncBatch(batch: import('../sync/types').SyncPullResult): Promise<KernelResult<{ applied: boolean }>>
   applyStagedCoreSync(limit: number): Promise<KernelResult<{ applied: number; conflicts: number; changes: import('../sync/types').SyncEntityChange[]; remaining: boolean }>>
   recordSyncRuntimeStatus(message: string | null): Promise<KernelResult<{ applied: boolean }>>
-  loadHabitPage(start: string, end: string, statisticsRange?: unknown, statisticsEnd?: unknown): Promise<KernelResult<import('../../shared/types').HabitPage>>
+  loadHabitPage(start: string, end: string, statisticsRange?: unknown, statisticsEnd?: unknown, projectIds?: string[], includeUnassigned?: boolean, habitId?: string): Promise<KernelResult<import('../../shared/types').HabitPage>>
   createHabit(commandId: string, input: import('../../shared/types').HabitInput): Promise<KernelResult<{ habit: import('../../shared/types').Habit; event: KernelChangeEvent | null }>>
   updateHabit(commandId: string, habitId: string, expectedRecordVersion: number, input: import('../../shared/types').HabitInput): Promise<KernelResult<{ habit: import('../../shared/types').Habit; event: KernelChangeEvent | null }>>
   setHabitLifecycle(commandId: string, habitId: string, expectedRecordVersion: number, archived: boolean): Promise<KernelResult<{ habit: import('../../shared/types').Habit; event: KernelChangeEvent | null }>>
-  setHabitCheckin(commandId: string, habitId: string, date: string, value: number, note: string): Promise<KernelResult<{ checkin: import('../../shared/types').HabitCheckin; event: KernelChangeEvent | null }>>
+  setHabitCheckin(commandId: string, habitId: string, date: string, value: number, note: string, expected?: import('../../shared/types').HabitCheckinExpectation): Promise<KernelResult<{ checkin: import('../../shared/types').HabitCheckin; event: KernelChangeEvent | null }>>
   loadNoteDocument(noteId: string): Promise<KernelResult<import('../kernel/contracts').KernelNoteDocument>>
   saveNoteDocument(commandId: string, noteId: string, expectedRevision: number,
-    document: Record<string, unknown>): Promise<KernelResult<import('../kernel/contracts').KernelNoteDocumentMutationResult>>
+    document: Record<string, unknown>, changes?: {
+      createdBoundTasks?: import('../../shared/types').BoardCard[]
+      removedBoundTasks?: import('../../shared/types').SaveNoteBlockDocumentInput['removedBoundTasks']
+      restoreVersionId?: string
+    }): Promise<KernelResult<import('../kernel/contracts').KernelNoteDocumentMutationResult>>
   listDueRecurrenceRules(at: string, limit?: number, afterId?: string): Promise<KernelResult<import('../kernel/contracts').KernelDueRecurrenceRule[]>>
-  createProject(commandId: string, project: import('../../shared/types').Project): Promise<KernelResult<KernelProjectMutationResult>>
+  createProject(commandId: string, project: import('../../shared/types').Project, freeEdition?: boolean): Promise<KernelResult<KernelProjectMutationResult>>
   patchProject(commandId: string, projectId: string, expectedRecordVersion: number,
-    patch: import('../../shared/types').ProjectMutationPatch): Promise<KernelResult<KernelProjectMutationResult>>
+    patch: import('../../shared/types').ProjectMutationPatch, freeEdition?: boolean): Promise<KernelResult<KernelProjectMutationResult>>
   permanentlyDeleteProject(commandId: string, projectId: string, expectedRecordVersion: number): Promise<KernelResult<KernelProjectMutationResult>>
   createKanban(commandId: string, kanban: import('../../shared/types').BoardMetadata): Promise<KernelResult<KernelKanbanMutationResult>>
   patchKanban(commandId: string, kanbanId: string, expectedRecordVersion: number,

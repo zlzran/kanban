@@ -1,6 +1,8 @@
 import { createContext, useContext } from 'react'
 import type { BoardFilter } from '../../../shared/types'
 
+export const STATUS_FEEDBACK_MS = 320
+
 export interface CardStatusFeedbackValue {
   cardIds: ReadonlySet<string>
   previousStatuses: ReadonlyMap<string, keyof BoardFilter>

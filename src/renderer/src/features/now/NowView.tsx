@@ -1,5 +1,8 @@
+import { useFloatingMenu } from '../../hooks/useContextMenuPosition'
+import { findFocus } from '../../../../shared/utils/focusSessions'
+import { subscribeEntities } from '../../platform/entitySubscriptions'
 import { createPortal } from 'react-dom'
-import { AimOutlined, ArrowDownOutlined, ArrowUpOutlined, CheckOutlined, FileTextOutlined, PlusOutlined, UndoOutlined } from '../../components/icons/Glyph'
+import { AimOutlined, ArrowDownOutlined, ArrowUpOutlined, FileTextOutlined, PlusOutlined, UndoOutlined } from '../../components/icons/Glyph'
 import CardItem from '../boards/CardItem'
 import { DEFAULT_FILTER } from '../../../../shared/constants'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -7,7 +10,6 @@ import type { BoardCard, BoardShell, BoardState, CardTag, GlobalCardPage, NowCan
 import { dateTimeInputValue } from '../../../../shared/utils'
 import { formatLocalized, localize, localizeGeneratedName } from '../../contexts/LanguageContext'
 import { workspaceRepository } from '../../platform/electronWorkspaceRepository'
-import { CardActionIcon, MoreIcon } from '../../components/icons/AppIcons'
 import { showAppAlert, showAppConfirm } from '../../components/feedback/AppDialogPopover'
 import { usePagedCardExecutionFacts } from '../../hooks/usePagedCardExecutionFacts'
 import { preloadNoteBlockEditor } from '../notes/NoteEditorHost'
@@ -59,7 +61,7 @@ function signalSet(card: BoardCard, candidate: NowCandidate | undefined, now: nu
 function recommendationReasons(card: BoardCard, candidate: NowCandidate | undefined, now: number) {
   const reasons: { text: string; tone?: 'late' | 'soon' | 'active' }[] = []
   const signals = signalSet(card, candidate, now)
-  if (signals.has('focused')) reasons.push({ text: localize('当前正在专注', 'Current focus'), tone: 'active' })
+  if (signals.has('focused')) reasons.push({ text: localize('当前正在推进', 'Current focus'), tone: 'active' })
   if (signals.has('overdue')) {
     const minutes = Math.floor((now - Date.parse(card.dueAt || '')) / 60000)
     const text = minutes >= 1440 ? formatLocalized('已逾期 {count} 天', 'Overdue by {count} day(s)', { count: Math.floor(minutes / 1440) })
@@ -73,7 +75,7 @@ function recommendationReasons(card: BoardCard, candidate: NowCandidate | undefi
   else if (signals.has('flagged')) reasons.push({ text: localize('已标记重要', 'Marked important') })
   if (signals.has('recent_focus')) {
     const focusedAt = formatTime(candidate?.recentlyFocusedAt)
-    reasons.push({ text: focusedAt ? formatLocalized('上次专注 · {time}', 'Last focused · {time}', { time: focusedAt }) : localize('曾经专注过', 'Focused before') })
+    reasons.push({ text: focusedAt ? formatLocalized('上次推进 · {time}', 'Last focused · {time}', { time: focusedAt }) : localize('曾经推进过', 'Focused before') })
   }
   if (signals.has('in_progress')) reasons.push({ text: localize('正在推进', 'In progress'), tone: 'active' })
   if (signals.has('backlog')) reasons.push({ text: localize('待处理超过 7 天', 'Waiting for more than 7 days') })
@@ -110,7 +112,8 @@ export function NowView({
   const [batchUndo, setBatchUndo] = useState<string | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
   const [savingSkip, setSavingSkip] = useState(false)
-  const [skipMenu, setSkipMenu] = useState<{ id: string; top: number; right: number } | null>(null)
+  const [skipMenu, setSkipMenu] = useState<{ id: string; anchor: HTMLButtonElement } | null>(null)
+  const skipRef = useFloatingMenu<HTMLDivElement>(skipMenu?.anchor, 'end')
   useEffect(() => {
     if (!skipMenu) return
     const close = (): void => setSkipMenu(null)
@@ -120,13 +123,14 @@ export function NowView({
     const escape = (e: KeyboardEvent): void => { if (e.key === 'Escape') close() }
     document.addEventListener('pointerdown', outside, true)
     document.addEventListener('keydown', escape)
-    window.addEventListener('scroll', close, true)
-    window.addEventListener('resize', close)
+    const scroll = (event: Event) => {
+      if (!skipRef.current?.contains(event.target as Node)) close()
+    }
+    window.addEventListener('scroll', scroll, true)
     return () => {
       document.removeEventListener('pointerdown', outside, true)
       document.removeEventListener('keydown', escape)
-      window.removeEventListener('scroll', close, true)
-      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', scroll, true)
     }
   }, [skipMenu])
   const smartVisible = suggestionType === 'smart'
@@ -143,34 +147,40 @@ export function NowView({
   const activeSkippedCardIds = useMemo(() => Object.entries(localSkippedUntil)
     .flatMap(([cardId, until]) => new Date(until).getTime() > new Date(queryNow).getTime() ? [cardId] : [])
     .sort(), [localSkippedUntil, queryNow])
-  const queryKey = useMemo(() => JSON.stringify({
-    projects: [...projectIds].sort(), queryNow, smartVisible,
+  const queryScope = useMemo(() => JSON.stringify({
+    projects: [...projectIds].sort(), queryNow,
     focusCardId: state.focus?.targetType === 'card' ? state.focus.cardId : null,
-    todayDate: today.date, todayCardIds: today.cardIds,
+    todayCardIds: today.date === todayKey ? today.cardIds : [],
     skippedCardIds: activeSkippedCardIds
-  }), [smartVisible, activeSkippedCardIds, projectIds, queryNow, state.focus?.cardId, state.focus?.targetType,
-    today.cardIds, today.date])
+  }), [activeSkippedCardIds, projectIds, queryNow, state.focus?.cardId, state.focus?.targetType,
+    today.cardIds, today.date, todayKey])
+  // A smart response already contains every category. The reverse is not
+  // true for recording the daily smart batch, so keep that direction explicit.
+  const smartKey = 'smart:' + queryScope
+  const queryKey = smartVisible ? smartKey : 'category:' + queryScope
 
   useEffect(() => { setLocalSkippedUntil(skippedUntil || {}) }, [skippedUntil])
   useEffect(() => { setTodayIds(today.date === todayKey && Array.isArray(today.cardIds) ? today.cardIds : []) }, [today.cardIds, today.date, todayKey])
 
   const load = useCallback((force = false, rotate = false, batchAction?: { kind: 'skip' | 'undo'; cardId: string }): void => {
     if (!activeRef.current || suspendedRef.current) return
-    if (inFlightQueryKeyRef.current === queryKey) {
+    if (inFlightQueryKeyRef.current === queryKey || inFlightQueryKeyRef.current === smartKey) {
       if (force) refreshAfterFlightRef.current = true
       return
     }
-    if (!force && loadedQueryKeyRef.current === queryKey) return
+    if (!force && !inFlightQueryKeyRef.current &&
+      (loadedQueryKeyRef.current === queryKey || loadedQueryKeyRef.current === smartKey)) return
     const generation = ++generationRef.current
     inFlightQueryKeyRef.current = queryKey
     setLoading(true)
+    const todayCardIds = today.date === todayKey ? today.cardIds : []
     void workspaceRepository.loadNowCards({
       // An empty query scope means all projects to SQLite. A locked focus
       // selection must still allow only the system inbox.
       projectIds: projectIds.size ? [...projectIds].sort() : ['__no_visible_projects__'],
       now: queryNow, smartVisible, rotate, batchAction,
       focusCardId: state.focus?.targetType === 'card' ? state.focus.cardId : null,
-      todayCardIds: today.date === todayKey ? today.cardIds : [], skippedCardIds: activeSkippedCardIds
+      todayCardIds, skippedCardIds: activeSkippedCardIds
     }, 48).then((page: NowCardPage) => {
       // A late Today response must never repopulate its query-only cache after
       // navigation has promoted a note into Notes view. Otherwise the Today
@@ -189,7 +199,11 @@ export function NowView({
         setBatchUndo(batchAction.cardId)
         setLastSkippedId(null)
       } else if (rotate || batchAction || !normalizedPage.hasBatchSkips) setBatchUndo(null)
-      setCards(normalizedPage.cards); setBoards(normalizedPage.boards); setCandidates(normalizedPage.candidates)
+      // Filter against the same snapshot as smartIds. Optimistic Today edits
+      // must not collapse a recommendation slot before its replacement arrives.
+      const excluded = new Set(todayCardIds)
+      setCandidates(normalizedPage.candidates.filter(candidate => !excluded.has(candidate.cardId)))
+      setCards(normalizedPage.cards); setBoards(normalizedPage.boards)
       setRecentNoteIds(normalizedPage.recentNoteIds); onCardsLoaded(normalizedPage)
       loadedQueryKeyRef.current = queryKey
     }).catch((error) => {
@@ -197,39 +211,40 @@ export function NowView({
       console.error('加载今天推荐失败', error)
     })
       .finally(() => {
-        if (inFlightQueryKeyRef.current === queryKey) inFlightQueryKeyRef.current = null
-        if (generation === generationRef.current) setLoading(false)
+        if (generation !== generationRef.current) return
+        inFlightQueryKeyRef.current = null
+        setLoading(false)
         if (refreshAfterFlightRef.current && activeRef.current && !suspendedRef.current) {
           refreshAfterFlightRef.current = false
           queueMicrotask(() => load(true))
         }
       })
-  }, [smartVisible, activeSkippedCardIds, onCardsLoaded, projectIds, queryKey, queryNow, state.focus?.cardId, state.focus?.targetType, today.cardIds, today.date, todayKey])
+  }, [smartKey, smartVisible, activeSkippedCardIds, onCardsLoaded, projectIds, queryKey, queryNow, state.focus?.cardId, state.focus?.targetType, today.cardIds, today.date, todayKey])
 
   useEffect(() => load(), [active, load, suspended])
   useEffect(() => {
     if (active) return
+    setLoading(false)
     generationRef.current += 1
     inFlightQueryKeyRef.current = null
     refreshAfterFlightRef.current = false
   }, [active])
   useEffect(() => {
-    const refresh = (event: Event): void => {
-      const changes = (event as CustomEvent<import('../../../../shared/types').RemoteEntityChange[]>).detail || []
+    const refresh = (changes: import('../../../../shared/types').RemoteEntityChange[]): void => {
       if (!changes.some((change) => change.entityType === 'card' || change.entityType === 'board'
         || change.entityType === 'project' || change.entityType === 'focus_record')) return
       loadedQueryKeyRef.current = null
       if (activeRef.current) load(true)
     }
-    window.addEventListener('yishankanban:entities-changed', refresh)
-    return () => window.removeEventListener('yishankanban:entities-changed', refresh)
+    const stopRefresh = subscribeEntities(['card', 'board', 'project', 'focus_record'], refresh)
+    return () => stopRefresh()
   }, [load])
 
   const cardsById = useMemo(() => new Map(cards.map((card) => [card.id, card])), [cards])
   const candidatesById = useMemo(() => new Map(candidates.map((candidate) => [candidate.cardId, candidate])), [candidates])
   const todayCards = todayIds.flatMap((id) => { const card = cardsById.get(id); return card ? [card] : [] })
-  const todayIdSet = new Set(todayIds)
-  const suggestedCards = cards.filter((card) => candidatesById.has(card.id) && !todayIdSet.has(card.id)
+  const todayIdSet = useMemo(() => new Set(todayIds), [todayIds])
+  const suggestedCards = cards.filter((card) => candidatesById.has(card.id)
     && !(localSkippedUntil[card.id] && new Date(localSkippedUntil[card.id]).getTime() > now))
   const suggestionsByQueue = useMemo(() => {
     const queues = new Map<NowCandidate['queue'], BoardCard[]>()
@@ -253,7 +268,7 @@ export function NowView({
     // leaving the modal stuck on its editor-chunk loading state.
     void preloadNoteBlockEditor()
   }, [active, recentNotes.length])
-  const executionCards = useMemo(() => cards.filter((card) => card.kind !== 'note'), [cards])
+  const executionCards = useMemo(() => cards.filter((card) => card.kind !== 'note' && todayIdSet.has(card.id)), [cards, todayIdSet])
   // Query-backed cards must be classified against the kanban shells returned
   // by the same SQLite read. The shared workspace cache may still contain the
   // previous execution mode for a kanban that was just changed elsewhere.
@@ -273,7 +288,7 @@ export function NowView({
   const suggestionTypes = useMemo(() => [
     { key: 'smart' as const, title: localize('智能推荐', 'Smart picks'), hint: localize('综合截止时间、重要性、最近推进和任务依赖，每天推荐最多 6 项', 'Up to six daily picks based on deadlines, importance, focus and dependencies'), cards: suggestionsByQueue.get('smart') || [] },
     { key: 'quadrant_1' as const, title: localize('紧急重要', 'Urgent & important'), hint: localize('已标记重要，且已逾期或将在 3 天内到期', 'Important and overdue or due within 3 days'), cards: (suggestionsByQueue.get('quadrant_1') || []).slice(0, 6) },
-    { key: 'focused_unfinished' as const, title: localize('最近进行', 'Recently active'), hint: localize('当前或过去 7 天内有专注记录', 'Focused now or in the past 7 days'), cards: (suggestionsByQueue.get('focused_unfinished') || []).slice(0, 6) },
+    { key: 'focused_unfinished' as const, title: localize('最近进行', 'Recently active'), hint: localize('当前或过去 7 天内有推进记录', 'Focused now or in the past 7 days'), cards: (suggestionsByQueue.get('focused_unfinished') || []).slice(0, 6) },
     { key: 'quadrant_2' as const, title: localize('长期规划', 'Long-term planning'), hint: localize('已标记重要，但当前并不紧急', 'Important but not currently urgent'), cards: (suggestionsByQueue.get('quadrant_2') || []).slice(0, 6) },
     { key: 'quadrant_3' as const, title: localize('临时急事', 'Urgent requests'), hint: localize('已逾期或将在 3 天内到期，但未标记重要', 'Due soon but not marked important'), cards: (suggestionsByQueue.get('quadrant_3') || []).slice(0, 6) },
     { key: 'backlog' as const, title: localize('积压', 'Backlog'), hint: localize('至少 7 天没有更新，且未进入其他推荐类型', 'Not updated for at least 7 days and not in another type'), cards: (suggestionsByQueue.get('backlog') || []).slice(0, 6) }
@@ -287,7 +302,14 @@ export function NowView({
       .filter(Boolean).join(' › ') || localize('收件箱', 'Inbox')
   }
 
-  const persistToday = (cardIds: string[]): void => { setTodayIds(cardIds); void onTodayChange({ date: todayKey, cardIds }) }
+  const persistToday = (cardIds: string[]): void => {
+    setTodayIds(cardIds)
+    void onTodayChange({ date: todayKey, cardIds }).catch(() => {
+      setTodayIds(current => current === cardIds ? todayIds : current)
+      void showAppAlert({ title: localize('今天要做未保存', 'Today list was not saved'),
+        message: localize('请检查工作空间是否可写，然后重试。', 'Check that the workspace is writable and try again.') })
+    })
+  }
   const addToToday = (cardId: string): void => persistToday([...todayIds.filter((id) => id !== cardId), cardId])
   const removeFromToday = (cardId: string): void => persistToday(todayIds.filter((id) => id !== cardId))
   const saveSkip = async (cardId?: string, duration?: number): Promise<void> => {
@@ -351,16 +373,6 @@ export function NowView({
       setDropSlot(from === to ? null : slot)
     }
   }
-  const cancelCard = async (card: BoardCard): Promise<void> => {
-    const title = localizeGeneratedName(card.title || '未命名卡片', card.titleAutoGenerated || !card.title)
-    const confirmed = await showAppConfirm({
-      title: localize('确认删除卡片', 'Confirm deleting card'),
-      message: formatLocalized('“{title}”将移到已删除，可在设置中恢复。', '“{title}” will be moved to Deleted and can be restored in Settings.', { title }),
-      cancelLabel: localize('取消', 'Cancel'),
-      confirmLabel: localize('确认删除', 'Confirm deletion'), danger: true
-    })
-    if (confirmed) onUpdateCard(card.id, { status: 'deleted' }, card)
-  }
   const renderTodayCard = (card: BoardCard, index: number): React.JSX.Element => {
     const board = boardsById.get(card.boardId) ?? state.boards.find(candidate => candidate.id === card.boardId)
     const canLocateInProject = board && projectsById.has(board.projectId)
@@ -368,7 +380,7 @@ export function NowView({
       completedChildCount={0} overdueChildCount={0} hideChildDisplayControl collapsed
       childDisplay={board?.filter ?? DEFAULT_FILTER} showRepeatTaskBadge={Boolean(card.repeatInstance)}
       startBlockers={execution.blockers[card.id] ?? []} executionCheck={execution.checks[card.id]}
-      focus={state.focus?.cardId === card.id ? state.focus : null}
+      focus={findFocus(state.focus, card.id) ?? null}
       dragging={false} dragTarget={false} todayOrderOnly
       todayDropEdge={dropSlot === index ? 'before' : dropSlot === todayCards.length && index === dropSlot - 1 ? 'after' : undefined}
       autoEditField={null} onAutoEditComplete={() => {}}
@@ -410,28 +422,16 @@ export function NowView({
   }
   const renderSuggestion = (card: BoardCard): React.JSX.Element => {
     const reasons = recommendationReasons(card, candidatesById.get(card.id), now)
-    const executionCheck = execution.checks[card.id]
-    return <div className="now-card suggestion" key={card.id}>
+    return <div className="now-card suggestion" key={card.id} inert={todayIdSet.has(card.id)}>
       <div className="now-card-title">{localizeGeneratedName(card.title || '未命名卡片', card.titleAutoGenerated || !card.title)}</div>
       <div className="now-card-reasons" aria-label={localize('推荐理由', 'Recommendation reasons')}>{reasons.map((reason) => <em key={reason.text} data-tone={reason.tone}>{reason.text}</em>)}</div>
-      {executionCheck && <button type="button" className="execution-check"
-        disabled={executionCheck.status === 'loading'} onClick={executionCheck.retry}
-        aria-label={executionCheck.status === 'error'
-          ? localize('执行条件加载失败，点击重试', 'Execution check failed. Retry')
-          : localize('正在确认执行条件…', 'Checking execution conditions…')}>
-        {executionCheck.status === 'error'
-          ? localize('执行条件加载失败，点击重试', 'Execution check failed. Retry')
-          : localize('正在确认执行条件…', 'Checking execution conditions…')}
-      </button>}
       <div className="now-card-actions">
         <button type="button" className="now-add-today-action" onClick={() => addToToday(card.id)}><PlusOutlined aria-hidden="true" />{localize('加入今天', 'Add to today')}</button>
         <button type="button" className="now-skip-action" disabled={savingSkip} aria-expanded={skipMenu?.id === card.id}
           onClick={event => {
-            const rect = event.currentTarget.getBoundingClientRect()
-            setSkipMenu(skipMenu?.id === card.id ? null : { id: card.id, right: window.innerWidth - rect.right,
-              top: rect.bottom + 172 < window.innerHeight ? rect.bottom + 4 : Math.max(4, rect.top - 168) })
+            setSkipMenu(skipMenu?.id === card.id ? null : { id: card.id, anchor: event.currentTarget })
           }}>{localize('跳过', 'Skip')}</button>
-        {skipMenu?.id === card.id && createPortal(<div className="now-skip-menu app-floating-menu" style={{ top: skipMenu.top, right: skipMenu.right }}>
+        {skipMenu?.id === card.id && createPortal(<div className="now-skip-menu app-floating-menu" ref={skipRef}>
           {smartVisible && hasBatchSkips !== undefined && <button type="button" disabled={loading} onClick={() => {
             setSkipMenu(null)
             load(true, false, { kind: 'skip', cardId: card.id })
@@ -442,11 +442,6 @@ export function NowView({
               void saveSkip(card.id, duration)
             }}>{label}</button>)}
         </div>, document.body)}
-        <button type="button" className="secondary-button icon-only" title={localize('完成', 'Complete')} aria-label={localize('完成', 'Complete')} onClick={() => onUpdateCard(card.id, { status: 'done' }, card)}><CheckOutlined /></button>
-        <div className="delete-card-action now-cancel-action"><button type="button" className="card-action-button icon-only" data-tooltip={localize('删除', 'Delete')} aria-label={localize('删除', 'Delete')} onClick={() => { void cancelCard(card) }}><CardActionIcon name="cancel" /></button></div>
-        <button type="button" className="secondary-button icon-only now-more-action" data-card-editor-trigger
-          title={localize('更多', 'More')} aria-label={localize('更多', 'More')}
-          onClick={(event) => onEditCard(card, event.currentTarget.getBoundingClientRect(), 'manage')}><MoreIcon /></button>
       </div>
     </div>
   }
@@ -478,7 +473,7 @@ export function NowView({
             </div>}
         </section>
         <div className="now-right">
-          <section className="now-suggestions-panel">
+          <section className="now-suggestions-panel" aria-busy={loading}>
             <header className="now-section-heading"><div><h2>{localize('为你推荐', 'Suggested for you')}</h2></div>
               <div className="now-batch-actions">
                 {!!activeSkippedCardIds.length && <button disabled={savingSkip} onClick={() => void saveSkip()}>{localize('恢复全部跳过项', 'Restore all skipped')}</button>}
@@ -487,14 +482,17 @@ export function NowView({
             </header>
             <nav className="now-suggestion-tabs" aria-label={localize('选择任务类型', 'Choose task type')}>
               {suggestionTypes.map((type) => <button type="button" key={type.key} className={suggestionType === type.key ? 'selected' : ''}
-                aria-pressed={suggestionType === type.key} title={type.hint} onClick={() => setSuggestionType(type.key)}><span>{type.title}</span><b>{type.cards.length}</b></button>)}
+                aria-pressed={suggestionType === type.key} title={type.hint} onClick={() => setSuggestionType(type.key)}><span>{type.title}</span><b>{!cards.length && (loading || loadFailed) ? '—' : type.cards.length}</b></button>)}
             </nav>
-            {lastSkippedId && <div className="now-undo"><span>{localize('已跳过', 'Skipped')}</span><button type="button" disabled={savingSkip} onClick={() => void saveSkip(lastSkippedId)}><UndoOutlined />{localize('撤销', 'Undo')}</button></div>}
+            {lastSkippedId && activeSkippedCardIds.includes(lastSkippedId) && <div className="now-undo"><span>{localize('已跳过', 'Skipped')}</span><button type="button" disabled={savingSkip} onClick={() => void saveSkip(lastSkippedId)}><UndoOutlined />{localize('撤销', 'Undo')}</button></div>}
             {smartVisible && batchUndo && <div className="now-undo"><span>{localize('已移至后续推荐', 'Moved to later recommendations')}</span>
               <button type="button" disabled={loading} onClick={() => load(true, false, { kind: 'undo', cardId: batchUndo })}><UndoOutlined />{localize('撤销', 'Undo')}</button></div>}
-            {smartVisible && !smartIds && !loadFailed && <p className="now-compact-empty">{localize('暂按分类顺序显示，退出并重新打开应用后启用智能排序。', 'Showing categories in order. Quit and reopen the app to enable smart ranking.')}</p>}
+            {smartVisible && !smartIds && !loading && !loadFailed && <p className="now-compact-empty">{localize('暂按分类顺序显示，退出并重新打开应用后启用智能排序。', 'Showing categories in order. Quit and reopen the app to enable smart ranking.')}</p>}
             {loadFailed ? <div className="now-undo" role="alert">{localize('推荐加载失败', 'Could not load suggestions')}<button disabled={loading} onClick={() => load(true)}>{localize('重试', 'Retry')}</button></div>
-              : loading && !cards.length ? <div className="now-empty">{localize('正在整理可执行任务…', 'Finding actionable tasks…')}</div>
+              : loading && !cards.length ? <div className="now-suggestion-loading" role="status">
+                {localize('正在整理可执行任务…', 'Finding actionable tasks…')}
+                <div aria-hidden="true"><i /><i /><i /></div>
+              </div>
               : <div className="now-suggestion-list">{visibleSuggestions.length ? visibleSuggestions.map(renderSuggestion)
                 : <p className="now-quadrant-empty">{localize('这个类型暂无任务', 'No tasks in this category')}</p>}</div>}
           </section>

@@ -7,11 +7,11 @@ import type React from 'react'
  */
 export function setScaledDragPreview(
   event: React.DragEvent<HTMLElement>,
-  source: HTMLElement
+  source: HTMLElement,
+  scale = 2 / 3
 ): void {
   const rect = source.getBoundingClientRect()
   const preview = source.cloneNode(true) as HTMLElement
-  const scale = 2 / 3
   const container = document.createElement('div')
   preview.classList.remove('dragging', 'drag-target')
   preview.classList.add('drag-preview')

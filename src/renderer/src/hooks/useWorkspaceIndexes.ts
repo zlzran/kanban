@@ -1,3 +1,5 @@
+import type { NoteEntry } from '../../../shared/types/note'
+import { noteEntryOf } from '../domain/noteWorkspaceProjection'
 import { useLayoutEffect, useMemo, useRef } from 'react'
 import { INBOX_BOARD_ID } from '../../../shared/constants'
 import { cardTypeOf, effectiveLifecycleOf, isRuleInstanceSuppressed } from '../../../shared/utils/cardModel'
@@ -24,6 +26,7 @@ export function markAppendedCardPage(cards: BoardCard[], previous: BoardCard[], 
 
 export interface WorkspaceIndexes {
   workspaceVersion: number
+  noteEntriesById: Map<string, NoteEntry>
   cardsById: Map<string, BoardCard>
   boardsById: Map<string, Board>
   boardIdByCardId: Map<string, string>
@@ -45,7 +48,7 @@ interface IndexCache extends WorkspaceIndexes {
 
 function emptyCache(): IndexCache {
   return {
-    workspaceVersion: 0,
+    workspaceVersion: 0, noteEntriesById: new Map(),
     cardsById: new Map(), boardsById: new Map(), boardIdByCardId: new Map(), cardIndexById: new Map(), childrenByParentId: new Map(),
     activeBoardsByProjectId: new Map(), activeTaskCards: [], boardRefs: new Map(), indexedBoardRefs: new Map(), childIdsByParentId: new Map(),
     activeTaskCardsById: new Map(), activeProjectIdsKey: '', includeSystemInbox: false, cardIdScopeIds: null
@@ -55,6 +58,7 @@ function emptyCache(): IndexCache {
 function cloneCache(previous: IndexCache): IndexCache {
   return {
     ...previous,
+    noteEntriesById: new Map(previous.noteEntriesById),
     cardsById: new Map(previous.cardsById),
     boardsById: new Map(previous.boardsById),
     boardIdByCardId: new Map(previous.boardIdByCardId),
@@ -70,6 +74,13 @@ function cloneCache(previous: IndexCache): IndexCache {
   }
 }
 
+function indexEntry(cache: IndexCache, card: BoardCard): void {
+  cache.cardsById.set(card.id, card)
+  const entry = noteEntryOf(card)
+  if (entry) cache.noteEntriesById.set(entry.id, entry)
+  else cache.noteEntriesById.delete(card.id)
+}
+
 function assertWorkspaceIndexConsistency(cache: IndexCache, cardIdScope?: Set<string>): void {
   for (const [cardId, card] of cache.cardsById) {
     if (cardIdScope && !cardIdScope.has(cardId)) throw new Error(`Workspace index contains out-of-scope card ${cardId}`)
@@ -78,6 +89,10 @@ function assertWorkspaceIndexConsistency(cache: IndexCache, cardIdScope?: Set<st
     if (!board || board.id !== card.boardId) throw new Error(`Workspace index has stale board ownership for ${cardId}`)
     const index = cache.cardIndexById.get(cardId)
     if (index === undefined || board.cards[index]?.id !== cardId) throw new Error(`Workspace index has stale card position for ${cardId}`)
+  }
+  for (const [id, entry] of cache.noteEntriesById) {
+    const owner = cache.cardsById.get(id)
+    if (!owner || entry.boardId !== owner.boardId || cardTypeOf(owner) !== entry.kind) throw new Error('Stale note index')
   }
   if (cache.activeTaskCards.length !== cache.activeTaskCardsById.size) throw new Error('Workspace task index has stale projection')
   const activeTaskIds = new Set<string>()
@@ -155,6 +170,7 @@ export function useWorkspaceIndexes(boards: Board[] | undefined, activeProjectId
       const indexedBoard = cache.indexedBoardRefs.get(boardId)
       cache.indexedBoardRefs.delete(boardId)
       for (const card of indexedBoard?.cards || []) {
+        cache.noteEntriesById.delete(card.id)
         cache.cardsById.delete(card.id)
         cache.boardIdByCardId.delete(card.id)
         cache.cardIndexById.delete(card.id)
@@ -174,6 +190,7 @@ export function useWorkspaceIndexes(boards: Board[] | undefined, activeProjectId
           cache.indexedBoardRefs.delete(board.id)
           for (const card of previousBoard.cards) {
             if (cache.boardIdByCardId.get(card.id) !== board.id) continue
+            cache.noteEntriesById.delete(card.id)
             cache.cardsById.delete(card.id)
             cache.boardIdByCardId.delete(card.id)
             cache.cardIndexById.delete(card.id)
@@ -213,7 +230,7 @@ export function useWorkspaceIndexes(boards: Board[] | undefined, activeProjectId
           const card = cardArrayChange.added[offset]
           if (!cardInScope(card)) continue
           const cardIndex = previousBoard.cards.length + offset
-          cache.cardsById.set(card.id, card)
+          indexEntry(cache, card)
           cache.boardIdByCardId.set(card.id, board.id)
           cache.cardIndexById.set(card.id, cardIndex)
           if (card.parentId) {
@@ -242,7 +259,7 @@ export function useWorkspaceIndexes(boards: Board[] | undefined, activeProjectId
         const activeBoardIndex = activeProjectBoards?.findIndex((candidate) => candidate.id === board.id) ?? -1
         if (activeProjectBoards && activeBoardIndex >= 0) activeProjectBoards[activeBoardIndex] = board
         if (card && cardInScope(card)) {
-          cache.cardsById.set(card.id, card)
+          indexEntry(cache, card)
           cache.boardIdByCardId.set(card.id, board.id)
           if (cardIndex < 0) cache.cardIndexById.set(card.id, board.cards.indexOf(card))
         }
@@ -255,6 +272,7 @@ export function useWorkspaceIndexes(boards: Board[] | undefined, activeProjectId
           // may already have indexed it. Never let the later source cleanup
           // delete the target's freshly written ownership entry.
           if (cache.boardIdByCardId.get(card.id) !== board.id) continue
+          cache.noteEntriesById.delete(card.id)
           cache.cardsById.delete(card.id)
           cache.boardIdByCardId.delete(card.id)
           cache.cardIndexById.delete(card.id)
@@ -266,7 +284,7 @@ export function useWorkspaceIndexes(boards: Board[] | undefined, activeProjectId
         const card = board.cards[cardIndex]
         members.add(card.id)
         if (!cardInScope(card)) continue
-        cache.cardsById.set(card.id, card)
+        indexEntry(cache, card)
         cache.boardIdByCardId.set(card.id, board.id)
         cache.cardIndexById.set(card.id, cardIndex)
       }
@@ -335,6 +353,7 @@ export function useWorkspaceIndexes(boards: Board[] | undefined, activeProjectId
       cache,
       indexes: {
         workspaceVersion: cache.workspaceVersion,
+        noteEntriesById: cache.noteEntriesById,
         cardsById: cache.cardsById,
         boardsById: cache.boardsById,
         boardIdByCardId: cache.boardIdByCardId,

@@ -8,9 +8,70 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+func TestV3SplitRollbackAndReopen(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "upgrade.sqlite")
+	createCardFixture(t, filename)
+	db, err := sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`INSERT OR REPLACE INTO metadata(key,value) VALUES('schema_version','3');
+		INSERT INTO cards(id,board_id,card_type,kind,title,content,record_version,created_at,updated_at)
+		VALUES ('n','kanban-a','note','note','Memo','Projection',171,'a','a');
+		CREATE TABLE habit_checkins(habit_id TEXT); CREATE TABLE directories(id TEXT PRIMARY KEY)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo, err := OpenReadWrite(filename); err == nil {
+		repo.Close()
+		t.Fatal("conflicting table should block upgrade")
+	}
+	var version int
+	if err := db.QueryRow("SELECT value FROM metadata WHERE key='schema_version'").Scan(&version); err != nil || version != 3 {
+		t.Fatal("failed upgrade changed schema version", err)
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_schema WHERE name IN ('notes','workspace_items')").Scan(&count); err != nil || count != 0 {
+		t.Fatal("partial migration", err)
+	}
+	if _, err := db.Exec("DROP TABLE directories"); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		repo, err := OpenReadWrite(filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = repo.db.QueryRow(`SELECT COUNT(*) FROM notes n JOIN workspace_items i ON i.id=n.id
+			WHERE i.id='n' AND i.record_version=171 AND n.title='Memo' AND n.markdown_projection='Projection'
+			AND NOT EXISTS(SELECT 1 FROM task_cards WHERE id='n')`).Scan(&count)
+		repo.Close()
+		if err != nil || count != 1 {
+			t.Fatal("note payload changed after upgrade or reopen", err)
+		}
+	}
+	backups, err := filepath.Glob(filepath.Join(filepath.Dir(filename), ".yishankanban-backups", "*-schema-3-to-6-*.sqlite"))
+	if err != nil || len(backups) != 2 {
+		t.Fatal("expected one backup per attempted split, none on reopen", backups, err)
+	}
+	for _, file := range backups {
+		original, err := sql.Open("sqlite", file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var title string
+		err = original.QueryRow("SELECT title FROM cards WHERE id='n' AND record_version=171 AND (SELECT value FROM metadata WHERE key='schema_version')='3'").Scan(&title)
+		original.Close()
+		if err != nil || title != "Memo" {
+			t.Fatal("lost original note", err)
+		}
+	}
+}
+
 func TestReadOnlyProjectAndKanbanPagination(t *testing.T) {
 	filename := filepath.Join(t.TempDir(), "fixture.sqlite")
-	createFixture(t, filename)
+	createHomeFixture(t, filename)
 	repository, err := OpenReadOnly(filename)
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +129,7 @@ func TestArchivedProjectsAreOptIn(t *testing.T) {
 
 func TestSystemInboxUsesEmptyProjectScope(t *testing.T) {
 	filename := filepath.Join(t.TempDir(), "fixture.sqlite")
-	createFixture(t, filename)
+	createHomeFixture(t, filename)
 	repository, err := OpenReadOnly(filename)
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +142,24 @@ func TestSystemInboxUsesEmptyProjectScope(t *testing.T) {
 	}
 	if len(inbox) != 1 || inbox[0].ID != "system-inbox" || inbox[0].ProjectID != "" {
 		t.Fatalf("unexpected system inbox: %#v", inbox)
+	}
+}
+
+func createHomeFixture(t *testing.T, filename string) {
+	t.Helper()
+	createFixture(t, filename)
+	db, err := sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`DROP TABLE cards;
+		CREATE TABLE cards (id TEXT PRIMARY KEY, board_id TEXT, parent_id TEXT, deleted_at TEXT,
+			lifecycle_status TEXT DEFAULT 'normal', status TEXT DEFAULT 'in_progress', note_archived_at TEXT);
+		INSERT INTO cards(id,board_id,parent_id) VALUES
+			('ys-home-v1:kanban:kanban-a','kanban-a',NULL),('ys-home-v1:directory:folder','kanban-a','folder');
+		UPDATE board_card_metrics SET active_card_count=9,active_root_count=4 WHERE board_id='kanban-a';`); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -178,5 +257,48 @@ func TestWritableOpenMigratesLegacyCardColumnsForNativeClients(t *testing.T) {
 	}
 	if len(page.Cards) != 1 || page.Cards[0].ID != "legacy-card" || page.Cards[0].CardType != "task" || page.Cards[0].RecordVersion != 1 {
 		t.Fatalf("legacy card was not normalized: %#v", page)
+	}
+}
+
+func TestV4RecurrenceUpgradeAndReopen(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "recurrence.sqlite")
+	createCardFixture(t, filename)
+	db, err := sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE habit_checkins(habit_id TEXT); ALTER TABLE cards DROP COLUMN repeat_policy;
+		ALTER TABLE cards ADD COLUMN last_modified_device_id TEXT;
+		INSERT OR REPLACE INTO metadata(key,value) VALUES('schema_version','4');
+		CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at TEXT NOT NULL);
+		INSERT INTO schema_migrations VALUES(4,'split_workspace_items','a');
+		INSERT INTO cards(id,board_id,card_type,title,repeat_enabled,record_version,created_at,updated_at)
+			VALUES('r','kanban-a','recurrence_rule','Original',1,17,'a','a');` + splitItemsSQL)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		repo, err := OpenReadWrite(filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attempt == 0 {
+			if _, err = repo.db.Exec(`UPDATE cards SET repeat_policy='{"count":3}' WHERE id='r' AND repeat_policy IS NULL`); err != nil {
+				repo.Close()
+				t.Fatal(err)
+			}
+		}
+		var policy string
+		err = repo.db.QueryRow(`SELECT repeat_policy FROM workspace_items WHERE id='r' AND record_version=17
+			AND (SELECT value FROM metadata WHERE key='schema_version')='6'`).Scan(&policy)
+		repo.Close()
+		if err != nil || policy != `{"count":3}` {
+			t.Fatalf("unexpected persisted recurrence policy %q: %v", policy, err)
+		}
+	}
+	backups, err := filepath.Glob(filepath.Join(filepath.Dir(filename), ".yishankanban-backups", "*-schema-4-to-6-*.sqlite"))
+	if err != nil || len(backups) != 1 {
+		t.Fatal("expected one backup", backups, err)
 	}
 }

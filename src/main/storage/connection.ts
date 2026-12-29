@@ -49,6 +49,10 @@ export function parseStoredNumberArray(value: string | null | undefined, minimum
 export function openDatabase(filePath: string): DatabaseSync {
   const target = new DatabaseSync(filePath)
   try {
+    const version = readSchemaVersion(target)
+    if (version < CURRENT_SCHEMA_VERSION && target.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='cards'").get()) {
+      createMigrationBackup(target, filePath, version, CURRENT_SCHEMA_VERSION)
+    }
     migrateSchema(target, ensureSchema)
     return target
   } catch (error) {
@@ -60,7 +64,7 @@ export function openDatabase(filePath: string): DatabaseSync {
 function validateYishanKanbanDatabase(target: DatabaseSync): void {
   const tables = target.prepare(`
     SELECT name FROM sqlite_master
-    WHERE type = 'table' AND name IN ('metadata', 'boards', 'cards')
+    WHERE type = 'table' AND name IN ('metadata', 'boards', 'cards', 'workspace_items')
   `).all() as unknown as Array<{ name: string }>
   if (tables.length !== 3) throw new Error(mainLocalize('所选文件不是移山看板数据库', 'The selected file is not a Yishan Kanban database'))
 }

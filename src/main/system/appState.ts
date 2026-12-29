@@ -22,6 +22,11 @@ export let appLanguage: 'zh-CN' | 'en' = 'zh-CN'
 export function setAppLanguage(value: 'zh-CN' | 'en'): void { appLanguage = value }
 
 export interface StatusBarFocus {
+  /** Shared parked timers and untimed cards. Missing means empty. */
+  sessionId?: string
+  untimed?: boolean
+  pausedSessions?: StatusBarFocus[]
+  elapsedMs?: number
   cardId: string
   targetType?: 'card' | 'board' | 'project' | 'global'
   startedAt: number
@@ -30,7 +35,7 @@ export interface StatusBarFocus {
   durationMs: number
   running: boolean
 }
-export interface FocusDisplaySettings { dockTimerEnabled: boolean; statusBarTimerEnabled: boolean }
+export interface FocusDisplaySettings { pausedTitles?: string[]; dockTimerEnabled: boolean; statusBarTimerEnabled: boolean }
 export type DockFocusState = 'none' | 'running' | 'paused'
 
 export let focusDisplaySettings: FocusDisplaySettings = { dockTimerEnabled: true, statusBarTimerEnabled: true }

@@ -1,4 +1,4 @@
-// Document-level hover tooltip using the native [title] attribute as source.
+// Document-level hover tooltip for native titles and application hints.
 // Fully self-contained — no reference to app state.
 import { useEffect, useRef, useState } from 'react'
 
@@ -26,22 +26,27 @@ export function useHoverTooltip(): HoverTooltip | null {
     }
     const beginTooltip = (event: PointerEvent): void => {
       const origin = event.target instanceof Element ? event.target : null
-      // A nested data-tooltip owns the hovered area. Do not also resolve an
-      // ancestor title (for example, a board header behind one of its icons).
-      if (origin?.closest<HTMLElement>('[data-tooltip]')) {
-        clearTooltip()
-        return
-      }
-      const target = origin?.closest<HTMLElement>('[title]') ?? null
-      if (!target || target === hoverTooltipTargetRef.current) return
-      clearTooltip()
-      const text = target.getAttribute('title')?.trim()
+      const explicit = origin?.closest<HTMLElement>('[data-tooltip],[title],[data-hover-tooltip-title]')
+      const header = origin?.closest<HTMLElement>('.board-header')
+      const boardTitle = header && origin?.closest<HTMLElement>('button.board-title')
+      const drag = header && !origin?.closest('button,input,.board-mode-indicator,.board-focus-stat,.board-menu')
+        ? header : null
+      const target = explicit || boardTitle || drag
+      if (target === hoverTooltipTargetRef.current) return
+      if (hoverTooltipTargetRef.current) clearTooltip()
+      if (!target) return
+      const title = target.getAttribute('title')
+      const text = (explicit ? target.dataset.tooltip ?? title
+        : boardTitle ? header?.dataset.selectionTooltip : header?.dataset.dragTooltip)?.trim()
       if (!text) return
-      target.dataset.hoverTooltipTitle = text
-      target.removeAttribute('title')
+      if (title) {
+        target.dataset.hoverTooltipTitle = title
+        target.removeAttribute('title')
+      }
       hoverTooltipTargetRef.current = target
       hoverTooltipTimerRef.current = window.setTimeout(() => {
-        if (hoverTooltipTargetRef.current !== target || !target.isConnected || !target.matches(':hover')) return
+        if (hoverTooltipTargetRef.current !== target) return
+        if (!target.isConnected || !target.matches(':hover')) return clearTooltip()
         const rect = target.getBoundingClientRect()
         const sidebar = target.closest<HTMLElement>('.sidebar')
         if (sidebar) {
@@ -65,12 +70,16 @@ export function useHoverTooltip(): HoverTooltip | null {
       if (!target || (event.relatedTarget instanceof Node && target.contains(event.relatedTarget))) return
       clearTooltip()
     }
+    window.addEventListener('blur', clearTooltip)
+    document.addEventListener('keydown', clearTooltip, true)
     document.addEventListener('pointerover', beginTooltip, true)
     document.addEventListener('pointerout', endTooltip, true)
     document.addEventListener('pointerdown', clearTooltip, true)
     document.addEventListener('scroll', clearTooltip, true)
     window.addEventListener('resize', clearTooltip)
     return () => {
+      window.removeEventListener('blur', clearTooltip)
+      document.removeEventListener('keydown', clearTooltip, true)
       document.removeEventListener('pointerover', beginTooltip, true)
       document.removeEventListener('pointerout', endTooltip, true)
       document.removeEventListener('pointerdown', clearTooltip, true)
