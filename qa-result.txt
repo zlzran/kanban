@@ -3,3 +3,83 @@ npm ci --no-audit --no-fund
 node scripts/build-windows-kernel.mjs
 npx --no-install electron-vite build
 Build 53116832857 success
+Discovered 52
+passed app-smoke.spec.ts:7 desktop runtime exposes the product name instead of Electron
+passed app-smoke.spec.ts:15 starts in an isolated workspace and survives a renderer reload
+passed app-smoke.spec.ts:25 project creation only saves a confirmed nonblank name
+passed app-smoke.spec.ts:52 new project title is immediately visible and persists after reload
+passed app-smoke.spec.ts:69 task kanban title offers inline rename and menu only moves via explicit confirmation
+passed app-smoke.spec.ts:91 kanban execution mode icon switches directly between parallel and sequential
+passed app-smoke.spec.ts:103 calendar week keeps the created card in its visible time slot after reload (ordinary)
+failed app-smoke.spec.ts:103 calendar week keeps the created card in its visible time slot after reload (locked)
+step 117 Evaluate
+step 5 Fixture "freeEdition"
+Error: page.evaluate: Error: Error invoking remote method 'privacy:setup': Error: database is locked
+passed app-smoke.spec.ts:103 calendar week keeps the created card in its visible time slot after reload (focused)
+passed app-smoke.spec.ts:152 calendar-created card remains after a renderer reload (today)
+passed app-smoke.spec.ts:152 calendar-created card remains after a renderer reload (tomorrow)
+passed app-smoke.spec.ts:178 calendar creation temporarily reveals a task without changing filters or importance
+passed app-smoke.spec.ts:224 calendar range card remains visible after reload beside dense point events
+passed app-smoke.spec.ts:260 project-filtered calendar creation waits for and persists to the project inbox
+passed app-smoke.spec.ts:297 calendar requires a destination within multiple selected projects and preserves the filter
+passed app-smoke.spec.ts:343 calendar summaries keep title and time on separate lines in all views
+passed app-smoke.spec.ts:402 overdue ignores saved status filters and counts only active and waiting tasks
+passed app-smoke.spec.ts:432 overdue parents show undated children and allow collapsing them
+passed app-smoke.spec.ts:450 overdue badge shows the full total before and after loading another page
+passed app-smoke.spec.ts:469 overdue keeps tasks on both sides of midnight across reloads
+passed app-smoke.spec.ts:489 window drag strip reaches the header without covering project controls
+passed board-overflow.spec.ts:4 subcard scrollbar hides after scrolling without changing the text width
+passed board-overflow.spec.ts:29 kanban replaces its arrow during a page fetch and clears both at the end
+passed board-overflow.spec.ts:74 right arrow stops at the last kanban even when the add action is offscreen
+passed board-overflow.spec.ts:93 visible cards load while note grouping is stalled without flooding readers
+passed bottom-bar.spec.ts:8 project focus shortcut toggles the menu and sidebar clicks dismiss it
+passed bottom-bar.spec.ts:31 sync shortcut reports that the isolated workspace has not enabled sync
+passed bottom-bar.spec.ts:41 reminder center opens from the bottom bar and dismisses outside
+passed bottom-bar.spec.ts:65 sidebar manager closes from content, blank space, and the bottom bar
+passed bottom-bar.spec.ts:80 inbox add button follows the last card
+passed bottom-bar.spec.ts:95 project and kanban totals open filtered history while task focus still starts
+passed bottom-bar.spec.ts:131 untimed linked task ends from its note group without resuming paused quick focus
+passed bottom-bar.spec.ts:178 card panel preserves focus mode and controls 正计时
+passed bottom-bar.spec.ts:178 card panel preserves focus mode and controls 倒计时
+passed bottom-bar.spec.ts:178 card panel preserves focus mode and controls 不计时
+passed bottom-bar.spec.ts:214 completing a focused card settles only its session 正计时
+passed bottom-bar.spec.ts:214 completing a focused card settles only its session 倒计时
+passed bottom-bar.spec.ts:214 completing a focused card settles only its session 不计时
+passed bottom-bar.spec.ts:251 completing a focused card credits elapsed time once after reload
+passed bottom-bar.spec.ts:279 untimed card focus counts repeated completions without adding time
+passed bottom-bar.spec.ts:320 an untimed marker can be selected and ended while quick focus keeps running
+passed bottom-bar.spec.ts:360 focus banner locates the running or paused task and reports a deleted target
+passed bottom-bar.spec.ts:389 quick focus is always visible and can be stopped from its banner
+passed bottom-bar.spec.ts:444 focus preferences persist and hidden banner retains stop controls
+passed bottom-bar.spec.ts:467 opening and editing focus settings does not pause or restart a session
+timedOut bottom-bar.spec.ts:515 switching focus parks each timer and restores the queue after reload
+step 583 Click
+step 584 Click
+step 6 Fixture "freeEdition"
+Test timeout of 60000ms exceeded.
+Error: locator.click: Target page, context or browser has been closed
+Call log:
+  - waiting for getByRole('button', { name: '暂停并继续' })
+    - locator resolved to <button class="confirm">暂停并继续</button>
+  - attempting click action
+    - waiting for element to be visible, enabled and stable
+
+timedOut bottom-bar.spec.ts:597 seven sessions survive reload and permit switching and removal
+step 616 Press "Enter"
+step 608 Hover
+step 6 Fixture "freeEdition"
+Test timeout of 60000ms exceeded.
+Error: locator.hover: Target page, context or browser has been closed
+Call log:
+  - waiting for locator('.board-column').first().locator('.card-item').filter({ hasText: '推进项6' })
+    - locator resolved to <article draggable="true" data-page-focus-type="card" class="card-item status-in_progress" data-page-focus-id="b8629457-ffd2-4231-afd1-065c060db9b2" data-search-key="card:b8629457-ffd2-4231-afd1-065c060db9b2">…</article>
+  - attempting hover action
+    - waiting for element to be visible and stable
+
+passed bottom-bar.spec.ts:644 ending a parked stopwatch keeps the foreground clock running and records once
+passed bottom-bar.spec.ts:681 focus statistics show quick focus without a journal
+passed bottom-bar.spec.ts:713 focus history keeps totals across pages and filters by kanban
+passed bottom-bar.spec.ts:780 focus history distinguishes an outdated host from a temporary failure
+passed bottom-bar.spec.ts:793 card setup remembers only confirmed preferences for that card
+failed
+batch1 53116832857 success
