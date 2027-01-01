@@ -494,3 +494,67 @@ passed now-view.spec.ts:725 Reminder center locates and selects a child outside 
 passed now-view.spec.ts:725 System reminder locates and selects a child outside the first page of a different project
 failed
 batch5 53116832857 success
+Discovered 33
+passed overdue-range-startup.spec.ts:4 overdue ignores both missing and previously saved date ranges
+passed panel-boundaries.spec.ts:3 settings panels keep their lower corners above the footer
+passed privacy-dialog.spec.ts:5 privacy setup requires two security questions and recovery verifies both
+passed privacy-dialog.spec.ts:49 privacy setup rejects duplicate security questions
+passed privacy-dialog.spec.ts:63 a locked startup omits private projects and unlocking restores their shells
+passed privacy-lock.spec.ts:6 locking active private project stays stable with 1 projects
+passed privacy-lock.spec.ts:6 locking active private project stays stable with 2 projects
+passed privacy-lock.spec.ts:45 privacy timeout remembers Never and resets on activity
+passed privacy-lock.spec.ts:75 locking between two notes views never brings the private outline back
+timedOut project-focus-filter.spec.ts:3 focus limits candidates while page filters toggle, clear and persist independently
+step 42 Expect "toEqual"
+step 43 Click
+step 25 Click
+Test timeout of 60000ms exceeded.
+Error: locator.click: Target page, context or browser has been closed
+Call log:
+  - waiting for locator('.sidebar nav').getByRole('button', { name: '今天', exact: true })
+    - locator resolved to <button title="今天" aria-label="今天" class="nav-button">…</button>
+  - attempting click action
+    - waiting for element to be visible, enabled and stable
+
+passed project-statistics.spec.ts:3 project and kanban headers share a scoped statistics refresh after creation
+passed project-statistics.spec.ts:69 creation still reveals a hidden task without changing unrelated filters
+failed project-statistics.spec.ts:88 creating a card leaves the other kanban committed props and note groups intact
+step 124 Expect "not toContain"
+step 125 Evaluate
+step 125 Expect "toBe"
+Error: expect(received).toBe(expected) // Object.is equality
+
+Expected: true
+Received: false
+passed project-switch-stability.spec.ts:14 project switching never commits an empty kanban frame while target shells load
+passed project-tabs.spec.ts:3 closing tabs preserves projects and restores the open set, including an empty set
+passed project-tabs.spec.ts:47 locating a card reopens its closed project without changing the project lifecycle
+passed project-tabs.spec.ts:69 pinning an inactive tab protects it across reload without selecting it
+passed project-tabs.spec.ts:106 all projects closes on outside presses even when bubbling is stopped
+timedOut project-typing.spec.ts:6 project typing preserves IME drafts and rapid scrolling skips offscreen kanbans
+step 82 Expect "toBeFocused"
+step 84 Evaluate
+step 85 Evaluate
+Test timeout of 60000ms exceeded.
+Error: page.evaluate: Target page, context or browser has been closed
+skipped qa-soak.spec.ts:5 QA navigation soak records resource use and renderer failures
+passed recurrence-reminders.spec.ts:5 rule reminders propagate except to individually muted occurrences
+failed reminders.spec.ts:4 card reminder presets load in the editor and persist when toggled off
+step 16 Fill "需要提醒的卡片"
+step 17 Press "Enter"
+step 19 Evaluate
+TypeError: Cannot read properties of undefined (reading 'id')
+Tearing down "userDataPath" exceeded the test timeout of 60000ms.
+passed reminders.spec.ts:96 the reminder center does not claim delivery without a matching macOS receipt
+passed reminders.spec.ts:115 workspace reminder defaults persist and apply only to newly assigned endpoints
+passed reminders.spec.ts:160 fixed time picker can save after a failed reminder write without restarting
+passed reminders.spec.ts:198 reminder tabs stay interactive while Do Not Disturb is pending
+passed reminders.spec.ts:223 mute persists and clear on every tab preserves all pending reminders
+passed reminders.spec.ts:275 the Electron main process remains responsive after repeated terminal write errors
+passed required-parent-completion-choice.spec.ts:3 the last-subcard completion choice cannot be dismissed without choosing an outcome
+passed search-session.spec.ts:3 search restores position, includes inbox, clears failed hits and dismisses only the active layer
+passed search-session.spec.ts:54 search keyboard selection, preview and task menus remain above the results
+passed search-session.spec.ts:88 notes and global search share lifecycle checkboxes and default to active
+passed search-session.spec.ts:137 inbox labels and repeated body hits are readable in search
+failed
+batch6 53116832857 success
