@@ -199,3 +199,89 @@ Expected: <= 400
 Received:    1007
 failed
 batch2 53116832857 success
+Discovered 46
+passed control-styles.spec.ts:3 settings and calendar share field states with different density
+passed control-styles.spec.ts:28 month cells share the kanban surface with a subtle distinction for adjacent dates
+passed data-export-probe.spec.ts:4 Finder, cancel custom path, Escape and unavailable export location
+passed data-settings-probes.spec.ts:3 reject blank S3 secret
+passed data-settings-probes.spec.ts:11 cloud errors and stale responses
+passed data-settings.spec.ts:16 Mac shows the read-only system device name and records the creator on first creation
+passed data-settings.spec.ts:49 workspace name bounds, cancellation, custom location, removal and reopening in place
+passed data-settings.spec.ts:95 open and save pickers keep the current workspace available for sync
+passed data-settings.spec.ts:117 cancel, corrupt ZIP, delayed export and real backup restore
+passed data-settings.spec.ts:157 archive restore, trash cancel and irreversible project removal
+passed data-settings.spec.ts:192 S3 validation, failure, retry, masked credentials and cancelled edits
+timedOut data-settings.spec.ts:240 cloud toggle failures, ten cycles, import failure, delete cancellation and retry
+step 296 Click
+step 297 Click
+step 6 Fixture "freeEdition"
+Test timeout of 60000ms exceeded.
+Error: locator.click: Target page, context or browser has been closed
+Call log:
+  - waiting for locator('.remote-workspace-actions .danger')
+    - locator resolved to <button class="danger">删除云端副本</button>
+  - attempting click action
+    - waiting for element to be visible, enabled and stable
+
+passed data-settings.spec.ts:308 settings search opens scoped pages and bounds recurrence defaults
+passed data-settings.spec.ts:336 clearing recurrence numbers does not insert or save a prefix
+passed data-settings.spec.ts:362 settings search locates privacy policy and tips in both languages without buying
+passed data-settings.spec.ts:390 same-source archive cancels safely, confirms restore and keeps the cloud paused
+passed data-settings.spec.ts:417 backup save dialog uses only the space name, ID and compact local minute
+passed data-settings.spec.ts:435 cloud import keeps mapped names above actions at normal and narrow widths
+skipped dev-notification-launch.spec.ts:7 notification launch without a project argument opens the kanban and activation restores it
+failed directory-conversion.spec.ts:4 convert scheduled task to directory and undo without losing child cards
+step 28 Expect "toMatchObject"
+step 21 Evaluate
+step 28 Expect "toMatchObject"
+Error: expect(received).toMatchObject(expected)
+
+- Expected  - 4
++ Received  + 4
+
+  Object {
+    "child": Object {
+      "parentId": "root",
+    },
+    "root": Object {
+-     "cardType": "task",
+-     "dueAt": "2030-01-02T09:00:00.000Z",
+-     "flagged": true,
+-     "isDirectory": false,
++     "cardType": "directory",
++     "dueAt": null,
++     "flagged": false,
++     "isDirectory": true,
+    },
+  }
+
+Call Log:
+- Timeout 8000ms exceeded while waiting on the predicate
+passed english-views.spec.ts:3 English project views localize empty combinations and generated names only
+passed english-views.spec.ts:44 English navigation, settings and hints contain no untranslated UI text
+passed execution-recovery.spec.ts:4 failed execution checks retain cards and recover through retry
+passed execution-recovery.spec.ts:71 a close timeout prompts instead of silently closing the window
+passed focus-distribution.spec.ts:6 focus distribution reconciles project and unassigned records with the exact date range
+passed focus-distribution.spec.ts:82 focus distribution shows five projects and expands the remaining projects without hiding unassigned time
+passed focus-distribution.spec.ts:105 statistics drilldown separates imported time from sessions and keeps older comparison periods
+passed focus-isolation.spec.ts:4 only focus records refresh the global focus total during project edits
+passed focus-isolation.spec.ts:23 waiting cards keep the disabled focus button and explain the blocker on hover
+passed free-quotas.spec.ts:5 free edition keeps two workspaces and blocks a third
+passed free-quotas.spec.ts:11 free edition keeps three projects and unlimited cards
+passed free-quotas.spec.ts:41 free edition blocks new private projects, sync and a fourth active habit
+passed free-quotas.spec.ts:56 free edition shares five user kanbans across views, excluding the inbox
+passed free-quotas.spec.ts:71 localized purchase and tip options remain separate without a store
+passed free-quotas.spec.ts:96 free backup import confirms switching and leaves the original database in place
+passed habits-view.spec.ts:3 Habit week stays compact and month shows the full current month
+passed habits-view.spec.ts:56 Habit totals appear on hover or focus without resizing the row
+passed habits-view.spec.ts:93 An unscheduled week shows the monthly plan without blocking scheduled dates
+passed habits-view.spec.ts:114 Measurements ignore blank blur, retain targets and disable future days
+passed habits-view.spec.ts:164 Count correction, status filters and local drag order survive navigation
+passed habits-view.spec.ts:198 Failed check-ins revert the field and failed reads offer retry
+passed habits-view.spec.ts:221 Week dates use local calendar days across a fall-back transition
+passed habits-view.spec.ts:232 Stale editor cannot replace another edit
+passed habits-view.spec.ts:255 Drag rectangles select and deselect weekly and wrapped monthly dates
+passed habits-view.spec.ts:295 Habit dates stick to the scroll area while rows move underneath
+passed habits-view.spec.ts:318 Count targets reject fractional saves and measurements retain small and large values
+failed
+batch3 53116832857 success
