@@ -83,3 +83,119 @@ passed bottom-bar.spec.ts:780 focus history distinguishes an outdated host from 
 passed bottom-bar.spec.ts:793 card setup remembers only confirmed preferences for that card
 failed
 batch1 53116832857 success
+Discovered 46
+passed calendar-lunar.spec.ts:3 calendar lunar labels follow the chosen language without restarting
+failed calendar-reliability.spec.ts:25 calendar keeps UTC, midnight, cross-date and late tasks at their actual time after reload
+step 42 Evaluate
+step 42 Expect "toBeCloseTo"
+step 43 Scroll into view
+Error: locator.scrollIntoViewIfNeeded: Element is not attached to the DOM
+Call log:
+  - attempting scroll into view action
+    - waiting for element to be stable
+
+passed calendar-reliability.spec.ts:55 calendar separates intersecting tasks, makes overflow reachable and creates from both the Today grid and axis
+passed calendar-reliability.spec.ts:97 calendar stops rejected queries and offers a working retry
+passed calendar-reliability.spec.ts:114 calendar planning moves, warns, resizes, undoes and schedules an existing task
+passed calendar-reliability.spec.ts:164 calendar week and month move across dates without losing duration and Escape cancels
+passed calendar-reliability.spec.ts:200 calendar backlog pages, schedules by keyboard and restores the original task on undo
+passed calendar-reliability.spec.ts:224 calendar blocks month creation without an available project
+passed calendar-reliability.spec.ts:239 calendar all-day creation persists separately from a midnight deadline
+passed calendar-reliability.spec.ts:260 calendar display persists work hours and visible weekdays, shortcuts navigate without changing tasks
+passed calendar-reliability.spec.ts:293 calendar month prioritizes important tasks and groups overflow by time
+passed calendar-reliability.spec.ts:308 calendar display uses the active dark palette and keeps narrow week columns aligned
+failed calendar-reliability.spec.ts:337 calendar breaks repeated cursor loops with retry instead of querying continuously
+step 344 Expect "toBeVisible"
+step 345 Evaluate
+step 349 Click
+TimeoutError: locator.click: Timeout 30000ms exceeded.
+Call log:
+  - waiting for getByRole('button', { name: '重试', exact: true })
+    - locator resolved to <button type="button">重试</button>
+  - attempting click action
+    - waiting for element to be visible, enabled and stable
+  - element was detached from the DOM, retrying
+
+passed calendar-reliability.spec.ts:353 calendar does not let a delayed previous day replace the new range
+passed calendar-reliability.spec.ts:373 calendar previews all slots on a future minute rule day without changing the rule
+passed calendar-reliability.spec.ts:387 calendar preplaces in the all-day strip and refuses a misleading cross-midnight target
+failed calendar-reliability.spec.ts:412 calendar open overflow follows late pages for the same date
+step 14 Click
+step 425 Click
+step 427 Expect "toContainText"
+Error: expect(locator).toContainText(expected) failed
+
+Locator: locator('.calendar-overlap-list-popover').locator('header').first()
+Expected substring: "10 项"
+Received string:    "共 14 项×"
+Timeout: 8000ms
+
+Call log:
+  - Expect "toContainText" locator('.calendar-overlap-list-popover').locator('header').first() with timeout 8000ms
+  - waiting for locator('.calendar-overlap-list-popover').locator('header').first()
+    20 × locator resolved to <header>…</header>
+       - unexpected value "共 14 项×"
+
+passed calendar-reliability.spec.ts:435 week reload restores hidden repeats and shows ordinary tasks immediately
+passed calendar-reliability.spec.ts:454 calendar reload with a strict older kernel still shows ordinary tasks
+passed calendar-reliability.spec.ts:480 week calendar resumes the failed cursor on smaller pages after a temporary read failure
+failed calendar-reliability.spec.ts:505 calendar fetches only the opened slot after showing bounded previews
+step 537 Expect "toBeVisible"
+step 539 Query count
+step 539 Expect "toBe"
+Error: expect(received).toBe(expected) // Object.is equality
+
+Expected: 40
+Received: 3
+passed calendar-reliability.spec.ts:548 calendar overflow recounts when a late task fits a freed lane
+passed calendar-reliability.spec.ts:573 calendar backlog searches beyond the first page and filters independently by project
+passed calendar-reliability.spec.ts:611 calendar drag, undo, redo and reload keep relative and fixed reminders consistent
+skipped calendar-stress.spec.ts:9 calendar 10k mixed timestamps, paging, rapid navigation and rendering
+skipped calendar-stress.spec.ts:100 calendar seeded mutation and cursor oracle
+skipped calendar-stress.spec.ts:158 calendar random pointer targets after scrolling, cancellation, undo and reload
+skipped calendar-stress.spec.ts:225 calendar switching workspaces does not leak identically keyed task data
+skipped calendar-stress.spec.ts:244 calendar seeded completion, pause, deletion, parent visibility and split filters
+skipped calendar-stress.spec.ts:280 calendar committed reschedule survives abrupt exit and repeated navigation
+passed card-shortcuts.spec.ts:3 card menu omits duplicate edits and keeps both delete controls
+passed card-shortcuts.spec.ts:27 Edit details tooltip reflects the saved shortcut
+passed card-shortcuts.spec.ts:51 Desktop shortcuts create and persist sibling and child cards
+passed card-shortcuts.spec.ts:111 Backspace opens one card confirmation and cannot queue another inside it
+passed child-overflow.spec.ts:6 a recurring branch with 1 visible rows out of 121 checks filtered pages without a false arrow
+passed child-overflow.spec.ts:6 a recurring branch with 5 visible rows out of 121 checks filtered pages without a false arrow
+passed child-overflow.spec.ts:6 a recurring branch with 1 visible rows out of 2081 checks filtered pages without a false arrow
+passed child-overflow.spec.ts:60 a staged rule with an existing visible child can reveal waiting instances on demand
+passed child-overflow.spec.ts:91 child mode follows the eye on parents, directories and rules without collapsing
+failed child-overflow.spec.ts:139 directory serial mode updates waiting immediately without changing child status
+step 161 Expect "not toHaveClass"
+step 162 Press "ControlOrMeta+z"
+step 163 Expect "toHaveClass"
+Error: expect(locator).toHaveClass(expected) failed
+
+Locator: locator('[data-page-focus-id="second"] .status-check').first()
+Expected pattern: /waiting/
+Received string:  "status-check in_progress"
+Timeout: 8000ms
+
+Call log:
+  - Expect "toHaveClass" locator('[data-page-focus-id="second"] .status-check').first() with timeout 8000ms
+  - waiting for locator('[data-page-focus-id="second"] .status-check').first()
+    2 × locator resolved to <button disabled aria-label="正在确认执行条件…" data-tooltip="正在确认执行条件…" class="status-check execution-check-pending"></button>
+      - unexpected value "status-check execution-check-pending"
+    18 × locator resolved to <button title="当前状态：进行中" aria-label="进行中，点击切换到已完成" class="status-check in_progress">…</button>
+       - unexpected value "status-check in_progress"
+
+passed cloud-provider.spec.ts:8 S3 provider preserves the working binding and object namespace after a failed switch
+passed completion-feedback.spec.ts:11 completion feedback ends promptly without a second hierarchy read
+passed completion-feedback.spec.ts:57 both delete surfaces open with neutral focus and retain keyboard navigation
+passed completion-feedback.spec.ts:84 completion still checks unfinished descendants and cancelling keeps the task
+passed completion-feedback.spec.ts:105 slow completion hides a filtered leaf temporarily and restores it on failure
+failed completion-feedback.spec.ts:149 continuous completion keeps adjacent rows mounted on every sampled frame
+step 224 Expect "toHaveLength"
+step 225 Expect "toHaveLength"
+step 226 Expect "toBeLessThanOrEqual"
+Error: expect(received).toBeLessThanOrEqual(expected)
+
+Expected: <= 400
+Received:    1007
+failed
+batch2 53116832857 success
