@@ -285,3 +285,99 @@ passed habits-view.spec.ts:295 Habit dates stick to the scroll area while rows m
 passed habits-view.spec.ts:318 Count targets reject fractional saves and measurements retain small and large values
 failed
 batch3 53116832857 success
+Discovered 40
+passed hover-response.spec.ts:3 project card actions receive the first pointer event without a draggable cursor
+passed kanban-layout-stability.spec.ts:5 page appends do not cancel pending execution checks or flash earlier rows
+passed kanban-layout-stability.spec.ts:43 a stalled execution check becomes retryable instead of loading forever
+passed kanban-layout-stability.spec.ts:62 StrictMode remount accepts the completed execution check
+passed kanban-layout-stability.spec.ts:80 execution rechecks and retry keep the task card height stable
+passed kanban-layout-stability.spec.ts:120 kanban visibility changes do not reset the viewport scroll
+passed kernel-default.spec.ts:7 default desktop backend commits ordinary creates and guarded edits through Go
+skipped language-help.spec.ts:3 Mac Help menu and open user guide follow language changes without a restart
+failed legal-startup.spec.ts:7 legal choices before storage, offline language, failure and restart
+step 42 Expect "toBe"
+step 44 Expect "toBeVisible"
+step 68 Close context
+Error: expect(locator).toBeVisible() failed
+
+Locator: locator('#settings-terms strong').filter({ hasText: 'gross negligence' })
+Expected: visible
+Timeout: 8000ms
+Error: element(s) not found
+
+Call log:
+  - Expect "toBeVisible" locator('#settings-terms strong').filter({ hasText: 'gross negligence' }) with timeout 8000ms
+  - waiting for locator('#settings-terms strong').filter({ hasText: 'gross negligence' })
+
+skipped local-diagnostics.spec.ts:5 Mac diagnostics are previewed before export and omit workspace identifiers
+passed local-execution-and-close.spec.ts:13 native close submits the focused ordinary card title draft before acknowledging
+passed local-execution-and-close.spec.ts:13 native close submits the focused ordinary card content draft before acknowledging
+passed local-execution-and-close.spec.ts:44 project classifies a child blocked above its loaded parallel parent
+passed local-execution-and-close.spec.ts:44 inbox classifies a child blocked above its loaded parallel parent
+failed local-execution-and-close.spec.ts:86 completion feedback keeps a focused title editable until commit
+step 94 Click
+step 95 Expect "toHaveClass"
+step 96 Click
+TimeoutError: locator.click: Timeout 2000ms exceeded.
+Call log:
+  - waiting for locator('.card-item').filter({ hasText: '完成后编辑' }).locator('.card-inline-display.title')
+    - locator resolved to <button class="card-inline-display title">完成后编辑</button>
+  - attempting click action
+    - waiting for element to be visible, enabled and stable
+  - element was detached from the DOM, retrying
+
+passed management-pages.spec.ts:4 deleted items continue across pages and reset after switching lifecycle
+timedOut note-continuous-save.spec.ts:6 continuous typing survives a hard exit up to the latest periodic save
+step 30 Insert "十"
+step 33 Expect "toContainText"
+step 34 Wait for event "close"
+Test timeout of 45000ms exceeded.
+TimeoutError: electronApplication.waitForEvent: Timeout 30000ms exceeded while waiting for event "close"
+Error: EBUSY: resource busy or locked, unlink 'C:\Users\RUNNER~1\AppData\Local\Temp\yishankanban-e2e-FflZJS\declarative_performance_observer.db-journal'
+passed note-continuous-save.spec.ts:62 a divergent crash draft cannot replace another device on blur or reload
+passed note-delete-safety.spec.ts:21 sidebar soft delete preserves the final draft
+passed note-delete-safety.spec.ts:21 conflicting draft blocks sidebar deletion
+passed note-delete-safety.spec.ts:77 native close waits for the last note keystrokes
+passed note-delete-safety.spec.ts:77 failed note write rejects native close
+passed note-delete-safety.spec.ts:105 batch creation stores editable paragraphs under the selected note
+passed note-delete-safety.spec.ts:125 hover does not move notes and dropping moves the unloaded branch together
+passed note-delete-safety.spec.ts:158 note menu edits the requested body twice without opening title editing
+passed note-delete-safety.spec.ts:178 note status changes preserve the document and leave task timing empty
+passed note-delete-safety.spec.ts:196 note details show the note path without task metrics
+passed note-delete-safety.spec.ts:207 note rename persists through the metadata endpoint and rejects stale delete
+passed note-delete-safety.spec.ts:222 only explicit outline focus allows a fresh Backspace to delete a note
+passed note-home.spec.ts:7 directory and kanban homes save independently without adding outline entries
+passed note-home.spec.ts:105 failed saves create no tasks and only ordinary notes group their saved tasks
+passed note-home.spec.ts:177 project inbox home task shows the localized source name
+passed note-image-backspace.spec.ts:5 Backspace from the following list item stops after the image before deleting it
+passed note-list-save.spec.ts:33 block context menus flip at viewport edges and stay reachable after growing
+failed note-list-save.spec.ts:78 a blank third bullet saves and survives reopening the note
+step 104 Expect "toBe"
+step 108 Press "Enter"
+step 109 Expect "toHaveText"
+Error: expect(locator).toHaveText(expected) failed
+
+Locator: locator('.note-editor .note-block-prosemirror li')
+Timeout: 8000ms
+- Expected  - 1
++ Received  + 1
+
+  Array [
++   "",
+    "第一条",
+    "第二条",
+-   "",
+  ]
+
+Call log:
+  - Expect "toHaveText" locator('.note-editor .note-block-prosemirror li') with timeout 8000ms
+  - waiting for locator('.note-editor .note-block-prosemirror li')
+    20 × locator resolved to 3 elements
+
+passed note-list-save.spec.ts:221 Markdown prefixes and slash commands work without the fixed format controls
+passed note-list-save.spec.ts:266 version comparison skips blank paragraphs without renumbering content
+passed note-modal-refresh.spec.ts:4 opening a recent note suspends Today queries and reopens the latest saved document
+passed note-modal-refresh.spec.ts:66 editing an inbox note focuses the end of the saved document on reopen
+passed note-modal-refresh.spec.ts:107 opening an untitled note is read-only and failed title saves keep the modal draft for retry
+failed
+batch4 53116832857 success
