@@ -10,3 +10,4 @@ batch1 53116505524 success
 Discovered 0
 failed
 batch2 53116505524 success
+Finished 53116505524 failure
