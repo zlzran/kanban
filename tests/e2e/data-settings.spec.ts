@@ -369,11 +369,17 @@ test('settings search locates privacy policy and tips in both languages without 
     await p.locator('#settings-privacy-policy summary').click()
     await expect(p.locator('#settings-privacy-policy div')).toBeVisible()
     await search.fill(tips)
-    await search.press('Enter')
-    await expect(p.locator('#settings-tips button').first()).toBeInViewport()
-    const chinese = policy === '隐私政策'
-    await expect(p.locator('#settings-tips strong')).toHaveText(chinese ? '支持作者' : 'Support the developer')
-    await expect(p.locator('#settings-tips')).not.toContainText(chinese ? '自愿打赏' : 'Tips are optional')
+    if (process.platform === 'win32') {
+      await expect(p.locator('.settings-results button').filter({ hasText: tips })).toHaveCount(0)
+      await expect(p.locator('#settings-tips')).toHaveCount(0)
+      await search.clear()
+    } else {
+      await search.press('Enter')
+      await expect(p.locator('#settings-tips button').first()).toBeInViewport()
+      const chinese = policy === '隐私政策'
+      await expect(p.locator('#settings-tips strong')).toHaveText(chinese ? '支持作者' : 'Support the developer')
+      await expect(p.locator('#settings-tips')).not.toContainText(chinese ? '自愿打赏' : 'Tips are optional')
+    }
     if (policy === '隐私政策') {
       await p.locator('select.settings-select').filter({ hasText: 'English' }).selectOption('en')
       await expect(search).toHaveAttribute('placeholder', 'Search settings')

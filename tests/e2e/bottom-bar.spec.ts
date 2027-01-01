@@ -786,7 +786,7 @@ test('focus history distinguishes an outdated host from a temporary failure', as
   await page.getByText('查看推进记录').click()
   const dialog = page.getByRole('dialog', { name: '推进记录' })
   await dialog.getByText('读取失败，点击重试').click()
-  await expect(dialog.getByRole('alert')).toContainText('完全退出移山看板')
+  await expect(dialog.getByRole('alert')).toContainText(process.platform === 'win32' ? '右键点击系统托盘' : '完全退出移山看板')
   await expect(dialog.getByText('读取失败，点击重试')).toHaveCount(0)
 })
 

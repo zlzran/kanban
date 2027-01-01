@@ -10,7 +10,7 @@ permissions:
 jobs:
   desktop:
     runs-on: windows-latest
-    timeout-minutes: 220
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
         with:
@@ -68,7 +68,7 @@ jobs:
         if: success()
         continue-on-error: true
         timeout-minutes: 35
-        run: npx --no-install playwright test --workers=1 --retries=0 --reporter=dot,./qa-reporter.cjs app-smoke.spec.ts:7 app-smoke.spec.ts:13
+        run: npx --no-install playwright test --workers=1 --timeout=60000 --retries=0 --reporter=dot,./qa-reporter.cjs --shard=1/8
       - if: always()
         shell: pwsh
         env:
@@ -85,7 +85,7 @@ jobs:
         if: success()
         continue-on-error: true
         timeout-minutes: 35
-        run: npx --no-install playwright test --workers=1 --retries=0 --reporter=dot,./qa-reporter.cjs app-smoke.spec.ts:23
+        run: npx --no-install playwright test --workers=1 --timeout=60000 --retries=0 --reporter=dot,./qa-reporter.cjs --shard=2/8
       - if: always()
         shell: pwsh
         env:
@@ -97,10 +97,118 @@ jobs:
           $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:PUSH_KEY"))
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/qa/windows-ui-gXMGq3
         name: Save batch2
+      - name: batch3
+        id: batch3
+        if: success()
+        continue-on-error: true
+        timeout-minutes: 35
+        run: npx --no-install playwright test --workers=1 --timeout=60000 --retries=0 --reporter=dot,./qa-reporter.cjs --shard=3/8
+      - if: always()
+        shell: pwsh
+        env:
+          PUSH_KEY: ${{ github.token }}
+        run: |
+          "batch3 $env:GITHUB_RUN_ID ${{ job.status }}" | Add-Content qa-result.txt
+          git add qa-result.txt
+          git commit -m "Record Windows test batch3"
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:PUSH_KEY"))
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/qa/windows-ui-gXMGq3
+        name: Save batch3
+      - name: batch4
+        id: batch4
+        if: success()
+        continue-on-error: true
+        timeout-minutes: 35
+        run: npx --no-install playwright test --workers=1 --timeout=60000 --retries=0 --reporter=dot,./qa-reporter.cjs --shard=4/8
+      - if: always()
+        shell: pwsh
+        env:
+          PUSH_KEY: ${{ github.token }}
+        run: |
+          "batch4 $env:GITHUB_RUN_ID ${{ job.status }}" | Add-Content qa-result.txt
+          git add qa-result.txt
+          git commit -m "Record Windows test batch4"
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:PUSH_KEY"))
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/qa/windows-ui-gXMGq3
+        name: Save batch4
+      - name: batch5
+        id: batch5
+        if: success()
+        continue-on-error: true
+        timeout-minutes: 35
+        run: npx --no-install playwright test --workers=1 --timeout=60000 --retries=0 --reporter=dot,./qa-reporter.cjs --shard=5/8
+      - if: always()
+        shell: pwsh
+        env:
+          PUSH_KEY: ${{ github.token }}
+        run: |
+          "batch5 $env:GITHUB_RUN_ID ${{ job.status }}" | Add-Content qa-result.txt
+          git add qa-result.txt
+          git commit -m "Record Windows test batch5"
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:PUSH_KEY"))
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/qa/windows-ui-gXMGq3
+        name: Save batch5
+      - name: batch6
+        id: batch6
+        if: success()
+        continue-on-error: true
+        timeout-minutes: 35
+        run: npx --no-install playwright test --workers=1 --timeout=60000 --retries=0 --reporter=dot,./qa-reporter.cjs --shard=6/8
+      - if: always()
+        shell: pwsh
+        env:
+          PUSH_KEY: ${{ github.token }}
+        run: |
+          "batch6 $env:GITHUB_RUN_ID ${{ job.status }}" | Add-Content qa-result.txt
+          git add qa-result.txt
+          git commit -m "Record Windows test batch6"
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:PUSH_KEY"))
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/qa/windows-ui-gXMGq3
+        name: Save batch6
+      - name: batch7
+        id: batch7
+        if: success()
+        continue-on-error: true
+        timeout-minutes: 35
+        run: npx --no-install playwright test --workers=1 --timeout=60000 --retries=0 --reporter=dot,./qa-reporter.cjs --shard=7/8
+      - if: always()
+        shell: pwsh
+        env:
+          PUSH_KEY: ${{ github.token }}
+        run: |
+          "batch7 $env:GITHUB_RUN_ID ${{ job.status }}" | Add-Content qa-result.txt
+          git add qa-result.txt
+          git commit -m "Record Windows test batch7"
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:PUSH_KEY"))
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/qa/windows-ui-gXMGq3
+        name: Save batch7
+      - name: batch8
+        id: batch8
+        if: success()
+        continue-on-error: true
+        timeout-minutes: 35
+        run: npx --no-install playwright test --workers=1 --timeout=60000 --retries=0 --reporter=dot,./qa-reporter.cjs --shard=8/8
+      - if: always()
+        shell: pwsh
+        env:
+          PUSH_KEY: ${{ github.token }}
+        run: |
+          "batch8 $env:GITHUB_RUN_ID ${{ job.status }}" | Add-Content qa-result.txt
+          git add qa-result.txt
+          git commit -m "Record Windows test batch8"
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:PUSH_KEY"))
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/qa/windows-ui-gXMGq3
+        name: Save batch8
       - name: Check test outcomes
         run: |-
           if ('${{ steps.batch1.outcome }}' -ne 'success') { throw 'Regression failed' }
           if ('${{ steps.batch2.outcome }}' -ne 'success') { throw 'Regression failed' }
+          if ('${{ steps.batch3.outcome }}' -ne 'success') { throw 'Regression failed' }
+          if ('${{ steps.batch4.outcome }}' -ne 'success') { throw 'Regression failed' }
+          if ('${{ steps.batch5.outcome }}' -ne 'success') { throw 'Regression failed' }
+          if ('${{ steps.batch6.outcome }}' -ne 'success') { throw 'Regression failed' }
+          if ('${{ steps.batch7.outcome }}' -ne 'success') { throw 'Regression failed' }
+          if ('${{ steps.batch8.outcome }}' -ne 'success') { throw 'Regression failed' }
       - if: always()
         shell: pwsh
         env:

@@ -1,4 +1,3 @@
-import { realpath } from 'node:fs/promises'
 import { test, expect } from './fixtures'
 
 test('English project views localize empty combinations and generated names only', async ({ mainPage: page }) => {
@@ -42,11 +41,11 @@ test('English project views localize empty combinations and generated names only
   }
 })
 
-test('English navigation, settings and hints contain no untranslated UI text', async ({ mainPage: page, userDataPath }) => {
+test('English navigation, settings and hints contain no untranslated UI text', async ({ mainPage: page }) => {
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.locator('.settings-tabs').getByRole('button', { name: '系统' }).click()
   await page.locator('select.settings-select').filter({ hasText: 'English' }).selectOption('en')
-  const workspacePath = await realpath(userDataPath) + '/workspaces/默认空间'
+  const workspacePath = await page.evaluate(async () => (await window.api.getDatabaseInfo()).workspaceDirectory)
   const verify = async (name: string) => {
     const issues = await page.evaluate(() => {
       const strings = [document.body.innerText, ...Array.from(document.querySelectorAll('[aria-label],[placeholder],[title]'))

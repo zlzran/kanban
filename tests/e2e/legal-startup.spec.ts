@@ -30,7 +30,7 @@ test('legal choices before storage, offline language, failure and restart', asyn
     const welcome = await app.browserWindow(page)
     for (let i = 0; i < 2; i++) {
       for (const width of [380, 600, 800]) {
-        await welcome.evaluate((win, w) => win.setSize(w, 740), width)
+        await welcome.evaluate((win, w) => win.setContentSize(w, 740), width)
         await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
         expect(await page.evaluate(() => {
           const main = document.querySelector('main')!
