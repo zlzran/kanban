@@ -7,3 +7,6 @@ Discovered 1
 passed app-smoke.spec.ts:7 desktop runtime exposes the product name instead of Electron
 passed
 batch1 53116505524 success
+Discovered 0
+failed
+batch2 53116505524 success
