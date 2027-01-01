@@ -607,3 +607,129 @@ passed theme-appearance.spec.ts:134 custom top bar color reaches the top edge of
 passed theme-appearance.spec.ts:160 new themes start from the default template and picking a template replaces adjustments
 passed
 batch7 53116832857 success
+Discovered 40
+passed title-save.spec.ts:5 inline titles stay visible while writes wait and failed card edits can be retried
+passed today-scroll.spec.ts:4 Today tasks scroll independently within the full left column
+passed tooltip-layout.spec.ts:4 right-edge toolbar hints stay on one line inside the window
+passed tooltip-layout.spec.ts:22 note outline hint stays above the editor and outside the clipping container
+passed tooltip-layout.spec.ts:44 sidebar and search menus escape clipped controls and stay clickable
+passed tooltip-layout.spec.ts:67 floating panels flip above low triggers and stay usable while resizing and scrolling
+passed typography.spec.ts:3 Today, Habits and Statistics follow shared surface and type sizes
+passed typography.spec.ts:32 kanban text follows each root typography preset
+failed undo-redo.spec.ts:7 card edits undo and redo through SQLite and survive reload
+step 28 Expect "toBeVisible"
+step 30 Press "ControlOrMeta+Z"
+step 31 Expect "toBeVisible"
+Error: expect(locator).toBeVisible() failed
+
+Locator: getByText('原始标题', { exact: true })
+Expected: visible
+Timeout: 8000ms
+Error: element(s) not found
+
+Call log:
+  - Expect "toBeVisible" getByText('原始标题', { exact: true }) with timeout 8000ms
+  - waiting for getByText('原始标题', { exact: true })
+
+passed undo-redo.spec.ts:43 new cards undo and redo without removing their project
+failed undo-redo.spec.ts:74 undo preserves user intent: separate fields
+step 116 Expect "toEqual"
+step 94 Evaluate
+step 116 Expect "toEqual"
+Error: expect(received).toEqual(expected) // deep equality
+
+- Expected  - 1
++ Received  + 1
+
+  Array [
+    "修改任务",
+-   false,
++   true,
+  ]
+
+Call Log:
+- Timeout 8000ms exceeded while waiting on the predicate
+failed undo-redo.spec.ts:74 undo preserves user intent: rapid replay
+step 217 Expect "toEqual"
+step 94 Evaluate
+step 217 Expect "toEqual"
+Error: expect(received).toEqual(expected) // deep equality
+
+- Expected  - 2
++ Received  + 2
+
+  Array [
+-   "原始任务",
+-   false,
++   "修改任务",
++   true,
+  ]
+
+Call Log:
+- Timeout 8000ms exceeded while waiting on the predicate
+passed undo-redo.spec.ts:74 undo preserves user intent: history menu
+passed undo-redo.spec.ts:74 undo preserves user intent: display preference
+passed undo-redo.spec.ts:74 undo preserves user intent: write failure
+timedOut undo-redo.spec.ts:74 undo preserves user intent: batch preview
+step 131 Click
+step 132 Expect "toHaveAttribute"
+step 133 Click
+Test timeout of 60000ms exceeded.
+Error: locator.click: Target page, context or browser has been closed
+Call log:
+  - waiting for getByRole('menu', { name: '撤销历史' }).getByRole('tab', { name: /\(0\)/ })
+    - locator resolved to <button role="tab" type="button" aria-selected="false">撤销 (0)</button>
+  - attempting click action
+    - waiting for element to be visible, enabled and stable
+
+timedOut undo-redo.spec.ts:74 undo preserves user intent: 100 commands
+step 94 Evaluate
+step 155 Expect "toEqual"
+step 154 Click
+Test timeout of 180000ms exceeded.
+Error: locator.click: Target page, context or browser has been closed
+Call log:
+  - waiting for locator('.card-item').first().locator('.flag-button')
+    - locator resolved to <button title="重要" aria-label="重要" class="flag-button active">…</button>
+  - attempting click action
+    - waiting for element to be visible, enabled and stable
+
+passed undo-redo.spec.ts:226 habit check-in reverses and replays through the global shortcuts
+passed undo-redo.spec.ts:244 Today membership undo preserves the task and survives reload
+failed undo-redo.spec.ts:274 committed undo remains redoable after process restart
+step 288 Expect "toBe"
+step 284 Evaluate
+step 288 Expect "toBe"
+Error: expect(received).toBe(expected) // Object.is equality
+
+Expected: false
+Received: true
+
+Call Log:
+- Timeout 8000ms exceeded while waiting on the predicate
+passed undo-redo.spec.ts:305 deleted task can be restored after reload and clearing removes both stacks
+passed undo-redo.spec.ts:332 switching workspaces isolates history and rejects late writes
+passed undo-redo.spec.ts:357 reloaded undo refuses to overwrite a newer title
+passed undo-redo.spec.ts:380 history reload reports an outdated Electron process
+passed undo-redo.spec.ts:386 history reload preserves unreadable history after an edit
+passed undo-redo.spec.ts:402 history reload retries a transient read failure
+passed undo-redo.spec.ts:421 undo pressed during history hydration waits for the displayed workspace
+passed view-drag.spec.ts:6 virtual drops respect nested tags, status mappings and filters
+passed visit-history.spec.ts:3 recent visits show a compact path and reopen the destination
+passed visit-history.spec.ts:25 bottom navigation retraces repeated projects and drops forward visits on a new branch
+passed visit-history.spec.ts:67 back restores the search and forward locates the same task again
+passed workspace-loading.spec.ts:3 slow startup shows the headline before offering reload and keeps diagnostics private
+skipped workspace-scale.spec.ts:6 fixed visible pages and title edits at 10k, 50k and 100k cards
+passed workspace-summary.spec.ts:5 workspace totals are complete and refresh when switching workspaces
+passed workspace-switch-failure.spec.ts:3 a failed selection cannot export the active workspace under the wrong name
+passed workspace-sync-entry.spec.ts:3 an unconfigured cloud service keeps the workspace sync entry visible with guidance
+failed workspace-version.spec.ts:7 workspace conversion requires approval and newer workspaces stay untouched
+step 9 Evaluate
+step 11 Expect "toBe"
+step 6 Fixture "freeEdition"
+Error: database is locked
+passed workspace-write-isolation.spec.ts:8 a delayed remote read cannot publish after switching A to B and back to A
+skipped workspace-write-isolation.spec.ts:58 failed kernel admission keeps the original workspace and recovery can reopen another
+skipped workspace-write-isolation.spec.ts:83 a crashed private kernel is replaced on the next read
+failed
+batch8 53116832857 success
