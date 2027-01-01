@@ -558,3 +558,52 @@ passed search-session.spec.ts:88 notes and global search share lifecycle checkbo
 passed search-session.spec.ts:137 inbox labels and repeated body hits are readable in search
 failed
 batch6 53116832857 success
+Discovered 46
+passed settings-persistence.spec.ts:3 settings remembers its selected tab after a renderer reload
+passed settings-persistence.spec.ts:15 settings orders reminders before system and keeps system last
+passed sidebar-rail.spec.ts:3 compact sidebar reserves window controls and tracks navigation
+passed sidebar-rail.spec.ts:24 custom sidebar follows the workspace tint below the title bar
+passed statistics-range.spec.ts:5 statistics uses adjacent local date ranges and recovers from failed reads
+passed statistics-range.spec.ts:42 task trends group live tasks and open matching details
+passed statistics-range.spec.ts:113 statistics detects a running host that only understands the earlier trend query
+passed statistics-range.spec.ts:125 overdue age and project groups open the same current tasks
+passed statistics-range.spec.ts:143 tag comparison respects direct assignments, sorting and untagged details
+passed statistics-range.spec.ts:175 review separates undated completions and opens period details
+passed statistics-range.spec.ts:202 local review generates weekly and monthly reports and copies only on request
+passed statistics-range.spec.ts:243 statistics reuses panel reads across tabs and isolates task filters
+passed status-view-layout.spec.ts:5 a stale tag dimension can be repaired without exposing ordinary kanbans
+passed status-view-layout.spec.ts:99 hidden inbox is restored from the last project menu item
+passed status-view-layout.spec.ts:124 new projects keep only Task view pinned until explicitly changed
+passed status-view-layout.spec.ts:137 project notes show automatically without pinning and disappear after the last deletion
+passed status-view-layout.spec.ts:168 status filter keeps one column, restores per project and shares the merge option
+passed status-view-layout.spec.ts:215 status view keeps every status in one horizontally scrollable row
+passed status-view-layout.spec.ts:243 completing an in-progress card persists and moves it to Completed
+skipped store-preview.spec.ts:8 Mac purchase review entry points
+skipped store-preview.spec.ts:25 sample project for Chinese
+skipped store-preview.spec.ts:25 sample project for English
+passed sync-conflict-dialog.spec.ts:3 new conflicts prompt once and require confirmation; a peer resolution closes the prompt
+passed sync-conflict-dialog.spec.ts:69 locked workspace does not fetch conflict previews or open a blocking dialog
+passed sync-recovery.spec.ts:5 sync button reports both failures, coalesces input and clears the error on recovery
+passed sync-recovery.spec.ts:56 local backlog replaces a stale failure and refreshes counts on completion
+skipped system-resume.spec.ts:3 a hidden project resumes after process suspension without losing its draft
+passed tag-drag.spec.ts:3 drag a tag branch between parents and undo or redo
+passed tag-folds.spec.ts:3 nested tag folds survive search, selection and reload
+passed tag-loading.spec.ts:4 tag loading and failures never claim there are no cards, retry and rapid switching recover
+passed tag-loading.spec.ts:51 progress includes descendants with persisted in-progress-only filter and distinct page totals
+passed tag-tools.spec.ts:4 tag page keeps category settings without statistics, combination or batch controls
+passed tag-tools.spec.ts:75 card tag quick creation inherits category after reload
+passed tag-tools.spec.ts:107 large tag tree keeps scroll targets accessible with bounded rows
+passed tag-tools.spec.ts:132 cross-category merge confirms before replacing single-choice tags
+passed tag-tools.spec.ts:178 card tag overflow shows dots, reveals the hidden count and collapses again
+passed tag-tree.spec.ts:3 tag view edits keep mappings beyond the visible page and protect missing axes
+passed task-content-enter.spec.ts:3 task details accept Shift+Enter, ignore IME confirmation and save on Enter
+passed task-images.spec.ts:3 task pictures paste at the caret, survive reload and allow preview, removal and drop
+passed task-images.spec.ts:76 invalid clipboard image leaves the text draft intact and does not block later saves
+passed theme-appearance.spec.ts:4 appearance draft is isolated, regions inherit, and saved theme survives reload
+passed theme-appearance.spec.ts:69 theme editor can target a kanban and exchange a theme file
+passed theme-appearance.spec.ts:100 system mode tracks the OS and never autosaves an open preview
+passed theme-appearance.spec.ts:117 recommended palettes preview both light and dark colors
+passed theme-appearance.spec.ts:134 custom top bar color reaches the top edge of the window
+passed theme-appearance.spec.ts:160 new themes start from the default template and picking a template replaces adjustments
+passed
+batch7 53116832857 success
