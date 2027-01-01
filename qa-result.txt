@@ -381,3 +381,116 @@ passed note-modal-refresh.spec.ts:66 editing an inbox note focuses the end of th
 passed note-modal-refresh.spec.ts:107 opening an untitled note is read-only and failed title saves keep the modal draft for retry
 failed
 batch4 53116832857 success
+Discovered 56
+passed note-navigation-scale.spec.ts:8 locate a late-page bound task in a collapsed group among 10k cards without changing navigation preferences
+failed note-nested-todos.spec.ts:6 saving a six-level note fills only the missing descendants and renders the entire chain
+step 59 Expect "not toBe"
+step 59 Evaluate
+step 59 Expect "not toBe"
+Error: expect(received).not.toBe(expected) // Object.is equality
+
+Expected: not "rgba(0, 0, 0, 0)"
+
+Call Log:
+- Timeout 8000ms exceeded while waiting on the predicate
+passed note-nested-todos.spec.ts:69 deleted task source shows a notice without leaving the task
+passed note-nested-todos.spec.ts:101 locate bound task under a completed directory then switch views freely
+passed note-shortcuts.spec.ts:5 notes shortcuts create notes beside and under directories
+passed note-task-binding-action.spec.ts:7 note task actions stay available without card-note conversion entries
+passed note-task-binding-action.spec.ts:153 note todo creation follows document saves: Enter
+passed note-task-binding-action.spec.ts:153 note todo creation follows document saves: continuous
+passed note-task-binding-action.spec.ts:153 note todo creation follows document saves: idle
+passed note-task-binding-action.spec.ts:153 note todo creation follows document saves: open
+passed note-task-binding-action.spec.ts:153 note todo creation follows document saves: ime
+passed note-task-binding-action.spec.ts:153 note todo creation follows document saves: blur
+passed note-task-binding-action.spec.ts:153 note todo creation follows document saves: leave
+passed note-task-binding-action.spec.ts:153 note todo creation follows document saves: switch
+passed note-task-binding-action.spec.ts:153 note todo creation follows document saves: batch
+passed note-task-binding-action.spec.ts:153 note todo creation follows document saves: close
+passed note-task-binding-action.spec.ts:153 note todo creation follows document saves: whitespace
+passed note-task-binding-action.spec.ts:321 confirming one empty bound todo preserves the rest of the note and caret (first)
+passed note-task-binding-action.spec.ts:321 confirming one empty bound todo preserves the rest of the note and caret (middle)
+passed note-task-binding-action.spec.ts:321 confirming one empty bound todo preserves the rest of the note and caret (only)
+passed note-trash.spec.ts:35 search locates a deleted note, restores it and protects it against stale purge
+passed note-trash.spec.ts:53 a stale trash confirmation cannot delete a restored note
+timedOut note-workbench.spec.ts:6 note favorites, properties, search, mentions and file round trip
+step 114 Evaluate
+step 112 Expect "toMatchObject"
+step 97 Click
+Test timeout of 60000ms exceeded.
+Error: locator.click: Target page, context or browser has been closed
+Call log:
+  - waiting for locator('.note-editor > header').getByRole('button', { name: '笔记管理' })
+    - locator resolved to <button type="button" aria-label="笔记管理" aria-expanded="false" data-card-editor-trigger="true">…</button>
+  - attempting click action
+    2 × waiting for element to be visible, enabled and stable
+      - element is visible, enabled and stable
+      - scrolling into view if needed
+      - done scrolling
+      - <button>×</button> from <aside class="nw-side nw-panel">…</aside> subtree intercepts pointer events
+    - retrying click action
+    - waiting 20ms
+    - waiting for element to be visible, enabled and stable
+
+failed note-workbench.spec.ts:218 favorites width and pin are independent across projects
+step 220 Click
+step 222 Fill "项目乙"
+step 223 Press "Enter"
+TimeoutError: locator.click: Timeout 30000ms exceeded.
+Call log:
+  - waiting for getByRole('button', { name: '笔记视图', exact: true })
+    - locator resolved to <button class="pinned-tag-view-button notes-view-button active">…</button>
+  - attempting click action
+    - waiting for element to be visible, enabled and stable
+  - element was detached from the DOM, retrying
+
+passed note-workbench.spec.ts:267 clearing the note project filter searches across visible projects
+passed note-workbench.spec.ts:317 Mac editing preserves the same seven property types as iOS
+passed notes-width.spec.ts:5 reload restores the selected child note, reading position and directory
+passed notes-width.spec.ts:39 notes sidebar remembers each project after dragging and reloading
+passed notes-width.spec.ts:69 sticky notes toolbar matches the custom panel background
+passed now-repeat.spec.ts:5 enabling recurrence from a query-backed Today card saves the rule before its instances
+failed now-repeat.spec.ts:92 pinned details are read-only and normal deletion affects only this occurrence
+step 124 Expect "toEqual"
+step 117 Evaluate
+step 124 Expect "toEqual"
+Error: expect(received).toEqual(expected) // deep equality
+
+- Expected  - 1
++ Received  + 1
+
+  Array [
+    true,
+-   "in_progress",
++   "deleted",
+  ]
+
+Call Log:
+- Timeout 8000ms exceeded while waiting on the predicate
+passed now-repeat.spec.ts:129 repeat configuration only commits on menu exit, including trigger toggle and outside click
+passed now-repeat.spec.ts:178 failed repeat commit leaves the task untouched and retry uses only the final settings
+passed now-repeat.spec.ts:214 rule status control confirms completion from in_progress and reopens without completing its occurrence
+passed now-repeat.spec.ts:214 rule status control confirms completion from staged and reopens without completing its occurrence
+passed now-repeat.spec.ts:214 rule status control confirms completion from abandoned and reopens without completing its occurrence
+passed now-view.spec.ts:7 Today persists through the protocol 2.1 outbox with legacy writes fenced
+passed now-view.spec.ts:61 Today displays project cards directly and persists inline edits
+passed now-view.spec.ts:108 Recommendation focus labels follow the session 正计时
+passed now-view.spec.ts:108 Recommendation focus labels follow the session 不计时
+passed now-view.spec.ts:138 Recommendations expose only Add to Today and Skip
+passed now-view.spec.ts:178 Today stays before Important and shows recent notes below suggestions
+passed now-view.spec.ts:191 recent notes form two columns below suggestions alongside a full-height task list
+passed now-view.spec.ts:220 Smart picks distinguish failed queries from older category-only responses
+passed now-view.spec.ts:245 Smart picks rotate, survive reload and respect extended skips
+passed now-view.spec.ts:313 Now separates review queues and keeps a persistent Today list
+passed now-view.spec.ts:423 clicking a recent note in the current project opens its detail over Today
+passed now-view.spec.ts:448 clicking a recent note from another project keeps Today open
+passed now-view.spec.ts:479 clicking a recent note that became deleted locates it in Data Management
+passed now-view.spec.ts:506 Today explains collapsed children and offers to locate the parent
+passed now-view.spec.ts:530 Today drag order persists and list actions share the lower icon row
+passed now-view.spec.ts:592 Today locates and selects a child outside the first page of a different project
+passed now-view.spec.ts:647 Recommendations stay stable during Today additions and removals
+passed now-view.spec.ts:693 Today restores the suggestion after repeated failed writes and accepts a retry
+passed now-view.spec.ts:725 Reminder center locates and selects a child outside the first page of a different project
+passed now-view.spec.ts:725 System reminder locates and selects a child outside the first page of a different project
+failed
+batch5 53116832857 success
