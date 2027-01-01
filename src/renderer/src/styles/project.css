@@ -1,0 +1,37 @@
+.project-manager-body { display: grid; gap: 11px; padding: 13px 15px 15px; overflow-y: auto; }
+.project-create-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.project-create-row input { min-width: 0; height: 32px; padding: 6px 9px; border: 1px solid transparent; border-radius: 10px; outline: none; color: #404249; background: #f1f2f4; font-size: 12px; }
+.project-create-row input:focus { border-color: #c5cae9; background: #fff; box-shadow: 0 0 0 3px rgba(103,119,198,.08); }
+.project-create-row .primary-button { min-width: 74px; padding: 6px 10px; border-radius: 9px; box-shadow: none; font-size: 11px; }
+.project-list { display: grid; gap: 6px; }
+.project-list-row { min-height: 39px; display: flex; align-items: center; gap: 7px; padding: 4px 6px; border: 1px solid #ebecef; border-radius: 11px; background: #fff; transition: border-color .14s, background .14s; }
+.project-list-row:has(.project-drag-handle:active) { border-color: #c9cee8; background: #f7f8fc; }
+.project-list-row.dragging { opacity: 1; }
+.project-drag-handle { width: 24px; flex: 0 0 auto; color: #a0a3aa; font-size: 14px; text-align: center; cursor: grab; user-select: none; }
+.project-drag-handle:active { cursor: grabbing; }
+.project-list-color { width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; }
+.project-list-row input { min-width: 0; height: 29px; flex: 1; padding: 5px 7px; border: 1px solid transparent; border-radius: 8px; outline: none; color: #4d5057; background: transparent; font-size: 11.5px; font-weight: 600; }
+.project-list-row input:hover:not(:disabled), .project-list-row input:focus { border-color: #e0e2e8; background: #f6f7f9; }
+.project-delete-button, .project-restore-button { flex: 0 0 auto; padding: 5px 8px; border: 0; border-radius: 8px; font-size: 10.5px; }
+.project-delete-button { color: #a1777b; background: transparent; }
+.project-delete-button:hover { color: #c24e58; background: #fff0f1; }
+.project-restore-button { color: #6376c2; background: #eef0f8; }
+.project-restore-button:hover { color: #4c62b6; background: #e4e7f4; }
+.project-list-row.deleted { border-color: #f2d9dc; background: #fff8f8; }
+.project-list-row.deleted .project-drag-handle, .project-list-row.deleted .project-list-color { opacity: .55; }
+.project-list-row.deleted input:disabled { color: #cf6069; text-decoration: line-through; opacity: 1; -webkit-text-fill-color: #cf6069; }
+.project-list-empty { padding: 24px; color: #a0a3aa; font-size: 12px; text-align: center; }
+
+.project-list-row { border-color: #e2e2df; background: #fbfbfa; }
+.project-list-row:has(.project-drag-handle:active) { border-color: #aaa; background: #f0f0ee; }
+.project-list-row input:hover:not(:disabled),
+.project-list-row input:focus { border-color: #d2d2cf; background: #f0f0ee; }
+.project-restore-button { color: #444; background: #e8e8e6; }
+.project-restore-button:hover { color: #111; background: #dcdcd9; }
+
+.project-list-row { border-color: #e2e2df; background: #fbfbfa; }
+.project-list-row:has(.project-drag-handle:active) { border-color: var(--control-border); background: var(--control-soft); }
+.project-list-row input:hover:not(:disabled),
+.project-list-row input:focus { border-color: var(--control-border); background: var(--control-soft); }
+.project-restore-button { color: var(--control-quiet); background: var(--control-soft); }
+.project-restore-button:hover { color: var(--control-primary-hover); background: var(--control-soft-hover); }

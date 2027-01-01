@@ -1,0 +1,33 @@
+Yishan Kanban Terms of Use
+
+Mac, iPhone and iPad · Version 1.1
+
+1. Use and licensing
+
+These terms are between you and the developer listed on the App Store. Please read them before using the app, especially the sections on backups, private space and liability. These terms and the privacy policy are available offline. Apple’s end user license agreement governs the software license for App Store downloads. These terms supplement that license.
+
+You retain your rights to your content. Use only content you are authorized to use, comply with applicable law and respect the rights of others. The app and its assets belong to their respective owners. Open source components remain subject to their own licenses.
+
+2. Purchases and tips
+
+Basic features are free. Mac Pro and mobile Pro are separate one-time purchases with no automatic renewal. Check the platform, features and price shown by Apple before confirming. Restore Pro on the corresponding platform with the original purchasing account. Tips are voluntary, repeatable and grant no features. Apple handles payments and refunds. Your statutory consumer rights remain in effect.
+
+3. Data and backups
+
+Workspaces are stored primarily on your device or in storage you choose. Export backups regularly, keep independent copies in a safe location and check them before migrating, restoring, permanently deleting data or enabling sync. Sync propagates edits and deletions and cannot replace a backup. You choose and manage third-party storage. The developer does not host that storage and cannot guarantee recovery of lost data.
+
+4. Private space and access risks
+
+Private space hides projects in the app. It does not encrypt the database, attachments or backups. Keep your password and security answers safe and never send them to the developer. Each workspace has its own password and two security questions. On Mac, iPhone or iPad, you can reset a forgotten password by answering both questions previously set for that workspace. Sync shares its private project list, question IDs and salted verifiers within that workspace. Unlocking applies only on the current device.
+
+Important: If you forget your password and cannot complete self-service verification, you may permanently lose the ability to unlock private space in the app. The developer offers no manual recovery of passwords or answers, assisted resets, verification bypass or unlocking service. A backup cannot substitute for verification.
+
+5. Limits of liability
+
+The developer takes reasonable measures to protect data but cannot guarantee uninterrupted or error-free operation. Device damage or loss, accidental deletion, lost credentials, third-party storage failures and events beyond reasonable control may cause data loss. Preserve original files and existing backups before attempting recovery.
+
+Important: To the extent permitted by law, the developer is not liable for loss of access, data loss or related indirect losses caused entirely by circumstances for which the developer is not responsible, such as forgetting your password and being unable to complete verification. Each party remains responsible under applicable law for its own fault. These terms do not exclude or limit liability for personal injury, property loss caused by intent or gross negligence, or any other liability that cannot legally be excluded or limited.
+
+6. Changes and contact
+
+We will highlight material changes in the app and ask you to confirm them again. The version and time of acceptance are stored locally. For help or an explanation of these terms, use the support link on the App Store product page.

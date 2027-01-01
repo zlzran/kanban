@@ -1,0 +1,21 @@
+.legal-welcome { height: 100vh; overflow: auto; color: #203830; background: #f6f8f6; font: 15px/1.55 system-ui,sans-serif; }
+body:has(.legal-welcome) { min-width: 0; }
+.legal-welcome section { max-width: 800px; padding: 26px clamp(16px, 5vw, 36px); margin: auto; }
+.legal-welcome footer { flex-wrap: wrap; gap: 10px; }
+.legal-welcome :is(header,footer) { display: flex; justify-content: space-between; align-items: center; }
+.legal-welcome h1 { font-size: 25px; line-height: 1.25; margin: 14px 0; }
+.legal-welcome aside { padding: 12px 14px; border-left: 3px solid #c08838; background: #c0883815; font-weight: 600; }
+.legal-welcome label { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; margin: 22px 0; }
+.legal-welcome input { width: 18px; height: 18px; flex-shrink: 0; margin-top: 3px; accent-color: #127365; }
+.legal-welcome button { color: inherit; background: transparent; padding: 8px 14px; border: 1px solid #84968d80; border-radius: 9px; font: inherit; cursor: pointer; }
+.legal-welcome footer button:last-child { background: #106c60; color: white; }
+.legal-welcome button:disabled { opacity: .48; cursor: default; }
+.legal-welcome :focus-visible { outline: 2px solid #419d90; outline-offset: 2px; }
+.legal-document div { overflow-wrap: anywhere; }
+.legal-document p { margin: 0 0 12px; }
+.legal-welcome .legal-document { margin: 12px 0; }
+.legal-welcome .legal-document summary { font-weight: 550; }
+.legal-welcome .legal-document div { background: #859a9412; font-size: 14px; padding: 14px; margin-top: 8px; }
+@media (prefers-color-scheme: dark) {
+  .legal-welcome { background: #19231f; color: #eef5f2; color-scheme: dark; }
+}

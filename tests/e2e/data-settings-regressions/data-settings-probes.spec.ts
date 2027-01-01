@@ -1,0 +1,45 @@
+import { test, expect } from '../fixtures'
+test.use({ freeEdition: false })
+test('reject blank S3 secret', async ({ mainPage: p }) => {
+  await p.getByRole('button',{name:'设置',exact:true}).click()
+  await p.getByRole('button', { name: '工作空间', exact: true }).click()
+  await p.getByLabel('存储桶',{exact:true}).fill('fixture')
+  await p.getByLabel('Access Key ID').fill('fixture')
+  await p.getByLabel('Secret Access Key').fill('   ')
+  expect(await p.getByRole('button',{name:'连接对象存储'}).isDisabled()).toBe(true)
+})
+test('cloud errors and stale responses', async ({ mainPage: p, electronApp }) => {
+  await electronApp.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('sync:get-connection')
+    ipcMain.handle('sync:get-connection', () => ({ configured: true, provider: 's3', location: 's3://test' }))
+    let n = 0
+    ipcMain.removeHandler('sync:list-remote-workspaces')
+    ipcMain.handle('sync:list-remote-workspaces', async () => {
+      const k = ++n
+      if (k === 1) throw Error('offline')
+      if (k === 2) await new Promise<void>(resolve => ipcMain.once('probe:release', () => resolve()))
+      return [{workspaceId:'fixture'+k,name:'版本'+k,updatedAt:new Date().toISOString()}]
+    })
+    ipcMain.removeHandler('sync:delete-remote-workspace')
+    ipcMain.handle('sync:delete-remote-workspace', () => { throw Error('denied') })
+  })
+  await p.getByRole('button',{name:'设置',exact:true}).click()
+  const open = p.getByRole('button',{name:'从云端导入',exact:true})
+  await open.click()
+  const popover = p.locator('.remote-workspace-import-popover')
+  await expect(popover.getByRole('alert')).toContainText('无法读取')
+  expect.soft(await popover.innerText(),'loading must stop on error').not.toContain('正在读取')
+  await popover.getByRole('button', { name: '重试' }).click()
+  await expect(popover).toContainText('正在读取')
+  await p.keyboard.press('Escape')
+  await open.click()
+  await expect(popover).toContainText('版本3')
+  await electronApp.evaluate(({ipcMain}) => { ipcMain.emit('probe:release') })
+  await p.waitForTimeout(500)
+  expect.soft(await popover.innerText(),'newest request wins').toContain('版本3')
+  await popover.locator('.danger').click()
+  const modal = p.locator('.remote-workspace-delete-dialog')
+  await modal.locator('.danger').click()
+  await expect(modal.getByRole('alert')).toContainText('无法删除云端空间')
+  expect.soft(await modal.innerText(),'error must appear in open modal').toContain('无法删除云端空间')
+})

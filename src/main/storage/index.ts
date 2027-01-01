@@ -1,0 +1,16 @@
+
+export { queueLocalPreference } from './localPreferenceQueue'
+export { attachManagedNotes, locateInactiveNote } from './managedNotes'
+export { loadNoteHomeIds } from './noteHome'
+export { loadNotePath, loadNoteOutlinePage } from './noteOutline'
+// Public storage facade. Old import `import { … } from './storage'` keeps
+// working because TS/node resolve this `storage/index.ts` for the directory.
+
+export { WorkspaceUpgradeCancelled, configureWorkspacePreparation, initializeStorage, closeStorage, createWorkspace, createWorkspaceAt, createRemoteWorkspaceShell, switchWorkspace, renameWorkspace, deleteWorkspace, importWorkspace, importWorkspaceBackup, exportCurrentWorkspace, suggestedBackupName, getDatabaseInfo, getWorkspaceSyncIdentities, saveNoteImage, resolveNoteImage } from './databaseManager'
+export { assignGlobalFocusRecord, cardHasActiveSourceNote, completeFocusSession, createBoard, createCards, createProject, createTag, loadBoundTaskIdsForNote, loadNoteBlockFolds, saveNoteBlockFolds, loadNotesOutlineFolds, saveNotesOutlineFolds, loadRecentNoteReferences, saveRecentNoteReferences, permanentlyDelete, patchAppSetting, patchBoard, patchDisplaySettings, patchInboxSettings, patchImportantSettings, patchPageFilterSettings, patchPageFocusTarget, patchProject, patchTag, patchTagViewSettings, recordFocusCredit, restoreEntity, saveCardContent, saveNoteBlockDocument, saveProjectLifecycle, syncTaskSourceNote, saveCardPositions, saveFocusState, saveNavigationState, savePageNavigation, saveVisitHistory } from './writer'
+export { loadBoardCardPage, loadBoardStatistics, loadCalendarCards, loadCardChildren, loadCardContext, loadCardEntities, loadCardExecutionContext, loadCardExecutionContexts, loadCardHierarchyStatistics, loadCardHierarchySummary, loadCardKernelMutationMetadata, loadBatchTaskTargets, loadCardReferences, loadDataManagementPage, loadEntityBacklinks, loadFocusStatistics, loadGlobalFocusStatistics, loadImportantCards, loadInitialBoardState, loadKanbanRecordVersion, loadNoteDocument, loadNoteTaskGroupCards, loadNowCards, loadOverdueCards, loadPermanentDeletionImpact, loadProjectBoardShells, loadProjectRecordVersion, loadProjectStatusCards, loadScheduleCards, loadStartupState, loadTagCardCount, loadTagCards, loadTagRecordVersion, loadTaskStatistics, loadWorkspaceSummary, resolveReferenceTarget, searchFocusAllocationTargets, searchWorkspace } from './reader'
+export type { CardKernelMutationMetadata } from './reader'
+export { loadSyncConflicts, loadSyncStatus, resolveSyncConflict } from './syncManagement'
+export { captureCurrentNoteVersion, deleteNoteVersion, loadNoteVersions, restoreNoteVersion, setNoteVersionPinned } from './noteVersions'
+export { archiveHabit, createHabit, deleteHabit, loadHabitPage, loadHabitRecordVersion, loadHabitStatistics, setHabitCheckin, updateHabit } from './habits'
+export { canDelayReminder, loadUpcomingReminders, cancelInactivePendingReminders, clearReminderActivity, loadCardReminderSettings, loadDuePendingReminders, loadNextPendingReminder, loadPendingReminders, loadReminderActivity, markMissedPendingReminders, markReminderActivityRead, markReminderDelivered, reconcileCardReminders, reconcileCurrentCardReminders, saveCardReminderSettings } from './reminders'

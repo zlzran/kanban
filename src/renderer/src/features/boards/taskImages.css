@@ -1,0 +1,12 @@
+.task-photo-editor { display: grid; min-width: 0; gap: 2px; }
+.task-photo-editor textarea { min-width: 0; }
+.task-photo-thumb { display: block; width: 100%; padding: 0; background: transparent; border: 0; cursor: zoom-in; }
+.task-photo-thumb img, .task-body-photo { display: block; max-width: 100%; max-height: 80px; object-fit: contain; border-radius: 6px; cursor: zoom-in; }
+.task-photo-thumb img, .expanded .task-body-photo { max-height: 210px; }
+.task-photo-viewer { width: 85vw; height: 84vh; padding: 0; border: 0; border-radius: 14px; background: #191a1b; color: white; }
+.task-photo-viewer::backdrop { background: rgb(0 0 0 / 55%); }
+.task-photo-viewer header { display: flex; justify-content: center; height: 48px; align-items: center; gap: 10px; }
+.task-photo-viewer header button { color: inherit; background: transparent; padding: 6px 12px; border-radius: 6px; }
+.task-photo-viewer header button:hover { background: #ffffff26; }
+.task-photo-viewer > div { overflow: auto; height: calc(100% - 48px); display: grid; grid-template-columns: 100%; grid-template-rows: 100%; }
+.task-photo-viewer img { display: block; max-width: none; object-fit: contain; margin: auto; }

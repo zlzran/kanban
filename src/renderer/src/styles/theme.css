@@ -1,0 +1,282 @@
+/* Shared theme contract for every board-like surface, including aggregate pages. */
+:root {
+  --app-button-color: var(--control-quiet);
+  --app-button-bg: var(--control-soft);
+  --app-button-hover-bg: var(--control-soft-hover);
+}
+
+button { font-family: inherit; transition: color var(--motion-fast) var(--ease-standard), var(--control-transition); }
+button:focus-visible { outline: var(--control-outline); outline-offset: 2px; }
+:where(.primary-button, .secondary-button, .database-actions button, .workspace-create-popover footer button,
+  .app-dialog-popover-actions button, .data-restore-button, .data-delete-button,
+  .data-restore-popover-actions button, .data-delete-popover-actions button, .theme-actions button) {
+  min-height: var(--app-button-height);
+  border-radius: var(--app-button-radius);
+  font-size: var(--font-control);
+}
+
+:where(.themed-board-surface, .add-board) {
+  border-radius: var(--radius-lg);
+}
+
+:where(.themed-card-surface) {
+  border-radius: var(--radius-md);
+}
+
+.surface-preview-enabled .themed-board-surface:not(.drag-target):not(.card-drop-target) {
+  border-color: transparent;
+  background: var(--preview-board-surface);
+  box-shadow: none;
+}
+
+/* Current page focus must stay visible after the surface-preview rules above. */
+.surface-preview-enabled.selection-default-theme .themed-board-surface.current-page-focus:not(.drag-target):not(.card-drop-target) {
+  border-color: color-mix(in srgb, var(--primary) 18%, var(--border));
+  background: var(--preview-board-surface);
+  box-shadow: 0 6px 18px rgba(35,37,42,.055);
+}
+
+.surface-preview-enabled.selection-default-theme .card-item.current-page-focus:not(.drag-target),
+.surface-preview-enabled.selection-default-theme .card-item.embedded-child.current-page-focus {
+  background: #e5ecea;
+  box-shadow: none;
+}
+
+/*
+ * Floating menus may be portaled directly under <body>, outside the surface
+ * that originally supplied their background. Keep the shared menu contract
+ * opaque and self-contained so a newly added menu cannot accidentally become
+ * transparent (including under Apple Glass). Components may still specialize
+ * spacing and dimensions, but should not need to recreate the surface layer.
+ */
+.viewport-context-menu {
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.app-floating-menu {
+  font-size: var(--floating-menu-font-size) !important;
+  border: 1px solid var(--control-border, var(--border-control));
+  border-radius: var(--radius-menu);
+  color: var(--text-primary);
+  background: #fff !important;
+  background: rgb(from var(--surface-panel) r g b) !important;
+  box-shadow: var(--shadow-menu);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Portal menus share a viewport-level layer so page containers and the sidebar cannot cover them. */
+.app-floating-menu.app-floating-menu-portal,
+body > .app-floating-menu {
+  position: fixed;
+  z-index: 1000;
+}
+
+.app-floating-menu :where(button, input, select, textarea, label, strong, p, small) {
+  font-size: inherit !important;
+}
+
+/* Every hover-only hint uses this single typography contract. */
+.global-hover-tooltip {
+  font-family: var(--hover-tooltip-font-family) !important;
+  font-size: var(--hover-tooltip-font-size) !important;
+  font-style: normal !important;
+  font-weight: var(--hover-tooltip-font-weight) !important;
+  font-synthesis: none;
+  letter-spacing: var(--hover-tooltip-letter-spacing) !important;
+  line-height: var(--hover-tooltip-line-height) !important;
+}
+
+/* Keep selection latched above surface previews and Apple-glass hover rules. */
+.surface-preview-enabled.selection-default-theme .card-item.current-page-focus:not(.embedded-child):not(.drag-target),
+.surface-preview-enabled.selection-default-theme .card-item.current-page-focus:not(.embedded-child):not(.drag-target):hover {
+  border-color: transparent;
+  background: #e5ecea;
+  box-shadow: none;
+}
+.surface-preview-enabled.selection-default-theme .card-item.embedded-child.current-page-focus:not(.drag-target),
+.surface-preview-enabled.selection-default-theme .card-item.embedded-child.current-page-focus:not(.drag-target):hover {
+  background: #e5ecea;
+  box-shadow: none;
+}
+
+/* Unified control palette: controls follow the active app/theme color unless
+   their meaning is explicitly destructive, disabled, or intentionally muted. */
+:root {
+  --control-primary: var(--primary);
+  --control-primary-hover: var(--primary-hover, var(--primary));
+  --control-soft: color-mix(in srgb, var(--control-primary) 11%, var(--surface-panel));
+  --control-soft-hover: color-mix(in srgb, var(--control-primary) 18%, var(--surface-panel));
+  --control-quiet: color-mix(in srgb, var(--control-primary) 72%, var(--text-secondary));
+  --control-border: color-mix(in srgb, var(--control-primary) 30%, var(--border));
+  --control-focus-ring: color-mix(in srgb, var(--control-primary) 17%, transparent);
+}
+
+:is(
+  .primary-button,
+  .assignment-confirm,
+  .due-popover-actions button.confirm,
+  .board-action-confirm-buttons button.confirm,
+  .app-dialog-popover-actions button.confirm,
+  .project-location-banner button:not(.secondary)
+) {
+  border-color: var(--control-primary) !important;
+  color: #fff !important;
+  background: var(--control-primary) !important;
+}
+
+:is(
+  .primary-button,
+  .assignment-confirm,
+  .due-popover-actions button.confirm,
+  .board-action-confirm-buttons button.confirm,
+  .app-dialog-popover-actions button.confirm,
+  .project-location-banner button:not(.secondary)
+):hover {
+  border-color: var(--control-primary-hover) !important;
+  background: var(--control-primary-hover) !important;
+}
+
+.project-location-banner button.secondary {
+  border-color: var(--control-border) !important;
+  color: var(--control-primary-hover) !important;
+  background: var(--control-soft) !important;
+}
+
+.project-location-banner button.secondary:hover {
+  background: var(--control-soft-hover) !important;
+}
+
+:is(
+  .secondary-button,
+  .database-actions button:not(.danger),
+  .workspace-create-popover footer button:not(.danger),
+  .theme-actions button:not(.danger),
+  .data-restore-button,
+  .data-restore-popover-actions button:not(.danger),
+  .app-dialog-popover-actions button:not(.confirm):not(.danger),
+  .board-action-confirm-buttons button:not(.confirm):not(.danger)
+) {
+  border-color: var(--control-border) !important;
+  color: var(--control-quiet) !important;
+  background: var(--control-soft) !important;
+}
+
+:is(
+  .secondary-button,
+  .database-actions button:not(.danger),
+  .workspace-create-popover footer button:not(.danger),
+  .theme-actions button:not(.danger),
+  .data-restore-button,
+  .data-restore-popover-actions button:not(.danger),
+  .app-dialog-popover-actions button:not(.confirm):not(.danger),
+  .board-action-confirm-buttons button:not(.confirm):not(.danger)
+):hover {
+  color: var(--control-primary-hover) !important;
+  background: var(--control-soft-hover) !important;
+}
+
+:is(
+  .icon-button:not(.danger),
+  .card-action-button:not(.due-button):not(.danger),
+  .board-display-button,
+  .overdue-display-button,
+  .boards-overflow-button,
+  .board-card-overflow-button,
+  .merge-repeats-button,
+  .calendar-toolbar button:not(.danger):not(.overdue-flag-filter),
+  .search-locate-button
+) {
+  color: var(--control-quiet) !important;
+}
+
+:is(
+  .icon-button:not(.danger),
+  .card-action-button:not(.danger):not(.due-button):not(.focus-action, .now-remove-action),
+  .board-display-button,
+  .overdue-display-button,
+  .boards-overflow-button,
+  .board-card-overflow-button,
+  .merge-repeats-button,
+  .calendar-toolbar button:not(.danger):not(.overdue-flag-filter),
+  .search-locate-button
+):hover,
+:is(.board-display-button, .overdue-display-button, .merge-repeats-button).active,
+.merge-repeats-button.selected {
+  border-color: var(--control-border) !important;
+  color: var(--control-primary-hover) !important;
+  background: var(--control-soft-hover) !important;
+}
+
+:is(
+  .settings-tabs button,
+  .brand-mark,
+  .nav-button,
+  .settings-button,
+  .project-tab,
+  .calendar-range-switch > button
+).active {
+  color: var(--control-primary-hover) !important;
+  background: var(--control-soft-hover) !important;
+}
+
+:is(input, select, textarea):focus {
+  border-color: var(--control-border) !important;
+  box-shadow: var(--focus-ring) !important;
+}
+
+:is(input[type='checkbox'], input[type='radio'], input[type='range']) { accent-color: var(--control-primary) !important; }
+
+:is(
+  .switch-control.active,
+  .repeat-weekdays button.selected,
+  .repeat-month-days button.selected,
+  .board-layout-tuner > footer button.primary,
+  .workspace-create-popover footer button.confirm,
+  .tag-tree-editor button.confirm,
+  .themed-picker-days button.selected,
+  .themed-picker-popover > footer button.confirm,
+  .data-restore-popover-actions button.confirm
+) {
+  border-color: var(--control-primary) !important;
+  color: #fff !important;
+  background: var(--control-primary) !important;
+}
+
+:is(
+  .repeat-weekdays button.selected,
+  .repeat-month-days button.selected,
+  .board-layout-tuner > footer button.primary,
+  .workspace-create-popover footer button.confirm,
+  .tag-tree-editor button.confirm,
+  .themed-picker-days button.selected,
+  .themed-picker-popover > footer button.confirm,
+  .data-restore-popover-actions button.confirm
+):hover {
+  border-color: var(--control-primary-hover) !important;
+  background: var(--control-primary-hover) !important;
+}
+
+:is(
+  .brand-mark,
+  .nav-button,
+  .main-view-button,
+  .pinned-tag-view-button,
+  .tag-view-button,
+  .themed-picker-popover > header button,
+  .themed-picker-popover > footer button:not(.confirm)
+):hover {
+  color: var(--control-primary-hover) !important;
+  background: var(--control-soft-hover) !important;
+}
+
+:is(button, input, select, textarea):disabled,
+button[aria-disabled='true'] {
+  filter: saturate(.35);
+  opacity: var(--control-disabled-opacity);
+  cursor: not-allowed;
+}

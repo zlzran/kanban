@@ -1,0 +1,70 @@
+name: Windows desktop isolated regression
+on:
+  push:
+    branches: [qa/windows-ui-gXMGq3]
+    paths-ignore: ['qa-result.txt']
+permissions:
+  contents: write
+jobs:
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Save status to the isolated test branch
+        shell: pwsh
+        env:
+          PUSH_KEY: ${{ github.token }}
+        run: |
+          git config user.name "Windows UI regression"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          "Started $env:GITHUB_RUN_ID $env:GITHUB_SHA" | Set-Content qa-result.txt -Encoding utf8
+          git add qa-result.txt
+          git commit -m "Record Windows test start"
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:PUSH_KEY"))
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/qa/windows-ui-gXMGq3
+        continue-on-error: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: kernel/go.mod
+          cache: false
+      - name: Build and test
+        shell: pwsh
+        env:
+          PLAYWRIGHT_HTML_OPEN: never
+        run: |
+          function Run-Step([string]$cmd) {
+            Add-Content qa-result.txt $cmd
+            cmd /c "$cmd 2>&1" | Tee-Object -FilePath output.txt
+            $rc = $LASTEXITCODE
+            if ($rc -ne 0) {
+              Get-Content output.txt -Tail 100 | Add-Content qa-result.txt
+              throw "Exit $rc"
+            }
+          }
+          Run-Step 'npm ci --no-audit --no-fund'
+          Run-Step 'node scripts/build-windows-kernel.mjs'
+          Run-Step 'npx --no-install electron-vite build'
+          Run-Step 'npx --no-install playwright test --workers=1 --retries=0 --reporter=dot,html,./qa-reporter.cjs'
+      - if: always()
+        shell: pwsh
+        env:
+          PUSH_KEY: ${{ github.token }}
+        run: |
+          "Finished $env:GITHUB_RUN_ID ${{ job.status }}" | Add-Content qa-result.txt
+          git add qa-result.txt
+          git commit -m "Record Windows test summary"
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:PUSH_KEY"))
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/qa/windows-ui-gXMGq3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-ui-report
+          path: playwright-report/
+          retention-days: 3
+          if-no-files-found: ignore

@@ -1,0 +1,1 @@
+export { normalizeShortcuts } from './theme'

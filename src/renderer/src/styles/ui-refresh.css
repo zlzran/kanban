@@ -1,0 +1,1313 @@
+/*
+ * Core application surfaces.
+ *
+ * This layer intentionally follows feature CSS: it aligns the visual language
+ * of the shell, navigation, kanbans, and cards without changing their layout
+ * contracts or interaction behavior.
+ */
+
+/* App shell and navigation */
+.app-shell.selection-default-theme .workspace {
+  --preview-project-surface: #f8f9fa;
+  --preview-board-surface: #eff0f2;
+  --preview-card-surface: #fff;
+  --preview-card-hover-surface: #fafbfd;
+}
+
+.app-shell {
+  color: var(--text-primary);
+  background: var(--surface-app);
+}
+
+.sidebar {
+  border-right-color: var(--border-subtle);
+  background: color-mix(in srgb, var(--surface-panel) 94%, transparent);
+}
+
+:is(.brand-mark, .nav-button) {
+  border-radius: var(--radius-lg);
+  color: var(--text-secondary);
+  transition: color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
+}
+
+:is(.brand-mark, .nav-button):hover {
+  color: var(--control-primary-hover);
+  background: var(--control-soft);
+}
+
+:is(.brand-mark, .nav-button).active {
+  color: var(--control-primary-hover);
+  background: var(--control-soft-hover);
+}
+
+:is(.brand-mark, .nav-button):active {
+  transform: scale(.96);
+}
+
+.app-bottom-bar {
+  border-top-color: var(--border-subtle);
+  background: color-mix(in srgb, var(--surface-panel) 94%, transparent);
+}
+
+.settings-tabs button {
+  min-height: var(--control-height-md);
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+}
+
+.settings-tabs button:hover {
+  color: var(--text-primary);
+  background: var(--surface-subtle);
+}
+
+.settings-tabs button.active {
+  color: var(--control-primary-hover);
+  background: var(--control-soft-hover);
+}
+
+.settings-row {
+  border-bottom-color: var(--border-subtle);
+}
+
+.settings-row strong {
+  color: var(--text-primary);
+}
+
+.settings-row span,
+.settings-row .settings-value {
+  color: var(--text-secondary);
+}
+
+.settings-section-label {
+  border-bottom-color: var(--border-subtle);
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+}
+
+/* Project and view navigation */
+.project-bar {
+  align-items: center;
+}
+
+.project-tabs {
+  gap: 2px;
+}
+
+.project-tab,
+.project-tab-measure {
+  min-height: var(--control-height-sm);
+  gap: 4px;
+  padding: 1px 5px;
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+  transition: color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard);
+}
+
+:is(.project-tab, .project-tab-measure) > .project-tab-dot {
+  width: 7px;
+  height: 7px;
+  flex-basis: 7px;
+}
+
+:is(.project-tab, .project-tab-measure) > .project-tab-title {
+  max-width: 120px;
+}
+
+.project-add-inline {
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+}
+
+.project-overflow-button {
+  min-width: 52px;
+  height: var(--control-height-sm);
+  gap: 5px;
+  padding-inline: 6px;
+}
+
+.project-tab:hover {
+  color: var(--text-primary);
+  background: var(--surface-subtle);
+}
+
+.project-tab.active {
+  color: var(--control-primary-hover);
+  background: var(--control-soft);
+}
+
+:is(.project-tab, .project-tab-measure):not(.active) { font-weight: 500; }
+
+.project-add-inline,
+.add-project-button {
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+}
+
+.project-add-inline:hover,
+.add-project-button:hover,
+.add-project-button.active {
+  color: var(--control-primary-hover);
+  background: var(--control-soft-hover);
+}
+
+.project-info-bar {
+  margin-bottom: var(--space-2);
+}
+
+:is(.main-view-button, .pinned-tag-view-button, .tag-view-button) {
+  min-height: var(--control-height-sm);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  transition: color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard);
+}
+
+:is(.main-view-button, .pinned-tag-view-button, .tag-view-button):hover {
+  color: var(--control-primary-hover);
+  background: var(--control-soft);
+}
+
+:is(.main-view-button, .pinned-tag-view-button, .tag-view-button).active {
+  color: var(--control-primary-hover);
+  background: var(--control-soft-hover);
+  font-weight: 650;
+}
+
+/* Kanban hierarchy */
+.boards-row {
+  gap: var(--board-gap, var(--space-3));
+}
+
+.board-column {
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-lg) !important;
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-panel);
+  overflow: visible;
+  transition: border-color var(--motion-normal) var(--ease-standard), background-color var(--motion-normal) var(--ease-standard), box-shadow var(--motion-normal) var(--ease-standard);
+}
+
+.board-column:not(.current-page-focus):not(.drag-target):not(.card-drop-target):hover {
+  border-color: var(--control-border);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+
+.board-header {
+  min-height: var(--layout-board-header-height, 42px);
+  padding-inline: var(--space-3);
+  border-bottom-color: color-mix(in srgb, var(--border-subtle) 72%, transparent);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+
+.board-title {
+  color: var(--text-primary);
+  font-size: var(--font-section);
+  font-weight: 700;
+  letter-spacing: -.01em;
+}
+
+.board-count {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.cards-list {
+  gap: var(--layout-card-gap, var(--task-gap));
+  padding: var(--layout-card-inset, var(--space-2));
+}
+
+.add-card {
+  min-height: var(--control-height-lg);
+  border-color: color-mix(in srgb, var(--border-subtle) 78%, transparent);
+  border-radius: var(--task-radius) !important;
+  color: var(--text-secondary);
+}
+
+.add-card:hover {
+  border-color: var(--control-border);
+  color: var(--control-primary-hover);
+  background: var(--control-soft);
+}
+
+.add-board {
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-lg) !important;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--surface-panel) 68%, transparent);
+}
+
+/* Task cards */
+.card-item:not(.embedded-child) {
+  border-color: transparent;
+  border-radius: var(--task-radius) !important;
+  background: var(--card-surface);
+  box-shadow: none;
+  transition: border-color var(--motion-normal) var(--ease-standard), background-color var(--motion-normal) var(--ease-standard), box-shadow var(--motion-normal) var(--ease-standard), opacity var(--motion-normal) var(--ease-standard);
+}
+
+/* Keep explicit theme brightness and selection treatments intact. */
+.selection-default-theme :is(.cards-list, .now-board-list) .card-item:not(.embedded-child):not(.current-page-focus):not(.drag-target):not(.focusing) {
+  background: color-mix(in srgb, var(--preview-card-surface) 48%, transparent);
+  &:hover { background: var(--preview-card-surface); }
+}
+
+.card-item:not(.embedded-child):not(.current-page-focus):not(.drag-target):not(.focusing):hover {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.card-item.status-done > .card-main-row .card-inline-display.title {
+  color: var(--text-secondary);
+}
+
+.card-item .due-button:is(.time-start, .time-due, .time-started, .time-overdue):not(:hover, :focus-visible, .active) {
+  background: transparent;
+  font-variant-numeric: tabular-nums;
+}
+
+.card-item.embedded-child {
+  border-radius: var(--radius-sm);
+}
+
+.card-item.embedded-child:hover {
+  background: var(--control-soft);
+}
+
+.card-inline-display.title {
+  color: var(--text-primary);
+  font-size: var(--font-body);
+  letter-spacing: -.005em;
+}
+
+.card-inline-display.content {
+  color: var(--text-secondary);
+  font-size: var(--font-control);
+}
+
+.card-meta {
+  color: var(--text-secondary);
+}
+
+.card-action-button {
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  transition: color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard);
+}
+
+.card-action-button:hover {
+  color: var(--control-primary-hover);
+  background: var(--control-soft-hover);
+}
+
+.card-inline-input {
+  border-color: var(--control-border);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  background: var(--surface-panel);
+  box-shadow: var(--focus-ring);
+}
+
+.card-inline-input.content,
+.card-inline-input.content:hover,
+.card-inline-input.content:focus {
+  border-color: var(--control-border);
+  color: var(--text-primary);
+  background: var(--surface-panel);
+  box-shadow: var(--focus-ring);
+}
+
+/* Full-width list surfaces keep their existing flat content model. */
+:is(.inbox-view, .important-view, .overdue-view, .schedule-timeline-view) {
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-panel);
+}
+
+/* Schedule rows intentionally remain flat, per the product contract. */
+.schedule-agenda-card .card-item,
+.schedule-timeline-card .card-item {
+  border-radius: 0 !important;
+}
+
+/* Dialogs and transient surfaces */
+.modal-backdrop {
+  background: color-mix(in srgb, #18201e 24%, transparent);
+  backdrop-filter: blur(2px);
+  animation-duration: var(--motion-normal);
+}
+
+:is(.card-modal, .board-modal, .board-settings-modal, .project-manager-modal, .card-info-modal) {
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-xl);
+  color: var(--text-primary);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-dialog);
+}
+
+:is(.card-modal, .board-modal, .board-settings-modal, .project-manager-modal) > header {
+  min-height: 46px;
+  padding-inline: var(--space-4);
+  border-bottom-color: var(--border-subtle);
+  background: var(--surface-panel);
+}
+
+:is(.card-modal, .board-modal, .board-settings-modal, .project-manager-modal) h2 {
+  color: var(--text-primary);
+  font-size: var(--font-title);
+  font-weight: 680;
+}
+
+.modal-body {
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+
+.modal-body label {
+  color: var(--text-secondary);
+  font-size: var(--font-control);
+}
+
+:is(.filter-popover, .tag-view-popover, .project-info-popover, .due-popover, .app-dialog-popover, .search-filter-popover, .search-content-popover) {
+  border-color: var(--border-control);
+  border-radius: var(--radius-menu);
+  color: var(--text-primary);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-menu);
+}
+
+:is(.filter-popover, .tag-view-popover, .project-info-popover, .due-popover, .app-dialog-popover) :is(p, label, small) {
+  color: var(--text-secondary);
+}
+
+/* Search */
+.search-modal {
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-xl);
+  color: var(--text-primary);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-dialog);
+}
+
+.search-input-row {
+  min-height: 58px;
+  padding-inline: var(--space-4);
+}
+
+.search-input-row .search-icon {
+  color: var(--text-secondary);
+}
+
+.search-input-row input {
+  color: var(--text-primary);
+}
+
+.search-filter-row {
+  gap: var(--space-2);
+  padding-inline: var(--space-3);
+  border-bottom-color: var(--border-subtle);
+}
+
+.search-filter-button {
+  min-height: var(--control-height-md);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+}
+
+.search-filter-button:hover {
+  color: var(--control-primary-hover);
+  background: var(--control-soft);
+}
+
+.search-filter-button.selected {
+  color: var(--control-primary-hover);
+  background: var(--control-soft-hover);
+}
+
+.search-results-header {
+  border-bottom-color: var(--border-subtle);
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+}
+
+.search-result-row {
+  border-bottom-color: color-mix(in srgb, var(--border-subtle) 72%, transparent);
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+
+.search-result-row:hover {
+  background: var(--control-soft);
+}
+
+.search-result-row strong {
+  color: var(--text-primary);
+}
+
+.search-result-row p,
+.search-content-preview,
+.search-updated-at,
+.search-result-count {
+  color: var(--text-secondary);
+}
+
+.search-modal > footer {
+  border-top-color: var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.search-modal > footer button {
+  border-radius: var(--radius-control);
+  color: var(--control-quiet);
+  background: var(--control-soft);
+}
+
+.search-modal > footer button:hover {
+  color: var(--control-primary-hover);
+  background: var(--control-soft-hover);
+}
+
+/* Statistics */
+.statistics-page {
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--board-surface);
+  box-shadow: var(--shadow-panel);
+}
+
+.statistics-card {
+  padding: var(--space-4);
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--surface-panel);
+}
+
+.statistics-card > header > span {
+  color: var(--text-primary);
+  font-size: var(--font-section);
+  font-weight: 680;
+}
+
+.statistics-card > header > small {
+  color: var(--text-secondary);
+  font-size: var(--font-caption);
+}
+
+.statistics-metric {
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 70%, transparent);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.statistics-metric strong {
+  color: var(--text-primary);
+}
+
+.statistics-metric span {
+  color: var(--text-secondary);
+  font-size: var(--font-control);
+  min-height: 1.3em;
+}
+
+/* Habits */
+.habit-toolbar button {
+  min-height: var(--control-height-md);
+  border-radius: var(--radius-control);
+  color: var(--control-quiet);
+  background: var(--control-soft);
+}
+
+.habit-toolbar button:hover {
+  color: var(--control-primary-hover);
+  background: var(--control-soft-hover);
+}
+
+.habit-editor {
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-panel);
+}
+
+.habit-grid {
+  overflow: clip;
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-panel);
+}
+
+.habit-grid > header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+}
+
+.habit-row {
+  border-bottom-color: var(--border-subtle);
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+
+.habit-row:hover {
+  background: color-mix(in srgb, var(--control-soft) 48%, transparent);
+}
+
+/* Notes: style only the workspace chrome and editor controls. The block
+   document itself remains owned by the note editor theme contract. */
+.notes-workspace {
+  position: relative;
+  --outline-size: min(50%, var(--outline-width, clamp(190px, 17vw, 232px)));
+  grid-template-columns: var(--outline-size) minmax(0, 1fr);
+  border-radius: var(--radius-lg);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-panel);
+}
+
+.notes-outline-resizer {
+  position: absolute; inset-block: 0; left: var(--outline-size); transform: translateX(-50%);
+  width: 8px; z-index: 6; cursor: col-resize; touch-action: none; user-select: none;
+}
+.notes-workspace.outline-hidden { grid-template-columns: 36px minmax(0, 1fr); }
+.notes-workspace.outline-hidden .notes-sidebar { visibility: hidden; }
+.notes-outline-toggle {
+  position: absolute; top: 9px; left: 7px; z-index: 5; width: 26px; height: 26px;
+  display: grid; place-items: center; border: 0; border-radius: var(--radius-sm);
+  color: var(--text-secondary); background: transparent;
+}
+.notes-outline-toggle:hover { background: var(--control-soft); color: var(--control-primary-hover); }
+.notes-sidebar {
+  border-right-color: var(--border-subtle);
+  background: color-mix(in srgb, var(--surface-panel) 96%, var(--text-primary));
+}
+
+.notes-outline {
+  padding: 0 7px var(--space-5);
+}
+
+.notes-outline-toolbar {
+  position: sticky; top: 0; z-index: 3; min-height: 44px;
+  padding: 0 0 0 31px; justify-content: flex-end; gap: 1px; margin: 0; border: 0;
+  background: color-mix(in srgb, var(--surface-panel) 96%, var(--text-primary));
+}
+
+.notes-outline-toolbar button,
+.notes-board-heading .board-menu button,
+.notes-board-add,
+.note-editor > header button {
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  transition: color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard);
+}
+
+.notes-outline-toolbar button:hover,
+.notes-board-heading .board-menu button:hover,
+.notes-board-add:hover,
+.note-editor > header button:hover {
+  color: var(--control-primary-hover);
+  background: var(--control-soft-hover);
+}
+
+.notes-board-group {
+  border-radius: var(--radius-md);
+}
+
+.notes-board-heading {
+  height: 30px;
+  border-bottom: 0;
+}
+.notes-outline .notes-board-group + .notes-board-group { margin-top: 3px; }
+.notes-outline .notes-title-row { height: 25px; min-height: 25px; }
+.notes-outline .notes-title-select { height: 100%; }
+.notes-outline .notes-title-row .notes-title-select > span { font-weight: 400; }
+.notes-title-row[data-section] .notes-title-select > span {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.notes-title-row.active .notes-title-select > span {
+  color: var(--control-primary-hover);
+  font-weight: 600;
+}
+
+.notes-board-heading strong {
+  color: var(--text-primary);
+  font-size: var(--font-body);
+}
+
+.notes-board-select {
+  border-radius: var(--radius-sm);
+}
+
+.notes-board-select:hover {
+  background: color-mix(in srgb, var(--control-soft) 68%, transparent);
+}
+
+.notes-title-list {
+  gap: 0;
+}
+
+.notes-title-row {
+  min-height: 30px;
+  border-bottom-color: transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  transition: color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard);
+}
+
+.notes-title-row:hover {
+  color: var(--text-primary);
+  background: var(--control-soft);
+}
+
+.notes-title-row.active {
+  color: var(--control-primary-hover);
+  background: var(--control-soft-hover);
+}
+
+.note-editor-pane {
+  background: var(--surface-panel);
+}
+
+.notes-workspace .note-editor {
+  width: 100%; padding: 8px clamp(18px, 2.5%, 36px) 0;
+}
+.notes-workspace .note-editor > header {
+  width: 100%; min-height: 40px;
+}
+.notes-workspace .note-editor > header input {
+  font-size: calc(var(--font-title) + 5px); font-weight: 600;
+}
+.notes-workspace .note-block-toolbar {
+  width: 100%; flex-shrink: 0; gap: 2px; padding: 0 0 5px;
+}
+.note-block-toolbar .anticon { font-size: 13px; }
+.note-block-toolbar .note-block-toolbar-divider { height: 13px; background: var(--border-subtle); margin-inline: 4px; }
+.note-block-selection-menu { flex-wrap: wrap; max-width: min(350px, calc(100vw - 16px)); }
+.note-block-selection-menu:has(.note-extra-formats) { width: min(350px, calc(100vw - 16px)); }
+.note-extra-formats select { width: 86px; height: 27px; font-size: var(--font-small); }
+.note-extra-formats {
+  order: 1; flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 3px;
+  padding: 3px; border-radius: var(--radius-sm); background: var(--control-soft);
+}
+.notes-workspace .note-block-prosemirror {
+  width: 100%; padding-top: 10px; font-size: calc(var(--font-level-3) + 1.5px);
+  color: var(--text-primary);
+}
+.notes-workspace .note-block-prosemirror li > p { margin-block: .2em; }
+
+.note-editor > header {
+  border-bottom-color: var(--border-subtle);
+}
+
+.note-editor > header input,
+.note-container-heading {
+  color: var(--text-primary);
+}
+
+.note-block-toolbar {
+  min-height: 32px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom-color: var(--border-subtle);
+}
+
+.note-block-toolbar button,
+.note-block-toolbar select {
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+}
+
+.note-block-toolbar button:hover,
+.note-block-toolbar button.active,
+.note-block-toolbar select:hover,
+.note-block-toolbar select:focus-visible {
+  color: var(--control-primary-hover);
+  background: var(--control-soft-hover);
+}
+
+.note-block-find-bar,
+.note-block-link-editor,
+.note-block-math-editor,
+.note-version-panel,
+.note-card-edit-modal {
+  border-color: var(--border-control);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-dialog);
+}
+
+.note-reference-picker,
+.note-block-action-menu,
+.note-block-multi-toolbar,
+.note-image-width-menu {
+  border-radius: var(--radius-menu);
+  background: var(--surface-raised) !important;
+  box-shadow: var(--shadow-menu) !important;
+}
+
+.note-editor-empty {
+  color: var(--text-secondary);
+}
+
+.note-editor-empty strong {
+  color: var(--text-primary);
+}
+
+/* Calendar: preserve the time grid and event geometry while aligning chrome. */
+.calendar-toolbar > strong {
+  color: var(--text-primary);
+}
+
+.calendar-toolbar button:not(.icon-button):not(.overdue-flag-filter) {
+  min-height: var(--control-height-sm);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+}
+
+.calendar-toolbar button:not(.icon-button):not(.overdue-flag-filter):hover {
+  color: var(--control-primary-hover);
+  background: var(--control-soft);
+}
+
+.calendar-toolbar .calendar-range-switch > button.active {
+  color: var(--control-primary-hover);
+  background: var(--control-soft-hover);
+}
+
+:is(.calendar-time-view, .calendar-view) {
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--board-surface);
+  box-shadow: var(--shadow-panel);
+}
+
+.calendar-time-header,
+.calendar-weekdays {
+  border-bottom-color: var(--border-subtle);
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+}
+
+.calendar-time-header > div {
+  border-left-color: var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.calendar-time-header > div.today,
+.calendar-day.today > header time {
+  color: var(--control-primary-hover);
+}
+
+.calendar-time-header > div.today strong,
+.calendar-day.today > header time {
+  color: #fff;
+  background: var(--control-primary);
+}
+
+.calendar-time-axis {
+  background: color-mix(in srgb, var(--surface-panel) 96%, transparent);
+}
+
+.calendar-time-axis time,
+.calendar-time-zone {
+  color: var(--text-secondary);
+}
+
+.calendar-day {
+  border-right-color: var(--border-subtle);
+  border-bottom-color: var(--border-subtle);
+}
+
+.calendar-day > header time {
+  color: var(--ink-kanban, var(--text-primary));
+}
+
+.calendar-event {
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  transition: border-color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard);
+}
+
+.calendar-view:is(.view-month, .view-week) .calendar-event {
+  border-radius: var(--radius-xs);
+}
+
+.calendar-card-detail-popover,
+.calendar-overlap-list-popover {
+  border-color: var(--border-control);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised) !important;
+  box-shadow: var(--shadow-dialog);
+  filter: none;
+}
+
+.calendar-card-detail-popover .card-item:not(.drag-target) {
+  background: var(--surface-raised) !important;
+}
+
+.calendar-overlap-list-popover > header {
+  border-bottom-color: var(--border-subtle);
+  background: var(--surface-raised);
+}
+
+/* Tags */
+.tags-page {
+  gap: var(--space-3);
+}
+
+.tag-manager,
+.tag-cards-panel {
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-panel);
+}
+
+.tag-manager > header,
+.tag-cards-panel > header {
+  min-height: 52px;
+  padding-inline: var(--space-3);
+  border-bottom-color: var(--border-subtle);
+}
+
+.tag-manager h2,
+.tag-cards-panel h2 {
+  color: var(--text-primary);
+  font-size: var(--font-section);
+}
+
+.tag-manager header span,
+.tag-cards-panel header span {
+  color: var(--text-secondary);
+}
+
+.tag-search {
+  padding: var(--space-2) var(--space-3);
+}
+
+.tag-tree-row {
+  border-radius: var(--radius-sm);
+}
+
+.tag-tree-row:hover {
+  background: var(--control-soft);
+}
+
+.tag-tree-row.active {
+  background: var(--control-soft-hover);
+}
+
+.tag-tree-select {
+  color: var(--text-secondary);
+}
+
+.tag-tree-row.active .tag-tree-select {
+  color: var(--control-primary-hover);
+}
+
+.tag-tree-delete:hover,
+.tag-view-menu-icon.danger:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.tag-project-filter-popover {
+  border-color: var(--border-control);
+  border-radius: var(--radius-menu);
+  color: var(--text-primary);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-menu);
+}
+
+.tag-cards-filter-bar > select {
+  min-height: var(--control-height-md);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+}
+
+.tag-cards-filter-bar > select:hover {
+  color: var(--text-primary);
+  background: var(--control-soft);
+}
+
+/* Data management */
+.data-management-section {
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-panel);
+}
+
+.data-management-tabs {
+  border-bottom-color: var(--border-subtle);
+}
+
+.data-management-tabs button {
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+}
+
+.data-management-tabs button:hover {
+  color: var(--control-primary-hover);
+  background: var(--control-soft);
+}
+
+.data-management-tabs button.active {
+  color: var(--control-primary-hover);
+  background: var(--control-soft-hover);
+}
+
+.data-management-header {
+  border-bottom-color: var(--border-subtle);
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+}
+
+.data-management-row {
+  border-bottom-color: color-mix(in srgb, var(--border-subtle) 72%, transparent);
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+
+.data-management-row:hover {
+  background: color-mix(in srgb, var(--control-soft) 48%, transparent);
+}
+
+.data-item-copy strong {
+  color: var(--text-primary);
+}
+
+.data-item-copy span,
+.data-management-row time,
+.data-relation-cell {
+  color: var(--text-secondary);
+}
+
+.data-restore-button {
+  border-radius: var(--radius-control);
+  color: var(--control-primary-hover);
+  background: var(--control-soft);
+}
+
+.data-restore-button:hover {
+  background: var(--control-soft-hover);
+}
+
+.data-delete-button {
+  border-radius: var(--radius-control);
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.data-delete-button:hover {
+  color: color-mix(in srgb, var(--danger) 82%, black);
+  background: color-mix(in srgb, var(--danger) 16%, var(--surface-panel));
+}
+
+.data-restore-popover {
+  border-color: var(--border-control);
+  border-radius: var(--radius-menu);
+  color: var(--text-primary);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-menu);
+}
+
+.data-delete-popover {
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--border-subtle));
+  border-radius: var(--radius-menu);
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--danger-soft) 72%, var(--surface-panel));
+  box-shadow: var(--shadow-menu);
+}
+
+/* Focus and reminders */
+.focus-panel, .focus-session-row {
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-color: color-mix(in srgb, var(--warning) 28%, var(--border-subtle));
+  border-radius: var(--radius-lg);
+  background: var(--warning-soft);
+  box-shadow: var(--shadow-panel) !important;
+}
+
+:is(.focus-panel, .focus-queue-row) .focus-pulse {
+  background: var(--warning);
+}
+
+:is(.focus-panel, .focus-queue-row) .focus-pulse.paused {
+  background: var(--text-secondary);
+}
+
+:is(.focus-panel, .focus-queue-row) .focus-copy small {
+  color: var(--warning-text);
+}
+
+:is(.focus-panel, .focus-queue-row) .focus-copy strong,
+:is(.focus-panel, .focus-queue-row) .focus-time {
+  color: var(--text-primary);
+}
+
+:is(.focus-panel, .focus-queue-row) > button {
+  border-radius: var(--radius-control);
+  color: var(--warning-text);
+  background: color-mix(in srgb, var(--warning) 14%, var(--surface-panel));
+}
+
+:is(.focus-panel, .focus-queue-row) > button:hover {
+  background: color-mix(in srgb, var(--warning) 21%, var(--surface-panel));
+}
+
+.reminder-center-popover {
+  border-color: var(--border-control);
+  border-radius: var(--radius-menu);
+  color: var(--text-primary);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-menu);
+}
+
+.reminder-center-popover > header {
+  min-height: 42px;
+  padding-inline: var(--space-3);
+  border-bottom-color: var(--border-subtle);
+}
+
+.reminder-center-popover > header strong {
+  color: var(--text-primary);
+}
+
+.reminder-center-list > button {
+  min-height: 60px;
+  padding-inline: var(--space-3);
+  border-bottom-color: color-mix(in srgb, var(--border-subtle) 72%, transparent);
+  color: var(--text-primary);
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+
+.reminder-center-list > button:hover {
+  background: var(--control-soft);
+}
+
+.reminder-center-list > button small,
+.reminder-center-empty {
+  color: var(--text-secondary);
+}
+
+.reminder-center-status {
+  border-radius: var(--radius-xs);
+}
+
+.reminder-center-status.missed {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.reminder-center-status.snoozed {
+  color: var(--warning-text);
+  background: var(--warning-soft);
+}
+
+/* Product typography hierarchy. Keep this final in the alignment
+   layer so feature-local font declarations cannot silently flatten it. */
+.topbar h1,
+.project-tab,
+.project-tab-measure,
+.settings-tabs button {
+  font-size: var(--font-level-1);
+  font-weight: var(--font-level-1-weight);
+  line-height: var(--line-height-heading);
+}
+
+:is(
+  .board-title,
+  .notes-board-heading strong,
+  .tag-manager h2,
+  .tag-cards-panel h2,
+  .statistics-card > header > span,
+  .statistics-period-select,
+  .now-section-heading h2,
+  .schedule-day-group > header strong,
+  .schedule-day-group > header time,
+  .now-suggestion-group > header h3,
+  .data-management-tabs button
+) {
+  font-size: var(--font-level-2);
+  font-weight: var(--font-level-2-weight);
+  line-height: var(--line-height-heading);
+}
+
+:is(
+  .main-view-button,
+  .pinned-tag-view-button,
+  .tag-view-button,
+  .calendar-range-switch > button,
+  .now-suggestion-tabs button
+) {
+  font-size: var(--font-control);
+  font-weight: 600;
+  line-height: var(--line-height-heading);
+}
+
+:is(
+  .card-inline-display.title,
+  .card-inline-input.title,
+  .now-card-title,
+  .now-recent-note strong,
+  .notes-title-select > span,
+  .habit-name strong,
+  .tag-tree-select,
+  .data-item-copy strong,
+  .search-result-row strong,
+  .calendar-event-title
+) {
+  font-size: var(--font-level-3);
+  font-weight: var(--font-level-3-weight);
+  line-height: 1.4;
+}
+
+.card-item :is(.card-inline-display.title, .card-inline-input.title) { font-weight: 500; }
+
+.card-item :is(.card-inline-display.content, .card-inline-input.content),
+.board-empty, .add-card, .add-board,
+.project-info-copy > span, .settings-row span, .settings-select {
+  font-size: var(--font-level-4);
+  font-weight: 400;
+}
+
+:is(.habit-empty, .schedule-timeline-empty, .now-today-empty, .now-compact-empty, .now-quadrant-empty),
+.schedule-timeline-empty span {
+  color: var(--text-secondary);
+  font-size: var(--font-control);
+}
+
+:is(.habit-empty, .schedule-timeline-empty, .now-today-empty) strong {
+  color: var(--text-primary);
+  font-size: var(--font-body);
+  font-weight: var(--font-level-2-weight);
+}
+
+.card-item :is(.child-stats, .card-tag-chip, .card-action-button, .repeat-instance-title-id),
+.board-header :is(.board-count, .board-focus-stat), .project-focus-stat,
+.now-recent-note small, .now-card-reasons em {
+  font-size: var(--font-level-5);
+  font-weight: 400;
+}
+
+/* Dense calendar summaries are the deliberate compact exception. */
+.calendar-view:is(.view-month, .view-week) .calendar-event-title {
+  font-size: var(--font-control);
+  line-height: 1.15;
+}
+
+/* Keep the geometry stable while reserving outlines for interaction. */
+.app-shell .workspace :is(.bottom-docked-surface, .settings-panel, .statistics-card,
+  .notes-workspace, .notes-sidebar, .note-block-toolbar, .now-today-panel,
+  .now-recent-notes, .now-suggestions-panel),
+.app-shell .workspace .board-column > .board-header,
+.app-shell .settings-view .settings-row:not(.shortcut-settings-row) {
+  border-color: transparent;
+  box-shadow: none;
+}
+.app-shell .workspace .board-column:not(.current-page-focus):not(.drag-target):not(.card-drop-target),
+.app-shell .workspace .card-item:not(.embedded-child):not(.current-page-focus):not(.drag-target):not(.focusing) {
+  border-color: transparent;
+  box-shadow: none;
+}
+.app-shell .workspace .add-card:not(.virtual-placeholder) {
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.app-shell .workspace .add-card:not(.virtual-placeholder):is(:hover, :focus-visible) {
+  background: var(--control-soft);
+  color: var(--control-primary-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.brand-mark, .nav-button, .project-tab, .board-column, .card-item, button, input, select, textarea, .themed-picker-field) {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Floating actions share a quiet edge, including portals mounted on body. */
+.app-floating-menu:not(.privacy-dialog) {
+  border-color: color-mix(in srgb, var(--text-primary) 12%, transparent);
+  border-radius: var(--radius-menu);
+  box-shadow: 0 2px 5px rgb(20 27 32 / 5%), 0 10px 28px rgb(20 27 32 / 12%);
+}
+
+.app-floating-menu:is(.project-info-popover, .kanban-actions, .compact-create-menu) {
+  padding: 6px;
+  gap: 2px;
+}
+
+.app-floating-menu :is(.board-menu-action, .card-management-menu-item, .project-inbox-visibility-toggle),
+.compact-create-menu.app-floating-menu > button {
+  min-height: var(--control-height-action);
+  padding: 5px 9px;
+  border-radius: 7px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.app-floating-menu :is(.board-menu-action, .card-management-menu-item, .project-inbox-visibility-toggle) {
+  &:is(:hover, :focus-visible, :focus-within):not(:disabled, :has(input:disabled)) {
+    color: var(--control-primary-hover);
+    background: var(--control-soft-hover);
+  }
+  &.selected {
+    color: var(--control-primary-hover);
+    background: var(--control-soft);
+  }
+  &.danger {
+    color: var(--danger);
+  }
+  &.danger:is(:hover, :focus-visible):enabled {
+    background: color-mix(in srgb, var(--danger) 9%, transparent);
+  }
+  &:disabled {
+    color: var(--text-secondary);
+    background: transparent;
+  }
+  & > input {
+    accent-color: var(--control-primary);
+  }
+}
+
+.compact-create-menu.app-floating-menu > button:is(:hover, :focus-visible) {
+  color: var(--control-primary-hover);
+  background: var(--control-soft-hover);
+}
+
+.kanban-actions.filter-popover > .project-select-label {
+  min-width: 0;
+  padding: 5px 8px;
+  gap: 4px;
+}
+.app-floating-menu .card-management-lifecycle-actions,
+.app-floating-menu .card-management-section {
+  border-color: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+.kanban-actions > .filter-divider {
+  margin: 5px 8px;
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+.kanban-actions > strong,
+.app-floating-menu .card-management-section > strong {
+  font-size: var(--font-small) !important;
+  font-weight: 550;
+  color: var(--text-secondary);
+}
+.kanban-actions > strong { margin: 1px 9px 2px; }
+.app-floating-menu :is(.board-move-panel, .card-management-move-panel) {
+  border: none;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+}

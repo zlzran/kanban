@@ -1,0 +1,62 @@
+:root {
+  --app-font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  font-family: var(--app-font-family);
+  color: #253c38;
+  background: #f3f3f2;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --theme-color: #b3b3b3;
+  --primary: #168f83;
+  --primary-hover: #168f83;
+  --primary-soft: #ddf4f0;
+  --border: #dededc;
+  --muted: #858783;
+  --board-surface: #f8f8f7;
+  --card-surface: #ededeb;
+  --card: var(--card-surface);
+  --danger: #cf625d;
+  --filter-bar-font-size: var(--font-control);
+  --filter-bar-font-weight: 500;
+  --filter-bar-emphasis-weight: 650;
+  --filter-bar-line-height: 1.25;
+  --floating-menu-font-size: var(--font-control);
+  --hover-tooltip-font-family: var(--app-font-family);
+  --hover-tooltip-font-size: var(--font-caption);
+  --hover-tooltip-font-weight: 500;
+  --hover-tooltip-line-height: 1.25;
+  --hover-tooltip-letter-spacing: normal;
+  --page-filter-height: 29px;
+  --surface-radius: 0px;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 760px; min-height: 100vh; overflow: hidden; font-size: var(--font-body); }
+body:has(.quick-inbox-backdrop) { min-width: 0; background: #f7f7f9; }
+button, input, select, textarea { font: inherit; }
+button { cursor: pointer; }
+
+.loading-screen { min-height: 100vh; display: grid; place-items: center; color: var(--muted); background: #f7f7f9; }
+
+.loading-content { display: grid; justify-items: center; gap: 12px; padding: 0 24px; text-align: center; }
+.loading-headline { font-size: 20px; font-weight: 500; letter-spacing: 0.06em; color: rgb(37 60 56 / 18%); }
+.loading-content [role="status"] { min-height: 1.5em; }
+.loading-content button {
+  padding: 6px 14px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--card-surface); color: inherit; cursor: pointer; -webkit-app-region: no-drag;
+}
+.loading-content button:hover { color: var(--primary-hover); background: var(--primary-soft); }
+
+/* Neutral structural layer; the icon-derived mint theme is applied below. */
+.loading-screen,
+.app-shell,
+.quick-inbox-backdrop { background: #f3f3f2; }
+
+/* YishanKanban: neutral content surfaces with icon-derived mint interactions. */
+.loading-screen,
+.app-shell,
+.quick-inbox-backdrop { background: #f3f3f2; }
+
+/* Unified typography: every text role follows the display font-size preference. */
+.loading-screen,
+.app-shell,
+.quick-inbox-backdrop { font-size: var(--font-body); }

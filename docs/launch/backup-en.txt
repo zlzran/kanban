@@ -1,0 +1,19 @@
+Data Safety and Backups
+
+Yishan Kanban · Version 1.1
+
+1. Keep an independent copy
+
+On Mac, choose Export backup in Settings → Data → Workspace. On iPhone or iPad, open the workspace picker, export the current workspace as a ZIP backup and finish saving in Files. Mobile export is available only for locally managed workspaces. For files opened in place, keep the original workspace directory and attachments together.
+
+Back up each workspace separately at least monthly and after important changes. Keep several dated copies on another device or in secure storage with version history. Avoid overwriting your only copy. An export date does not prove the file is still available.
+
+2. Check before moving devices
+
+The app checks that the archive contents can be read during export. Confirm that the complete file was saved at the destination. Periodically test importing a separate copy and check recent tasks, notes and attachments. Keep the original workspace intact. If export fails, preserve your original files, check free space and permissions and try again.
+
+3. Sync and privacy
+
+Sync propagates edits and deletions. Check an independent backup before first sync, migration, restore, permanent deletion or switching storage providers. If sync behaves unexpectedly, pause it on the affected devices and preserve each local copy before choosing a version.
+
+Important: ZIP files can contain private projects and attachments. Private space does not encrypt files. Use protected storage and keep your password and security answers separately. If you forget your password, answer both previously configured workspace questions on Mac, iPhone or iPad to reset it. Confirm updated settings on your other synced devices after a change. If verification fails, you may permanently lose access. The developer offers no manual recovery or verification bypass.
