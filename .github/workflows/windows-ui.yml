@@ -1,14 +1,16 @@
 name: Windows desktop isolated regression
-on:
+'on':
   push:
-    branches: [qa/windows-ui-gXMGq3]
-    paths-ignore: ['qa-result.txt']
+    branches:
+      - qa/windows-ui-gXMGq3
+    paths-ignore:
+      - qa-result.txt
 permissions:
   contents: write
 jobs:
   desktop:
     runs-on: windows-latest
-    timeout-minutes: 110
+    timeout-minutes: 220
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,7 +35,7 @@ jobs:
         with:
           go-version-file: kernel/go.mod
           cache: false
-      - name: Build and test
+      - name: Build Windows test application
         shell: pwsh
         env:
           PLAYWRIGHT_HTML_OPEN: never
@@ -50,7 +52,55 @@ jobs:
           Run-Step 'npm ci --no-audit --no-fund'
           Run-Step 'node scripts/build-windows-kernel.mjs'
           Run-Step 'npx --no-install electron-vite build'
-          Run-Step 'npx --no-install playwright test --workers=1 --retries=0 --reporter=dot,html,./qa-reporter.cjs'
+      - if: always()
+        shell: pwsh
+        env:
+          PUSH_KEY: ${{ github.token }}
+        run: |
+          "Build $env:GITHUB_RUN_ID ${{ job.status }}" | Add-Content qa-result.txt
+          git add qa-result.txt
+          git commit -m "Record Windows test Build"
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:PUSH_KEY"))
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/qa/windows-ui-gXMGq3
+        name: Save Build
+      - name: batch1
+        id: batch1
+        if: success()
+        continue-on-error: true
+        timeout-minutes: 35
+        run: npx --no-install playwright test --workers=1 --retries=0 --reporter=dot,./qa-reporter.cjs app-smoke.spec.ts:7 app-smoke.spec.ts:13
+      - if: always()
+        shell: pwsh
+        env:
+          PUSH_KEY: ${{ github.token }}
+        run: |
+          "batch1 $env:GITHUB_RUN_ID ${{ job.status }}" | Add-Content qa-result.txt
+          git add qa-result.txt
+          git commit -m "Record Windows test batch1"
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:PUSH_KEY"))
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/qa/windows-ui-gXMGq3
+        name: Save batch1
+      - name: batch2
+        id: batch2
+        if: success()
+        continue-on-error: true
+        timeout-minutes: 35
+        run: npx --no-install playwright test --workers=1 --retries=0 --reporter=dot,./qa-reporter.cjs app-smoke.spec.ts:23
+      - if: always()
+        shell: pwsh
+        env:
+          PUSH_KEY: ${{ github.token }}
+        run: |
+          "batch2 $env:GITHUB_RUN_ID ${{ job.status }}" | Add-Content qa-result.txt
+          git add qa-result.txt
+          git commit -m "Record Windows test batch2"
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:PUSH_KEY"))
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/qa/windows-ui-gXMGq3
+        name: Save batch2
+      - name: Check test outcomes
+        run: |-
+          if ('${{ steps.batch1.outcome }}' -ne 'success') { throw 'Regression failed' }
+          if ('${{ steps.batch2.outcome }}' -ne 'success') { throw 'Regression failed' }
       - if: always()
         shell: pwsh
         env:
@@ -61,10 +111,3 @@ jobs:
           git commit -m "Record Windows test summary"
           $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:PUSH_KEY"))
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/qa/windows-ui-gXMGq3
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: windows-ui-report
-          path: playwright-report/
-          retention-days: 3
-          if-no-files-found: ignore

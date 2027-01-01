@@ -4,10 +4,12 @@ import { cardFixture } from '../contracts/cardFixture'
 
 test.use({ freeEdition: false })
 
-test('macOS runtime exposes the product name instead of Electron', async ({ electronApp }) => {
+test('desktop runtime exposes the product name instead of Electron', async ({ electronApp }) => {
   const identity = await electronApp.evaluate(({ app }) => ({ name: app.getName(), processTitle: process.title }))
   const expected = process.platform === 'darwin' ? '移山看板（测试版）' : '移山看板'
-  expect(identity).toEqual({ name: expected, processTitle: expected })
+  expect(identity.name).toBe(expected)
+  // Windows reports the image path for process.title in a development launch.
+  if (process.platform === 'darwin') expect(identity.processTitle).toBe(expected)
 })
 
 test('starts in an isolated workspace and survives a renderer reload', async ({ mainPage }) => {

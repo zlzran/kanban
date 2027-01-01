@@ -40,6 +40,24 @@ export const test = base.extend<ElectronFixtures>({
     try {
       await use(app)
     } finally {
+      // On Windows Playwright can launch through a wrapper. Ask Electron itself
+      // to release Chromium's profile before terminating any remaining launcher.
+      if (process.platform === 'win32' && child.exitCode == null && child.signalCode == null) {
+        await app.evaluate(({ app }) => {
+          setImmediate(() => app.exit(0))
+        }).catch(() => {})
+        if (child.exitCode == null && child.signalCode == null) {
+          await new Promise<void>(resolve => {
+            const done = () => {
+              clearTimeout(timer)
+              child.off('exit', done)
+              resolve()
+            }
+            const timer = setTimeout(done, 5000)
+            child.once('exit', done)
+          })
+        }
+      }
       // The product's normal close path deliberately waits for renderer write
       // drains and may show a recovery dialog. E2E teardown is not part of
       // that behavior contract: every test owns a disposable process and
