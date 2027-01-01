@@ -1,1 +1,5 @@
 Started 53116505524 06e18521ca73ca25d4d9fe13f0874aef27354d10
+npm ci --no-audit --no-fund
+node scripts/build-windows-kernel.mjs
+npx --no-install electron-vite build
+Build 53116505524 success
